@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.5
+﻿#Requires -Version 7.6
 <#
 .SYNOPSIS
     Renders the screenshots of the guides (docs\images\pra-*.png) from the real tool, against the in-memory tenant.
@@ -33,7 +33,7 @@
 
 .NOTES
     Author  : Nicolas Fabert
-    Version : 2.1.1  (from Web Services Client for Exchange 1.0.0)
+    Version : 2.2.0  (from Web Services Client for Exchange 1.0.0)
     Part of : PRA Cloud Mailbox (repository tool, not in the package)
 #>
 [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidGlobalVars', '', Justification = 'The in-memory tenant of the tests lives in global variables.')]
@@ -332,7 +332,7 @@ body { margin:0; background:$($p.Background); font-family:"Segoe UI", sans-serif
 .bar { display:flex; align-items:center; gap:10px; height:38px; padding:0 14px; background:$($p.Bar); color:$($p.BarText); font-size:12.5px; }
 .tab { padding:6px 14px; background:$($p.Background); border-radius:8px 8px 0 0; margin-top:8px; }
 pre { margin:0; padding:14px 18px 18px; color:$($p.Text); font:13.5px/1.42 "Cascadia Mono", Consolas, monospace; white-space:pre-wrap; word-break:break-all; }
-</style></head><body><div class="win"><div class="bar"><span class="tab">PowerShell 7.5</span></div>
+</style></head><body><div class="win"><div class="bar"><span class="tab">PowerShell 7.6</span></div>
 <pre><span style="color:$($p.Text)">PS $shown&gt; $([Net.WebUtility]::HtmlEncode($Command))</span>
 $body</pre></div>
 <script>document.body.setAttribute('data-h', Math.ceil(document.querySelector('.win').getBoundingClientRect().height) + 2);</script></body></html>
@@ -379,8 +379,9 @@ function Save-Report([string]$Path, [string]$Name) {
     $original = Get-ShownText ([IO.File]::ReadAllText($Path))
     $measure = "<script>window.addEventListener('load', () => setTimeout(() => document.body.setAttribute('data-h', Math.ceil(document.body.getBoundingClientRect().height) + 24), 50));</script></body>"
     foreach ($theme in 'light', 'dark') {
-        # The report follows the colour scheme of the browser: the picture of the other theme asks for it.
-        $html = $original.Replace('window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"', ('"{0}"' -f $theme)).Replace('@media (prefers-color-scheme:dark){', $(if ($theme -eq 'dark') { '@media all{' } else { '@media not all{' })).Replace('@media (prefers-color-scheme: dark) {', $(if ($theme -eq 'dark') { '@media all {' } else { '@media not all {' }))
+        # The report follows the colour scheme of the browser: the picture of the other theme asks for it and injects a height-measuring script in the temporary copy.
+        $html = [regex]::Replace($original, '<meta\s+http-equiv="Content-Security-Policy"[^>]*>\r?\n?', '', [Text.RegularExpressions.RegexOptions]::IgnoreCase)
+        $html = $html.Replace('window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"', ('"{0}"' -f $theme)).Replace('@media (prefers-color-scheme:dark){', $(if ($theme -eq 'dark') { '@media all{' } else { '@media not all{' })).Replace('@media (prefers-color-scheme: dark) {', $(if ($theme -eq 'dark') { '@media all {' } else { '@media not all {' }))
         $page = Join-Path $work "$Name-$theme.html"
         [IO.File]::WriteAllText($page, $html.Replace('</body>', $measure), [Text.UTF8Encoding]::new($true))
         Save-Page $page "$Name-$theme" 1280

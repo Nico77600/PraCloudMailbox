@@ -1,10 +1,10 @@
 ﻿---
 title: PRA Cloud Mailbox
 subtitle: User guide
-version: 2.1.1
+version: 2.2.0
 author: Nicolas Fabert
-updated: 2026-11-15
-runtime: PowerShell 7.5+ (engine and console)
+updated: 2026-11-29
+runtime: PowerShell 7.6+ (engine and console)
 safety: Preview first, snapshot backed up off-site
 ---
 
@@ -74,10 +74,10 @@ Read the report | Every run writes a report. One global report follows the whole
 
 | Computer | What it does | Needs |
 |---|---|---|
-| **Collect computer** | Writes the snapshot every day, before the disaster. | A domain-joined Windows server that reaches an Exchange server. PowerShell 7.5. |
-| **Cloud admin server** | Checks, moves and goes back, after the disaster. | A Windows computer of your company that reaches Microsoft 365. It must **not** depend on your Active Directory. PowerShell 7.5. |
+| **Collect computer** | Writes the snapshot every day, before the disaster. | A domain-joined Windows server that reaches an Exchange server. PowerShell 7.6. |
+| **Cloud admin server** | Checks, moves and goes back, after the disaster. | A Windows computer of your company that reaches Microsoft 365. It must **not** depend on your Active Directory. PowerShell 7.6. |
 
-The **cloud admin server** is **not** a server in the cloud. It is a machine of your company. It can stand in your server room. The same machine can do both jobs if it is domain-joined and reaches Exchange. After the disaster, only the cloud admin server matters.
+The **cloud admin server** is **not** a server in the cloud. It is a machine of your company. Use two separate computers in production. One domain-joined machine runs Collect. One non-domain-joined machine runs the cloud actions. After the disaster, only the cloud admin server matters.
 
 ### What you will see on the screen
 
@@ -150,12 +150,12 @@ You do this part **one time**. It is best to do it **before** the disaster, as a
 
 **Do:**
 
-1. Download `PraCloudMailbox-2.1.1.zip` and its `.sha256` file from the release page of the project. Take the two files named in the **Assets** list. Do **not** take the "Source code" archives: they are not the tool.
+1. Download `PraCloudMailbox-2.2.0.zip` and its `.sha256` file from the release page of the project. Take the two files named in the **Assets** list. Do **not** take the "Source code" archives: they are not the tool.
 2. Check the checksum. Open **PowerShell 7** (Start button, type `PowerShell 7`). Run these two lines in the folder of the download:
 
 ```powershell
-(Get-FileHash .\PraCloudMailbox-2.1.1.zip -Algorithm SHA256).Hash
-Get-Content .\PraCloudMailbox-2.1.1.zip.sha256
+(Get-FileHash .\PraCloudMailbox-2.2.0.zip -Algorithm SHA256).Hash
+Get-Content .\PraCloudMailbox-2.2.0.zip.sha256
 ```
 
 3. Compare the two values. The text file holds the hash, two spaces, and the file name. The letters can be capital or small. The hash must be the same.
@@ -260,7 +260,8 @@ This is the most important part of the preparation. Read it twice.
 6. **A Collect that lost its mailboxes is refused.** Collect refuses to write a snapshot that has no mailbox. It also refuses one that has far fewer than the last good snapshot (`Collect.MaxDropPercent`, 50 by default). It writes nothing and ends with `RESULT: FAIL`. The last good snapshot stays. Find out why Exchange returned fewer mailboxes. Raise the setting only if the drop is expected.
 7. **A batch keeps its snapshot.** Convert remembers which snapshot it was made from. Recover and the follow-up of a batch use **that** snapshot, and stop, changing nothing, if it is missing or not the same. Collect never deletes the snapshot of a batch that is not rolled back yet. If the tool says the snapshot of a batch is missing, copy that file from `data\backup` over `data\PraCloudMailbox.db`, with its `.sha256` file.
 8. **A snapshot and a batch stay in their environment.** The tool refuses, changing nothing, a snapshot or a batch made for another environment (the `Environment` name) or, for a batch, another tenant. The message names both. Use the settings file of the right environment.
-9. **Back up the journal too.** The journal is `data\PraCloudMailbox-journal.db`. It is written by Convert and Recover themselves, so the checksum does **not** cover it. It is the record of every change and the only input of the rollback. Copy it off-site **during** the operations, not only after.
+9. **Back up the journal too.** The journal is `data\PraCloudMailbox-journal.db`. It is written by Convert and Recover themselves, so the checksum does **not** cover it. It is the record of every change and the only input of the rollback. Copy it off-site **during** the operations, not only after. A Preview, a Check and a run that the snapshot check refuses never change it.
+10. **The cloud admin server remembers what it read.** Beside the journal it keeps a small text file, `PraCloudMailbox-seen.txt`. It has one line per Collect run. If a snapshot comes back under the same run with another content, the run warns. Keep that file with the journal. If it is damaged, the tool warns and goes on. You can delete it.
 
 The cloud admin server needs the snapshot. If Collect does not run on it, copy `data\PraCloudMailbox.db` **and** `data\PraCloudMailbox.db.sha256` there after each Collect. A second scheduled task can do it.
 
@@ -278,7 +279,7 @@ pwsh -STA -File D:\PRA\PraCloudMailbox\Invoke-PraCloudMailbox.ps1 -Gui
 
 | Light | In plain words |
 |---|---|
-| **PowerShell 7.5** | The tool and the console need PowerShell 7.5 or later. |
+| **PowerShell 7.6** | The tool and the console need PowerShell 7.6 or later. |
 | **Cloud modules** | The two programs of step 3. The text names the versions found. If one is missing, it gives the command to install it. |
 | **Microsoft 365 reachable** | Can this computer reach Microsoft 365 through the Internet? The console tries two addresses for a few seconds. If a firewall blocks it, the text says so. |
 | **Sign-in: certificate** | The certificate of the app registration: where it is, when it ends, if its private key can be read. Or **Sign-in: interactive**, when an administrator signs in. |
@@ -731,7 +732,7 @@ Find what you **see** in the left column. The middle column says what it **means
 | I see this | It means | Do this |
 |---|---|---|
 | *-Action is missing: nothing was done.* | You gave no `-Action`. The tool never waits for an answer. | Add `-Action Collect`, `Check`, `Convert` or `Recover`. |
-| *PRA Cloud Mailbox runs in PowerShell 7.5 or later (pwsh.exe)* | You used Windows PowerShell 5.1, which is not supported. | Open **PowerShell 7** and run the same command. |
+| *PRA Cloud Mailbox runs in PowerShell 7.6 or later (pwsh.exe)* | You used Windows PowerShell 5.1 or PowerShell 7.5, which is not supported. | Open **PowerShell 7.6** and run the same command. |
 | *The cloud part cannot run on this computer.* with *the tool needs version … or later* | A cloud module is old or missing. **Nothing was changed.** | Run the `Install-Module` command written in the message. Then run again. |
 | *Certificate … not found in Cert:\CurrentUser\My nor Cert:\LocalMachine\My.* | The certificate of the app is not on this computer. **Nothing was changed.** | Import the certificate with its private key. Or ask for an interactive sign-in. |
 | *Cloud.SignIn = Interactive needs a window where you can sign in* | The sign-in is interactive, but PowerShell was started without a window to answer. | Open PowerShell 7 normally and run again. Or use the certificate. |
@@ -743,6 +744,9 @@ Find what you **see** in the left column. The middle column says what it **means
 | *Collect found no mailbox …* or *… fewer than the last complete snapshot …* | Collect refused to replace the good snapshot with one that lost its mailboxes. | Find out why Exchange returned fewer mailboxes. Ask your administrator before you raise `Collect.MaxDropPercent`. |
 | *The Entra ID account with this UPN is probably not this person …* (**ENTRA_WRONG_OBJECT**) | The account was found by sign-in name only, and its mailbox is not the one of the snapshot. **Nothing was changed on it.** | Ask your administrator to fix the account or the sign-in name in Entra ID, or leave the object out. |
 | *Convert batch … cannot be resumed: Recover batch … already rolled back objects of it* | A rollback already touched this batch. | Do not continue it. Start a new Convert for the objects that are not converted. |
+| **ANCHOR_SHAPE**, **ANCHOR_IDENTITY** or **ANCHOR_TAG** on one object of a Recover | The cloud does not agree with the journal and the snapshot for this object. **Nothing was changed on it.** The other objects go on. | Ask your administrator to look at the object in Entra ID and Exchange Online. If it is the right one, set `Recover.RequireAnchors = $false` in the settings file. Run Recover again, then set it back. |
+| *Snapshot run … was read on this host … with another content* | This computer read a snapshot of the same Collect run before. It was not the same. | Compare the file with the copy in `data\backup` and with your off-site copy. Do this before you go on. |
+| *Snapshot … was collected in the domain … and the snapshot before it … in …* | The snapshot file holds snapshots of two domains. | Find where the files came from. Ask your administrator. |
 | *Convert batch … gave the Exchange plan of its users with Licensing.Users.Mode = …* | The licence mode in the settings file is not the one of the batch. **Nothing was changed.** | Put the mode of the batch back in the settings file. Run Recover again. |
 | *The run is refused: the task, the objects or the settings changed since the preview* (console) | A file of the run changed after the preview. | Press **Preview** again. |
 | `RESULT: FAIL` after Ctrl+C or a closed window | The run was interrupted before its end. The batch is **partial**. | Run the command given in the Next steps. What was finished is kept. |

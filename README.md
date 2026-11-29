@@ -33,7 +33,7 @@ In a hybrid organisation, a mailbox hosted on-premises is only a *mail user* for
 
 Done by hand, giving each user a cloud mailbox means changing the source of authority of every identity, licensing it in the right order, recreating the shared mailboxes with their permissions — which can no longer be read on-premises — and, months later, undoing all of it **without deleting the mails received in the cloud**. This tool collects what it needs before the disaster, then does the conversion and the rollback in the order proven against a real tenant, verified at each step and journaled.
 
-**Author:** Nicolas Fabert · **Version:** 2.1.1 ([changelog](CHANGELOG.md)).
+**Author:** Nicolas Fabert · **Version:** 2.2.0 ([changelog](CHANGELOG.md)).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="package/docs/images/readme-principles-dark.png">
@@ -47,8 +47,8 @@ Done by hand, giving each user a cloud mailbox means changing the source of auth
   <img alt="One configuration and one entry script: Exchange snapshot, cloud operations, journal and reports; four actions: Collect, Check, Convert, Recover" src="package/docs/images/readme-how-it-works-light.png">
 </picture>
 
-- **Collected before.** `Collect` runs every day (PowerShell 7.5, from any domain-joined server that reaches an Exchange server) and stores the mailboxes, their GUIDs and X500 addresses, the **permissions of the shared mailboxes** (FullAccess with AutoMapping, SendAs, SendOnBehalf, groups expanded) and the **groups you name** with all their members (used only to choose the objects of a run with `-Group`), in one SQLite file, with a `.sha256` file that later runs verify.
-- **Same identity, Teams storage promoted.** `Convert` (PowerShell 7.5, certificate of an app registration or an administrator who signs in) moves the source of authority of each identity to the cloud and gives it an Exchange plan: the **Teams storage of the user becomes their mailbox**, with their chats. Shared mailboxes are converted in waves, one temporary licence unit each (`Licensing.Shared.Parallel`, 100 by default, never using the `Licensing.Shared.KeepFree` units), given back after each wave.
+- **Collected before.** `Collect` runs every day (PowerShell 7.6, from a dedicated domain-joined server that reaches an Exchange server) and stores the mailboxes, their GUIDs and X500 addresses, the **permissions of the shared mailboxes** (FullAccess with AutoMapping, SendAs, SendOnBehalf, groups expanded) and the **groups you name** with all their members (used only to choose the objects of a run with `-Group`), in one SQLite file, with a `.sha256` file and a deterministic content fingerprint (`PCMFP1`) that later runs verify.
+- **Same identity, Teams storage promoted.** `Convert` (PowerShell 7.6, on a separate non-domain-joined cloud admin server, certificate of an app registration or an administrator who signs in) moves the source of authority of each identity to the cloud and gives it an Exchange plan: the **Teams storage of the user becomes their mailbox**, with their chats. Shared mailboxes are converted in waves, one temporary licence unit each (`Licensing.Shared.Parallel`, 100 by default, never using the `Licensing.Shared.KeepFree` units), given back after each wave.
 - **Which objects, at run time.** Everything, or one mailbox (`-Identity`), a list (`-CsvPath`), an OU (`-SearchBase`) or a group (`-Group`, read from the snapshot first, then from Microsoft Entra ID), narrowed by `-Scope` and `-MaxObjects`. A member that is not a mailbox is skipped, and the run says why.
 - **Preview by default, one batch ID.** Without `-Mode Apply` nothing is changed. Apply asks one confirmation, journals the original state of every object, and prints the batch ID with the exact next command, also after a failure.
 - **Follow the batch.** `Check -Batch <ID> -Expect Provisioned|Deprovisioned|Retained [-Once]` reads the objects of a batch and tells whether they are in the state they should be in. It follows **every** object of the batch, also the ones that Convert never started, and never says "provisioned" while the batch is not Complete. One **global report** follows the batch from end to end: every object and every step of its journey, with no limit, in one page and in two CSV files.
@@ -57,7 +57,7 @@ Done by hand, giving each user a cloud mailbox means changing the source of auth
 
 ## The console
 
-Open it with `pwsh -STA -File .\Invoke-PraCloudMailbox.ps1 -Gui` (PowerShell 7.5 or later, Fluent theme, light or dark). Five pages guide the operator, who always **sees a preview before a change** and confirms by typing the action word:
+Open it with `pwsh -STA -File .\Invoke-PraCloudMailbox.ps1 -Gui` (PowerShell 7.6 or later, Fluent theme, light or dark). Five pages guide the operator, who always **sees a preview before a change** and confirms by typing the action word:
 
 <table>
   <tr>
@@ -137,26 +137,26 @@ Every run also writes a log, a PowerShell transcript, a CSV and an HTML report; 
 | Item | Requirement |
 |---|---|
 | Scenario | Hybrid Exchange organisation synchronised by **Entra Connect**. After the disaster: AD restored from a backup (same objectGUID), Exchange, and Entra Connect **2.5.76.0** or later |
-| Collect | A domain-joined computer with **PowerShell 7.5+** that reaches an Exchange server (`Exchange.Server`, remote Exchange PowerShell with Kerberos), an account that reads recipients and permissions. Nothing to install (SQLite is bundled) |
-| Cloud actions | A cloud admin server that does not depend on the on-premises AD, **PowerShell 7.5+**, `Microsoft.Graph.Authentication` 2.41.1+ and `ExchangeOnlineManagement` 3.10.1+ |
+| Collect | A dedicated domain-joined computer with **PowerShell 7.6+** that reaches an Exchange server (`Exchange.Server`, remote Exchange PowerShell with Kerberos), an account that reads recipients and permissions. Nothing to install (SQLite 3.54.1 is bundled) |
+| Cloud actions | A separate non-domain-joined cloud admin server that does not depend on the on-premises AD, **PowerShell 7.6+**, `Microsoft.Graph.Authentication` 2.41.1+ and `ExchangeOnlineManagement` 3.10.1+ |
 | Sign-in | An app registration with a certificate (Graph application permissions; `Exchange.ManageAsApp` with Exchange Administrator; eDiscovery Manager in Microsoft Purview), **or** an administrator who signs in interactively. The minimum permissions are in the [administrator guide, chapter 4.5](package/docs/PraCloudMailbox-Guide.md#45-minimum-permissions) |
 | Licences and holds | A licence group with an Exchange Online plan (or the Kiosk plan of the Teams licence, or direct licences), free units for the shared mailboxes (one per mailbox of a wave), an eDiscovery case hold policy, a retention policy for the inactive shared mailboxes |
-| Console | Windows 10/11 or Windows Server 2016+, PowerShell 7.5+ (Fluent theme). Windows Terminal for emoji and colours in the command line |
+| Console | Windows 10/11 or Windows Server 2016+, PowerShell 7.6+ (Fluent theme). Windows Terminal for emoji and colours in the command line |
 
 ## Quick start
 
 Do these steps in order. Each one is explained, with pictures, in the [user guide](package/docs/PraCloudMailbox-UserGuide.md).
 
-1. **Download the release, not the source.** On the [releases page](https://github.com/Nico77600/PraCloudMailbox/releases) take `PraCloudMailbox-2.1.1.zip` and its `.sha256` file from the **Assets** list. The "Source code" archives are not the tool.
+1. **Download the release, not the source.** On the [releases page](https://github.com/Nico77600/PraCloudMailbox/releases) take `PraCloudMailbox-2.2.0.zip` and its `.sha256` file from the **Assets** list. The "Source code" archives are not the tool.
 2. **Verify the download.** Compare the hash of the zip with the one in the `.sha256` file, then check the signature of the verifier:
 
    ```powershell
-   (Get-FileHash .\PraCloudMailbox-2.1.1.zip -Algorithm SHA256).Hash
-   Get-Content .\PraCloudMailbox-2.1.1.zip.sha256
+   (Get-FileHash .\PraCloudMailbox-2.2.0.zip -Algorithm SHA256).Hash
+   Get-Content .\PraCloudMailbox-2.2.0.zip.sha256
    Get-AuthenticodeSignature .\module\Test-PackageIntegrity.ps1 | Format-List Status, SignerCertificate    # in the extracted folder: Status must be Valid
    ```
 
-3. **Prepare PowerShell 7.5.** Extract the zip to `C:\PRA\PraCloudMailbox`, unblock the files (the box at the top of this page), then install the two modules in an administrator PowerShell 7:
+3. **Prepare PowerShell 7.6.** Extract the zip to `C:\PRA\PraCloudMailbox`, unblock the files (the box at the top of this page), then install the two modules in an administrator PowerShell 7:
 
    ```powershell
    Install-Module Microsoft.Graph.Authentication -MinimumVersion 2.41.1 -Scope AllUsers -Force
@@ -186,12 +186,11 @@ Do these steps in order. Each one is explained, with pictures, in the [user guid
 > - **Copy the `.sha256` file with the snapshot.** Check, Convert and Recover verify the file against it. If it says the file **changed**, restore it from the external backup. `-AcceptUnverifiedSnapshot` is only for when you know why. Without a `.sha256` file a Preview and a Check only warn, and a Convert or a Recover in Apply mode stops (`-AcceptUnverifiedSnapshot` accepts it).
 > - **Back up the journal too, during the operations.** `data\PraCloudMailbox-journal.db` is written by Convert and Recover themselves, so the hash does not cover it. It is the only input of the rollback.
 
-## Upgrading from 1.x
+## Upgrading
 
-- Recreate the scheduled task of Collect with `pwsh.exe` (not `powershell.exe`): the tool runs in PowerShell 7.5 or later only.
-- Set `Exchange.Server` in the configuration and remove `Exchange.ConnectionMode`.
-- Your snapshot and journal files are read as before. A snapshot written before 2.0.0 has no `.sha256` file, so a Convert or a Recover in Apply mode stops until you run a Collect to get one (or add `-AcceptUnverifiedSnapshot`). A journal of an earlier version is upgraded when a Convert opens it; a batch made before 2.1.0 keeps working, and the tool warns that it cannot prove which snapshot it was made from.
-- The runtime now lives in the `package` folder of the repository (the release zip holds its content).
+- **From 2.1.1:** upgrade the **cloud admin server first**, then the Collect host. Upgrade PowerShell to **7.6+** on every host and re-register the scheduled Collect task (`-Action Schedule -Mode Apply`) if it still points to a 7.5 `pwsh.exe`. Existing schema 3 snapshots and journals stay compatible; add new 2.2.0 configuration keys only after every host runs 2.2.0.
+- **From 1.x:** recreate the scheduled task of Collect with `pwsh.exe` 7.6+ (not `powershell.exe`), set `Exchange.Server` and remove `Exchange.ConnectionMode`. Snapshots written before 2.0.0 have no `.sha256` file, so Convert or Recover in Apply mode stops until you run a Collect (or add `-AcceptUnverifiedSnapshot`).
+- Replace the whole package folder, `lib` included, with the new one; move your `config\` file and `data\`, `logs\` and `reports\` folders over.
 
 ## Documentation
 
@@ -210,7 +209,7 @@ The package is authenticated: every PowerShell file and the manifest carry the o
 
 ```powershell
 # Pester 5+ and PSScriptAnalyzer; no Exchange, no tenant needed
-pwsh -NoProfile -File .\tests\Invoke-TestGate.ps1               # PowerShell 7.5: everything, Collect, Convert and Recover end to end
+pwsh -NoProfile -File .\tests\Invoke-TestGate.ps1               # PowerShell 7.6: everything, Collect, Convert and Recover end to end
 ```
 
 The end-to-end tests run the real Convert and Recover code against an in-memory tenant that reproduces the behaviour of Exchange Online and Entra ID that the tool relies on (Teams storage promoted, a hold that blocks the switch back, inactive mailbox when a held identity is deleted, deleted object restored by Entra Connect unless purged...), with faults to inject: order of the steps, resume, refusals, waves, stops and resumes, partial failures and the rollback of every state; the console is tested with a synthetic engine and with a real run in a child PowerShell, and the documentation tests keep the guides honest against the code. The tool was also validated on Exchange Server SE servers with Entra Connect and a Microsoft 365 E5 tenant: licence groups (cloud and synchronised), Kiosk and direct licences, shared mailboxes, waves, Entra Connect remoting (administrator guide, appendix B).

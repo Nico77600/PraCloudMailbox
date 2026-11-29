@@ -1,12 +1,17 @@
 # Third-party notices
 
-The folder `lib\sqlite` contains unmodified binaries of **System.Data.SQLite 1.0.119.0** (SQLite 3.46.1), taken from the
-nuget.org package `Stub.System.Data.SQLite.Core.NetStandard` 1.0.119 (`lib\netstandard2.0`, `runtimes\win-x64\native`), checked by SHA-256.
+The folder `lib\sqlite` contains two unmodified binaries, checked by SHA-256:
+
+- **System.Data.SQLite 2.0.4** (`netstandard2.0`), taken from the nuget.org package `System.Data.SQLite` 2.0.4
+  (https://www.nuget.org/packages/System.Data.SQLite/2.0.4; package SHA-256 `5D5AA9ACF03599C0EDFCE25DE9B4D10B3C40A1F2D551F4A91DDDBCCCE58A2F59`).
+- **SQLite 3.54.1**, the official Windows x64 library `sqlite3.dll` of `sqlite-dll-win-x64-3540100.zip` from https://www.sqlite.org/download.html
+  (archive SHA3-256 `c2d09c8babb9399277055c057c97a53f1ffd7c5f11d0c1f2118ffdfa39f2daa4`, as published on that page), renamed `e_sqlite3.dll`,
+  the name that System.Data.SQLite 2.x loads.
 
 | File | Used by | SHA-256 |
 |---|---|---|
-| `netstandard2.0\System.Data.SQLite.dll` | PowerShell 7 (Collect, Check, Convert, Recover) | `BA07F6DABA18C815A7506E13031E19F2A6025858DCA0D16FF71F98CF65A95208` |
-| `netstandard2.0\x64\SQLite.Interop.dll` | PowerShell 7 (Collect, Check, Convert, Recover) | `1111916DC329A13BD627B2CD90C9B2263DE9923FD0BB6059C69C52332F360C37` |
+| `netstandard2.0\System.Data.SQLite.dll` | PowerShell 7 (Collect, Check, Convert, Recover) | `C3F6F8F947B4834285A55A9A9C9F874895B14E41657B6E82AF7DDDCD7237E0F2` |
+| `netstandard2.0\x64\e_sqlite3.dll` | PowerShell 7 (Collect, Check, Convert, Recover) | `4B59D3CDED9DC1608544160F3B4B10AC974C6AC0D6FFC23064E5F4C8DBD05AEA` |
 
 **License**: System.Data.SQLite and SQLite are in the **public domain** — https://system.data.sqlite.org and
 https://www.sqlite.org/copyright.html.

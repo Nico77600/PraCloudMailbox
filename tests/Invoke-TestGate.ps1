@@ -11,7 +11,7 @@
     Author : Nicolas Fabert
     Version: 0.1.0
 #>
-#Requires -Version 7.5
+#Requires -Version 7.6
 [CmdletBinding()]
 param([string]$EvidenceDirectory)
 Set-StrictMode -Version Latest

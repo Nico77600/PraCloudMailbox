@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.5
+﻿#Requires -Version 7.6
 <#
 .SYNOPSIS
     Builds the HTML guides package\docs\PraCloudMailbox-UserGuide.html and package\docs\PraCloudMailbox-Guide.html from their Markdown sources. With -Source, builds that guide only.
@@ -27,7 +27,7 @@
 
 .NOTES
     Author  : Nicolas Fabert
-    Version : 2.1.1 (from the Purview DLP Report builder)
+    Version : 2.2.0 (from the Purview DLP Report builder)
     PowerShell pitfall: never name a variable $matches — every -match overwrites the automatic
     $Matches, and variable names are case-insensitive.
 #>

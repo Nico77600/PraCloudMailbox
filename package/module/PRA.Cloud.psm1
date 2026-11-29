@@ -24,27 +24,159 @@
 
 .NOTES
     Author  : Nicolas Fabert
-    Version : 2.1.1
+    Version : 2.2.0
 #>
-#Requires -Version 7.5
+#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 # >>> PRA package integrity bootstrap: identical in every runtime PowerShell file (checked by the tests).
 # It authenticates module\Test-PackageIntegrity.ps1 before running it; there is no unsigned or bypass path.
 & {
     param([Parameter(Mandatory)][string]$PackageRoot)
+    # A reparse point is judged by its tag, not by the attribute. Accepted: the cloud files of OneDrive, data deduplication and WOF (they do not redirect); refused: every tag that
+    # redirects (name-surrogate bit 0x20000000: symbolic links, junctions, mount points), every unknown tag and a tag that cannot be read. The tag is read with FindFirstFileW
+    # (dwReserved0), declared with Reflection.Emit because this runs before the engine exists; a cloud placeholder is not downloaded.
+    function Get-PcmPathReparseTag {
+        param([Parameter(Mandatory)][string]$Path)
+        $api = [AppDomain]::CurrentDomain.GetData('PRA.FindFileApi')
+        if ($null -eq $api) {
+            $module = [Reflection.Emit.AssemblyBuilder]::DefineDynamicAssembly([Reflection.AssemblyName]::new('PraReparseTag'), [Reflection.Emit.AssemblyBuilderAccess]::Run).DefineDynamicModule('PraReparseTag')
+            $native = $module.DefineType('Native', 'Public, Abstract, Sealed')
+            foreach ($call in @(@('FindFirstFileW', [IntPtr], @([string], [IntPtr])), @('FindClose', [bool], @([IntPtr])))) {
+                $method = $native.DefinePInvokeMethod($call[0], 'kernel32.dll', $call[0], 'Public, Static, PinvokeImpl', 'Standard', $call[1], [type[]]$call[2], 'Winapi', 'Unicode')
+                $method.SetImplementationFlags('PreserveSig')
+            }
+            $api = $native.CreateType()
+            [AppDomain]::CurrentDomain.SetData('PRA.FindFileApi', $api)
+        }
+        $full = [IO.Path]::GetFullPath($Path)
+        $full = if ($full.StartsWith('\\?\', [StringComparison]::Ordinal)) { $full } elseif ($full.StartsWith('\\', [StringComparison]::Ordinal)) { '\\?\UNC\' + $full.Substring(2) } else { '\\?\' + $full }
+        $data = [Runtime.InteropServices.Marshal]::AllocHGlobal(592)
+        try {
+            $handle = $api::FindFirstFileW($full, $data)
+            if ($handle -eq [IntPtr]::new(-1)) { throw "the reparse tag cannot be read (Windows error $([Runtime.InteropServices.Marshal]::GetLastSystemError()))" }
+            [void]$api::FindClose($handle)
+            if (([Runtime.InteropServices.Marshal]::ReadInt32($data, 0) -band 0x400) -eq 0) { return $null }
+            return [uint32]([long][Runtime.InteropServices.Marshal]::ReadInt32($data, 36) -band 0xFFFFFFFFL)
+        }
+        finally { [Runtime.InteropServices.Marshal]::FreeHGlobal($data) }
+    }
+    function Get-PcmRefusedReparseTag {
+        param([Parameter(Mandatory)]$Item)
+        if (-not ($Item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $null }
+        try { $tag = [long](Get-PcmPathReparseTag $Item.FullName) } catch { return 'UNREADABLE' }
+        if (-not ($tag -band 0x20000000L) -and ((($tag -band 0xFFFF0FFFL) -eq 0x9000001AL) -or $tag -eq 0x80000013L -or $tag -eq 0x80000017L)) { return $null }
+        return $tag.ToString('X8')
+    }
+    # The publisher is accepted on the pinned thumbprint when only the certificate chain of the signature cannot be built here (an isolated server: no root, no revocation list). The
+    # signature value, the signed digest of the text, the signer and the timestamp token are checked without the chain; the chain, evaluated at the time of the timestamp, may only report an
+    # untrusted root, a partial chain or an unknown revocation status. The timestamp token must verify, cover the signature value and lie within the validity of the signer certificate, which must also be valid now. A changed
+    # text, a changed signature value, another signer, text outside the signature block, a missing or invalid timestamp or any other chain error is refused.
+    function Test-PcmChainOnlySignature {
+        param([Parameter(Mandatory)]$Signature, [Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Thumbprint)
+        $status = [string]$Signature.Status
+        if (-not [string]::Equals($status, 'UnknownError', [StringComparison]::Ordinal)) { return $false }
+        if ($null -eq $Signature.SignerCertificate -or -not [string]::Equals([string]$Signature.SignerCertificate.Thumbprint, $Thumbprint, [StringComparison]::Ordinal) -or $null -eq $Signature.TimeStamperCertificate) { return $false }
+        $chain = $null
+        try {
+            $source = [IO.File]::OpenRead($Path); try { $copy = New-Object IO.MemoryStream; $source.CopyTo($copy); $bytes = $copy.ToArray() } finally { $source.Dispose() }
+            if ($bytes.Length -lt 3 -or $bytes[0] -ne 0xEF -or $bytes[1] -ne 0xBB -or $bytes[2] -ne 0xBF) { return $false }
+            $text = [Text.Encoding]::UTF8.GetString($bytes)
+            $marker = '# SIG # Begin signature block'
+            $endMarker = '# SIG # End signature block'
+            $begin = $text.LastIndexOf($marker, [StringComparison]::Ordinal)
+            $end = $text.LastIndexOf($endMarker, [StringComparison]::Ordinal)
+            if ($begin -lt 2 -or $end -lt $begin) { return $false }
+            $tail = $text.Substring($end)
+            if (-not ([string]::Equals($tail, $endMarker, [StringComparison]::Ordinal) -or [string]::Equals($tail, $endMarker + "`r`n", [StringComparison]::Ordinal))) { return $false }
+            $head = $text.Substring(0, $begin)
+            $lineEnd = if ($head.EndsWith("`r`n", [StringComparison]::Ordinal)) { 2 } elseif ($head.EndsWith("`n", [StringComparison]::Ordinal)) { 1 } else { return $false }
+            $digest = [Security.Cryptography.SHA256]::HashData([Text.Encoding]::Unicode.GetBytes($head.Substring(0, $head.Length - $lineEnd)))
+            $lines = [string[]]($text.Substring($begin + $marker.Length, $end - $begin - $marker.Length) -split "`r?`n")
+            if ($lines.Count -lt 3 -or $lines[0].Length -ne 0 -or $lines[$lines.Count - 1].Length -ne 0) { return $false }
+            $base64 = [Text.StringBuilder]::new()
+            for ($i = 1; $i -lt $lines.Count - 1; $i++) {
+                if (-not $lines[$i].StartsWith('# ', [StringComparison]::Ordinal) -or -not [regex]::IsMatch($lines[$i].Substring(2), '^[A-Za-z0-9+/=]+$')) { return $false }
+                [void]$base64.Append($lines[$i].Substring(2))
+            }
+            $cms = [Security.Cryptography.Pkcs.SignedCms]::new()
+            $cms.Decode([Convert]::FromBase64String($base64.ToString()))
+            $cms.CheckSignature($true)
+            if ($cms.SignerInfos.Count -ne 1 -or -not [string]::Equals($cms.ContentInfo.ContentType.Value, '1.3.6.1.4.1.311.2.1.4', [StringComparison]::Ordinal)) { return $false }
+            $signer = $cms.SignerInfos[0]
+            if (-not [string]::Equals($signer.DigestAlgorithm.Value, '2.16.840.1.101.3.4.2.1', [StringComparison]::Ordinal) -or -not [string]::Equals([string]$signer.Certificate.Thumbprint, $Thumbprint, [StringComparison]::Ordinal)) { return $false }
+            $content = $cms.ContentInfo.Content
+            if ($content.Length -lt 34 -or $content[$content.Length - 34] -ne 0x04 -or $content[$content.Length - 33] -ne 0x20) { return $false }
+            if (-not [Security.Cryptography.CryptographicOperations]::FixedTimeEquals([byte[]]$digest, [byte[]]$content[($content.Length - 32)..($content.Length - 1)])) { return $false }
+            $signatureValue = [byte[]]$signer.GetSignature()
+            $stamp = $null
+            foreach ($attribute in $signer.UnsignedAttributes) {
+                if ($null -ne $stamp -or -not [string]::Equals($attribute.Oid.Value, '1.3.6.1.4.1.311.3.3.1', [StringComparison]::Ordinal)) { continue }
+                foreach ($value in $attribute.Values) {
+                    $token = [Security.Cryptography.Pkcs.SignedCms]::new()
+                    $token.Decode([byte[]]$value.RawData)
+                    $token.CheckSignature($true)
+                    if (-not [string]::Equals($token.ContentInfo.ContentType.Value, '1.2.840.113549.1.9.16.1.4', [StringComparison]::Ordinal)) { return $false }
+                    $info = [System.Formats.Asn1.AsnReader]::new([byte[]]$token.ContentInfo.Content, [System.Formats.Asn1.AsnEncodingRules]::DER).ReadSequence()
+                    [void]$info.ReadInteger()
+                    [void]$info.ReadObjectIdentifier()
+                    $imprint = $info.ReadSequence()
+                    $imprintAlgorithm = $imprint.ReadSequence().ReadObjectIdentifier()
+                    $imprintHash = [byte[]]$imprint.ReadOctetString()
+                    [void]$info.ReadInteger()
+                    $genTime = $info.ReadGeneralizedTime()
+                    if ([string]::Equals($imprintAlgorithm, '2.16.840.1.101.3.4.2.1', [StringComparison]::Ordinal) -and [Security.Cryptography.CryptographicOperations]::FixedTimeEquals($imprintHash, [byte[]][Security.Cryptography.SHA256]::HashData($signatureValue))) { $stamp = $genTime.UtcDateTime; break }
+                }
+            }
+            if ($null -eq $stamp) {
+                foreach ($counter in $signer.CounterSignerInfos) {
+                    $counter.CheckSignature($true)
+                    $counterHash = $null
+                    if ([string]::Equals($counter.DigestAlgorithm.Value, '2.16.840.1.101.3.4.2.1', [StringComparison]::Ordinal)) { $counterHash = [byte[]][Security.Cryptography.SHA256]::HashData($signatureValue) }
+                    elseif ([string]::Equals($counter.DigestAlgorithm.Value, '1.3.14.3.2.26', [StringComparison]::Ordinal)) { $counterHash = [byte[]][Security.Cryptography.SHA1]::HashData($signatureValue) }
+                    if ($null -eq $counterHash) { continue }
+                    $counterDigest = $null
+                    $counterTime = $null
+                    foreach ($attribute in $counter.SignedAttributes) {
+                        if ([string]::Equals($attribute.Oid.Value, '1.2.840.113549.1.9.4', [StringComparison]::Ordinal)) { $counterDigest = [byte[]][System.Formats.Asn1.AsnReader]::new([byte[]]$attribute.Values[0].RawData, [System.Formats.Asn1.AsnEncodingRules]::DER).ReadOctetString() }
+                        elseif ([string]::Equals($attribute.Oid.Value, '1.2.840.113549.1.9.5', [StringComparison]::Ordinal)) { $counterTime = [Security.Cryptography.Pkcs.Pkcs9SigningTime]::new([byte[]]$attribute.Values[0].RawData).SigningTime.ToUniversalTime() }
+                    }
+                    if ($null -ne $counterDigest -and $null -ne $counterTime -and [Security.Cryptography.CryptographicOperations]::FixedTimeEquals($counterDigest, $counterHash)) { $stamp = $counterTime; break }
+                }
+            }
+            if ($null -eq $stamp) { return $false }
+            $stamp = [DateTime]::SpecifyKind([DateTime]$stamp, [DateTimeKind]::Utc)
+            if ($stamp -lt $signer.Certificate.NotBefore.ToUniversalTime() -or $stamp -gt $signer.Certificate.NotAfter.ToUniversalTime()) { return $false }
+            if ([DateTime]::UtcNow -lt $signer.Certificate.NotBefore.ToUniversalTime() -or [DateTime]::UtcNow -gt $signer.Certificate.NotAfter.ToUniversalTime()) { return $false }
+            $chain = [Security.Cryptography.X509Certificates.X509Chain]::new()
+            $chain.ChainPolicy.RevocationMode = [Security.Cryptography.X509Certificates.X509RevocationMode]::Offline
+            $chain.ChainPolicy.VerificationTime = $stamp
+            $chain.ChainPolicy.ExtraStore.AddRange($cms.Certificates)
+            [void]$chain.Build($signer.Certificate)
+            $allowed = [Security.Cryptography.X509Certificates.X509ChainStatusFlags]::UntrustedRoot -bor [Security.Cryptography.X509Certificates.X509ChainStatusFlags]::PartialChain -bor [Security.Cryptography.X509Certificates.X509ChainStatusFlags]::OfflineRevocation -bor [Security.Cryptography.X509Certificates.X509ChainStatusFlags]::RevocationStatusUnknown
+            foreach ($element in $chain.ChainStatus) { if (([int]$element.Status -band (-bnot [int]$allowed)) -ne 0) { return $false } }
+            return $true
+        }
+        catch { return $false }
+        finally { if ($null -ne $chain) { $chain.Dispose() } }
+    }
     $verifier = [IO.Path]::GetFullPath([IO.Path]::Combine($PackageRoot, 'module', 'Test-PackageIntegrity.ps1'))
     $cursor = $verifier
     while ($cursor) {
         $item = Microsoft.PowerShell.Management\Get-Item -LiteralPath $cursor -Force -ErrorAction Stop
-        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Package integrity: reparse point: $cursor" }
+        $refused = Get-PcmRefusedReparseTag $item
+        if ($refused) { throw "Package integrity: reparse point that is not accepted (tag 0x$refused): $cursor" }
         $cursor = [IO.Path]::GetDirectoryName($cursor)
     }
     $signature = Microsoft.PowerShell.Security\Get-AuthenticodeSignature -LiteralPath $verifier -ErrorAction Stop
     if (-not [string]::Equals([string]$signature.Status, 'Valid', [StringComparison]::Ordinal) -or $null -eq $signature.SignerCertificate -or
         -not [string]::Equals([string]$signature.SignerCertificate.Thumbprint, '0F28E442889F17B5F4D251E8F96E7CC6E2C9C6D6', [StringComparison]::Ordinal) -or
         $null -eq $signature.TimeStamperCertificate) {
-        throw 'Package integrity: verifier must have the trusted, timestamped owner signature.'
+        if (-not (Test-PcmChainOnlySignature -Signature $signature -Path $verifier -Thumbprint '0F28E442889F17B5F4D251E8F96E7CC6E2C9C6D6')) { throw 'Package integrity: verifier must have the trusted, timestamped owner signature.' }
+        if ($null -eq [AppDomain]::CurrentDomain.GetData('PRA.ChainOnlyWarned')) {
+            [AppDomain]::CurrentDomain.SetData('PRA.ChainOnlyWarned', $true)
+            Microsoft.PowerShell.Utility\Write-Warning 'Package integrity: the certificate chain of the publisher cannot be built on this computer (no trusted root certificate or no revocation list, as on an isolated server). The signature is valid, the publisher is the expected one, the file is intact and the signature is timestamped, so the package starts. Install the publisher root certificate on this computer to remove this warning.'
+        }
     }
     & $verifier -Root $PackageRoot
 } ([IO.Path]::GetDirectoryName($PSScriptRoot))
@@ -455,6 +587,48 @@ function Assert-PcmGraphTransport {
     }
 }
 
+function Test-PcmDomainJoined {
+    <# True when this computer is joined to an Active Directory domain (boolean only; no domain name is compared). #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param()
+    try { return [bool](Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop).PartOfDomain }
+    catch { return $false }
+}
+
+function Get-PcmHostTopologyWarning {
+    <#
+    .SYNOPSIS
+        Warns when a domain-joined computer holds the private key of the cloud application certificate (Cloud.CertificateThumbprint).
+    .DESCRIPTION
+        Recommended production topology separates the domain-joined Collect host from the non-domain-joined cloud admin server.
+        Returns a warning string or empty text; never refuses a run. Silenced when Security.AcceptedHostTopology is $true.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)][hashtable]$Config,
+        [AllowNull()][object]$PartOfDomain = $null,
+        [AllowNull()][object]$HasPrivateCert = $null
+    )
+    $security = Get-PcmValue $Config 'Security' @{}
+    if ([bool](Get-PcmValue $security 'AcceptedHostTopology' $false)) { return '' }
+    $cloud = Get-PcmValue $Config 'Cloud' @{}
+    if (-not (Test-PcmSameText ([string](Get-PcmValue $cloud 'SignIn' 'Certificate')) 'Certificate')) { return '' }
+    $thumbprint = ([string](Get-PcmValue $cloud 'CertificateThumbprint' '')).Trim()
+    if (-not $thumbprint) { return '' }
+    $joined = if ($null -ne $PartOfDomain) { [bool]$PartOfDomain } else { Test-PcmDomainJoined }
+    if (-not $joined) { return '' }
+    $hasCert = if ($null -ne $HasPrivateCert) {
+        [bool]$HasPrivateCert
+    } else {
+        $cert = Get-ChildItem -Path "Cert:\CurrentUser\My\$thumbprint", "Cert:\LocalMachine\My\$thumbprint" -ErrorAction SilentlyContinue | Select-Object -First 1
+        [bool]($cert -and $cert.HasPrivateKey)
+    }
+    if (-not $hasCert) { return '' }
+    return "This computer is joined to Active Directory and holds the private key of the cloud application certificate (Cloud.CertificateThumbprint): a compromise of the on-premises domain can reach this certificate before a disaster. Recommended topology: run Collect on a domain-joined host and keep the cloud application certificate on a separate, non-domain-joined cloud admin server (or import it only during a disaster). Set Security.AcceptedHostTopology = `$true in the configuration file to silence this warning."
+}
+
 function Connect-PcmCloud {
     <#
     .SYNOPSIS
@@ -470,6 +644,7 @@ function Connect-PcmCloud {
     $certificate = Get-ChildItem -Path "Cert:\CurrentUser\My\$($cloud.CertificateThumbprint)", "Cert:\LocalMachine\My\$($cloud.CertificateThumbprint)" -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $certificate) { throw "Certificate $($cloud.CertificateThumbprint) not found in Cert:\CurrentUser\My nor Cert:\LocalMachine\My." }
     if (-not $certificate.HasPrivateKey) { throw "Certificate $($cloud.CertificateThumbprint) has no private key on this computer." }
+    Write-PcmCertificateWarning -Context $Context -Thumbprint ([string]$cloud.CertificateThumbprint)
     if ($certificate.NotAfter -lt (Get-Date).AddDays(30)) { $Context['CertificateWarning'] = "The certificate expires on $($certificate.NotAfter.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture))." }
     if ($Context['Approval'] -isnot [scriptblock]) { throw 'The run gives no approval for its changes: it cannot sign in to the cloud. Nothing was done.' }
     Import-Module Microsoft.Graph.Authentication -MinimumVersion $script:MinGraphVersion -ErrorAction Stop
@@ -1290,11 +1465,20 @@ function Get-PcmExoStateSet {
             }
             foreach ($one in $chunk) {
                 $recipient = $recipients[$one]; $user = $users[$one]; $holds = @(); $locations = @(); $guid = ''
+                $upn = ''; $primarySmtp = ''; $emailAddresses = @()
+                if ($user) { $upn = [string](Get-PcmValue $user 'UserPrincipalName' '') }
                 if ($recipient) {
                     $guid = [string]$recipient.ExchangeGuid
+                    $primarySmtp = [string](Get-PcmValue $recipient 'PrimarySmtpAddress' '')
+                    $emailAddresses = @((Get-PcmValue $recipient 'EmailAddresses' @()) | ForEach-Object { $_ } | ForEach-Object { [string]$_ } | Where-Object { $_ })
                     if ($mailUsers.ContainsKey($one)) {
-                        $holds = @($mailUsers[$one].InPlaceHolds | ForEach-Object { [string]$_ }); $guid = [string]$mailUsers[$one].ExchangeGuid
-                        $locations = @(ConvertFrom-PcmMailboxLocation @($mailUsers[$one].MailboxLocations))
+                        $mu = $mailUsers[$one]
+                        $holds = @($mu.InPlaceHolds | ForEach-Object { [string]$_ }); $guid = [string]$mu.ExchangeGuid
+                        $locations = @(ConvertFrom-PcmMailboxLocation @($mu.MailboxLocations))
+                        if (Get-PcmValue $mu 'UserPrincipalName' '') { $upn = [string](Get-PcmValue $mu 'UserPrincipalName' '') }
+                        if (Get-PcmValue $mu 'PrimarySmtpAddress' '') { $primarySmtp = [string](Get-PcmValue $mu 'PrimarySmtpAddress' '') }
+                        $muAddresses = @((Get-PcmValue $mu 'EmailAddresses' @()) | ForEach-Object { $_ } | ForEach-Object { [string]$_ } | Where-Object { $_ })
+                        if ($muAddresses.Count) { $emailAddresses = $muAddresses }
                     } elseif ($mailboxes.ContainsKey($one)) {
                         $mailbox = $mailboxes[$one]
                         $holds = @($mailbox.InPlaceHolds | ForEach-Object { [string]$_ }); if ($mailbox.LitigationHoldEnabled) { $holds += 'LitigationHold' }
@@ -1306,6 +1490,7 @@ function Get-PcmExoStateSet {
                     IsDirSynced = $(if ($user) { [bool]$user.IsDirSynced } else { $null }); Holds = $holds
                     Tag = $(if ($recipient -and $recipient.PSObject.Properties[$TagAttribute]) { [string]$recipient.$TagAttribute } else { '' })
                     UserType = $(if ($user) { [string]$user.RecipientTypeDetails } else { '' }); Locations = $locations
+                    UserPrincipalName = $upn; PrimarySmtpAddress = $primarySmtp; EmailAddresses = $emailAddresses
                 }
             }
         } catch {
@@ -1550,6 +1735,88 @@ function Get-PcmCloudStateSet {
         } catch { $result[$guid] = $_ }
     }
     return $result
+}
+#endregion
+
+#region Anchors of Recover -------------------------------------------------------------------------
+# What Recover compares with the cloud before it changes an object: data that the journal writer cannot change.
+
+function Test-PcmEntraGuid {
+    <# Is the text an Entra object id (a GUID in its usual form)? #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param([AllowNull()][AllowEmptyString()][string]$Text)
+    return [bool]($Text -match '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\z')
+}
+
+function Get-PcmAnchorUserSet {
+    <#
+    .SYNOPSIS
+        The immutable id (onPremisesImmutableId) of many Entra ID objects, read by Graph batches of 20 (one read per object). Only object IDs of the form of a GUID build a request.
+        Returns a hashtable ID -> Found, ImmutableId and Error ('' when the answer could be read).
+    #>
+    [CmdletBinding()]
+    param([AllowEmptyCollection()][string[]]$Id = @())
+    $result = @{}
+    $ids = @($Id | Where-Object { $_ -and (Test-PcmEntraGuid $_) } | Get-PcmDistinctText)
+    if (-not $ids.Count) { return $result }
+    $answers = Invoke-PcmGraphBatch -Requests @($ids | ForEach-Object { @{ Method = 'GET'; Url = ('/users/{0}?$select=id,onPremisesImmutableId' -f $_) } })
+    for ($i = 0; $i -lt $ids.Count; $i++) {
+        $answer = $answers[$i]
+        $result[$ids[$i]] = if ($answer.Ok) { [pscustomobject]@{ Found = $true; ImmutableId = [string](Get-PcmValue $answer.Body 'onPremisesImmutableId' ''); Error = '' } }
+            elseif ($answer.Status -eq 404) { [pscustomobject]@{ Found = $false; ImmutableId = ''; Error = '' } }
+            else { [pscustomobject]@{ Found = $false; ImmutableId = ''; Error = ('{0}: {1}' -f $answer.Status, $answer.Error) } }
+    }
+    return $result
+}
+
+function Get-PcmAnchorFinding {
+    <#
+    .SYNOPSIS
+        The anchors of one object that Recover is about to change, read from the cloud and the snapshot before the first change. Pure function.
+    .DESCRIPTION
+        Shape: the identity id of the journal is a GUID (any path). Identity: the Entra object carries the immutable id of the snapshot row; it is a refusal only for a row that Convert
+        matched by immutable id, a warning for a row matched by UPN or of unknown match kind. Ownership: on the Shared path the mailbox carries the tool tag. An object already deleted by
+        an earlier run (SharedDeleted) is checked for its shape only.
+    .PARAMETER MatchedBy
+        immutableId, UPN, or '' when the journal records no match kind.
+    .PARAMETER Cloud
+        Answer of Get-PcmAnchorUserSet for the object ($null when it was not read).
+    .OUTPUTS
+        Level (Refuse or Warn), Code, Message.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][object]$Item, [Parameter(Mandatory)][object]$Record, [Parameter(Mandatory)][string]$Path, [string]$MatchedBy = '', [AllowNull()][object]$Cloud = $null,
+        [AllowEmptyString()][string]$Tag = '', [string]$TagAttribute = '', [string]$TagValue = '')
+    $findings = [System.Collections.Generic.List[object]]::new()
+    $add = { param($Level, $Code, $Message) [void]$findings.Add([pscustomobject]@{ Level = $Level; Code = $Code; Message = $Message }) }
+    $override = 'If you know that this is the right object, set Recover.RequireAnchors = $false in the configuration file and run the same command again.'
+    $id = [string](Get-PcmValue $Item 'entra_id' '')
+    if (-not (Test-PcmEntraGuid $id)) {
+        & $add 'Refuse' 'ANCHOR_SHAPE' ("the identity id '{0}' of the journal is not an Entra object id (a GUID): no request was built for it and nothing was changed on this object. The journal was edited or damaged: restore it from a copy. {1}" -f (ConvertTo-PcmSafeText $id 64), $override)
+        return $findings.ToArray()
+    }
+    if ($Path -eq 'SharedDeleted') { return $findings.ToArray() }
+    if ($Cloud) {
+        if ($Cloud.Error) {
+            & $add 'Warn' 'ANCHOR_UNREADABLE' ("the Entra object {0} could not be read to compare its immutable id with the snapshot ({1}): the object goes on without this check. Look at it in Entra ID before the Apply." -f $id, (ConvertTo-PcmSafeText $Cloud.Error 200))
+        } else {
+            $expected = [string](Get-PcmValue $Record 'immutable_id' '')
+            $found = if ($Cloud.Found) { [string]$Cloud.ImmutableId } else { $null }
+            if ($null -eq $found -or -not [string]::Equals($found, $expected, [StringComparison]::Ordinal)) {
+                $shown = if ($null -eq $found) { 'no Entra object' } else { "immutable id '{0}'" -f (ConvertTo-PcmSafeText $found 64) }
+                if ($MatchedBy -eq 'immutableId') {
+                    & $add 'Refuse' 'ANCHOR_IDENTITY' ("the Entra object {0} has {1} and the snapshot row says '{2}', the id by which Convert found this object: it is not the object that was converted. Nothing was changed on it. Check the object in Entra ID. {3}" -f $id, $shown, (ConvertTo-PcmSafeText $expected 64), $override)
+                } else {
+                    & $add 'Warn' 'ANCHOR_IDENTITY_UPN' ("the Entra object {0} has {1} and the snapshot row says '{2}'. Convert found this object by its UPN, or the journal does not say how it was found (a batch of an earlier version): a difference can be legitimate. Check the object in Entra ID before the Apply." -f $id, $shown, (ConvertTo-PcmSafeText $expected 64))
+                }
+            }
+        }
+    }
+    if ($Path -eq 'Shared' -and $TagValue -and -not (Test-PcmSameText $Tag $TagValue)) {
+        & $add 'Refuse' 'ANCHOR_TAG' ("this shared mailbox does not carry the tag of the tool ({0} = {1}): it was not converted by this tool. Nothing was changed on it. Check the mailbox in Exchange Online. {2}" -f $TagAttribute, (ConvertTo-PcmSafeText $TagValue 64), $override)
+    }
+    return $findings.ToArray()
 }
 #endregion
 
@@ -2716,14 +2983,14 @@ function Get-PcmTrusteeFinding {
         if ([string]$permission.trustee_kind -eq 'Group') {
             $targets = @($Members | Where-Object { [string]$_.group_guid -eq [string]$permission.trustee_guid -and [string]$_.member_kind -eq 'User' } |
                 ForEach-Object { if ($_.member_upn) { [string]$_.member_upn } else { [string]$_.member_smtp } })
-            if (-not $targets.Count) { [void]$unknown.Add(('{0} {1} (group without user member)' -f $permission.access_right, $permission.trustee)) }
+            if (-not $targets.Count) { [void]$unknown.Add(('{0} {1} (group without user member)' -f $permission.access_right, (ConvertTo-PcmSafeText ([string]$permission.trustee) 120))) }
         } elseif (-not $permission.resolved) {
-            [void]$unknown.Add(('{0} {1} (not resolved at Collect)' -f $permission.access_right, $permission.trustee))
+            [void]$unknown.Add(('{0} {1} (not resolved at Collect)' -f $permission.access_right, (ConvertTo-PcmSafeText ([string]$permission.trustee) 120)))
         } else {
             $targets = @($(if ($permission.trustee_upn) { [string]$permission.trustee_upn } else { [string]$permission.trustee_smtp }))
         }
         foreach ($target in $targets) {
-            if ($target -and -not (& $Lookup $target)) { [void]$unknown.Add(('{0} {1} (not found in Exchange Online)' -f $permission.access_right, $target)) }
+            if ($target -and -not (& $Lookup $target)) { [void]$unknown.Add(('{0} {1} (not found in Exchange Online)' -f $permission.access_right, (ConvertTo-PcmSafeText ([string]$target) 120))) }
         }
     }
     $summary = 'FullAccess {0} · SendAs {1} · SendOnBehalf {2}' -f $counts.FullAccess, $counts.SendAs, $counts.SendOnBehalf
@@ -2762,17 +3029,26 @@ function Wait-PcmCondition {
 }
 
 function Get-PcmExoState {
-    <# Exchange Online view of one object: recipient type, ExchangeGuid, synchronised or not, holds, tag value. #>
+    <# Exchange Online view of one object: recipient type, ExchangeGuid, synchronised or not, holds, tag value, UPN and addresses. #>
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Identity, [string]$TagAttribute = 'CustomAttribute1')
     $recipient = Get-Recipient -Identity $Identity -ErrorAction SilentlyContinue
     $user = Get-User -Identity $Identity -ErrorAction SilentlyContinue
-    $holds = @(); $guid = ''
+    $holds = @(); $guid = ''; $upn = ''; $primarySmtp = ''; $emailAddresses = @()
+    if ($user) { $upn = [string](Get-PcmValue $user 'UserPrincipalName' '') }
     if ($recipient) {
         $guid = [string]$recipient.ExchangeGuid
+        $primarySmtp = [string](Get-PcmValue $recipient 'PrimarySmtpAddress' '')
+        $emailAddresses = @((Get-PcmValue $recipient 'EmailAddresses' @()) | ForEach-Object { $_ } | ForEach-Object { [string]$_ } | Where-Object { $_ })
         if ([string]$recipient.RecipientTypeDetails -eq 'MailUser') {
             $mailUser = Get-MailUser -Identity $Identity -ErrorAction SilentlyContinue
-            if ($mailUser) { $holds = @($mailUser.InPlaceHolds | ForEach-Object { [string]$_ }); $guid = [string]$mailUser.ExchangeGuid }
+            if ($mailUser) {
+                $holds = @($mailUser.InPlaceHolds | ForEach-Object { [string]$_ }); $guid = [string]$mailUser.ExchangeGuid
+                if (Get-PcmValue $mailUser 'UserPrincipalName' '') { $upn = [string](Get-PcmValue $mailUser 'UserPrincipalName' '') }
+                if (Get-PcmValue $mailUser 'PrimarySmtpAddress' '') { $primarySmtp = [string](Get-PcmValue $mailUser 'PrimarySmtpAddress' '') }
+                $muAddresses = @((Get-PcmValue $mailUser 'EmailAddresses' @()) | ForEach-Object { $_ } | ForEach-Object { [string]$_ } | Where-Object { $_ })
+                if ($muAddresses.Count) { $emailAddresses = $muAddresses }
+            }
         } elseif ([string]$recipient.RecipientTypeDetails -match 'Mailbox$') {
             $mailbox = Get-Mailbox -Identity $Identity -ErrorAction SilentlyContinue
             if ($mailbox) { $holds = @($mailbox.InPlaceHolds | ForEach-Object { [string]$_ }); if ($mailbox.LitigationHoldEnabled) { $holds += 'LitigationHold' } }
@@ -2783,7 +3059,75 @@ function Get-PcmExoState {
         IsDirSynced = $(if ($user) { [bool]$user.IsDirSynced } else { $null }); Holds = $holds
         Tag = $(if ($recipient -and $recipient.PSObject.Properties[$TagAttribute]) { [string]$recipient.$TagAttribute } else { '' })
         UserType = $(if ($user) { [string]$user.RecipientTypeDetails } else { '' })
+        UserPrincipalName = $upn; PrimarySmtpAddress = $primarySmtp; EmailAddresses = $emailAddresses
     }
+}
+
+function Get-PcmPostSyncDifference {
+    <#
+    .SYNOPSIS
+        Compares UPN, primary SMTP address and proxy addresses of a synchronised cloud MailUser against the snapshot record after Recover.
+    .DESCRIPTION
+        Returns POST_SYNC_DIFF warning objects naming each differing attribute and both values (control/bidi characters neutralised).
+        Attributes omitted by the cloud state are skipped rather than producing false warnings. Never changes exit code or rolls back automatically.
+    .OUTPUTS
+        Objects with Code ('POST_SYNC_DIFF'), Attribute, Expected, Actual, Message.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][object]$Record,
+        [AllowNull()][object]$State
+    )
+    if ($null -eq $State) { return @() }
+    $findings = [System.Collections.Generic.List[object]]::new()
+    $snapUpn = ([string](Get-PcmValue $Record 'user_principal_name' '')).Trim()
+    $cloudUpn = ([string](Get-PcmValue $State 'UserPrincipalName' '')).Trim()
+    if ($snapUpn -and $cloudUpn -and -not (Test-PcmSameText $snapUpn $cloudUpn)) {
+        [void]$findings.Add([pscustomobject]@{
+            Code = 'POST_SYNC_DIFF'; Attribute = 'UserPrincipalName'; Expected = $snapUpn; Actual = $cloudUpn
+            Message = ("POST_SYNC_DIFF: UserPrincipalName after sync is '{0}', snapshot had '{1}'." -f (ConvertTo-PcmSafeText $cloudUpn 120), (ConvertTo-PcmSafeText $snapUpn 120))
+        })
+    }
+    $snapPrimary = ([string](Get-PcmValue $Record 'primary_smtp_address' '')).Trim()
+    $cloudPrimary = ([string](Get-PcmValue $State 'PrimarySmtpAddress' '')).Trim()
+    if ($snapPrimary -and $cloudPrimary -and -not (Test-PcmSameText $snapPrimary $cloudPrimary)) {
+        [void]$findings.Add([pscustomobject]@{
+            Code = 'POST_SYNC_DIFF'; Attribute = 'PrimarySmtpAddress'; Expected = $snapPrimary; Actual = $cloudPrimary
+            Message = ("POST_SYNC_DIFF: PrimarySmtpAddress after sync is '{0}', snapshot had '{1}'." -f (ConvertTo-PcmSafeText $cloudPrimary 120), (ConvertTo-PcmSafeText $snapPrimary 120))
+        })
+    }
+    $cloudRaw = @((Get-PcmValue $State 'EmailAddresses' @()) | ForEach-Object { $_ } | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
+    $snapJson = [string](Get-PcmValue $Record 'email_addresses_json' '')
+    if ($cloudRaw.Count -gt 0 -and $snapJson) {
+        $snapRaw = @()
+        try { $snapRaw = @(($snapJson | ConvertFrom-PcmJson) | ForEach-Object { $_ } | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ }) } catch { $snapRaw = @() }
+        if ($snapRaw.Count -gt 0) {
+            $snapSet = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+            foreach ($addr in $snapRaw) { [void]$snapSet.Add($addr) }
+            $cloudSet = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+            foreach ($addr in $cloudRaw) { [void]$cloudSet.Add($addr) }
+            $missing = @($snapRaw | Where-Object { -not $cloudSet.Contains($_) } | Get-PcmDistinctText)
+            $added = @($cloudRaw | Where-Object { -not $snapSet.Contains($_) } | Get-PcmDistinctText)
+            if ($missing.Count -gt 0 -or $added.Count -gt 0) {
+                $parts = [System.Collections.Generic.List[string]]::new()
+                if ($missing.Count -gt 0) {
+                    $shown = (@($missing | Select-Object -First 5 | ForEach-Object { ConvertTo-PcmSafeText $_ 80 })) -join ', '
+                    if ($missing.Count -gt 5) { $shown += (' (+{0} more)' -f ($missing.Count - 5)) }
+                    [void]$parts.Add(('missing from cloud: {0}' -f $shown))
+                }
+                if ($added.Count -gt 0) {
+                    $shown = (@($added | Select-Object -First 5 | ForEach-Object { ConvertTo-PcmSafeText $_ 80 })) -join ', '
+                    if ($added.Count -gt 5) { $shown += (' (+{0} more)' -f ($added.Count - 5)) }
+                    [void]$parts.Add(('added after sync: {0}' -f $shown))
+                }
+                [void]$findings.Add([pscustomobject]@{
+                    Code = 'POST_SYNC_DIFF'; Attribute = 'EmailAddresses'; Expected = ($missing -join '; '); Actual = ($added -join '; ')
+                    Message = ('POST_SYNC_DIFF: proxy addresses differ from the snapshot ({0}).' -f ($parts -join '; '))
+                })
+            }
+        }
+    }
+    return $findings.ToArray()
 }
 
 function Set-PcmSourceOfAuthority {
@@ -3420,23 +3764,23 @@ function Invoke-PcmEntraConnectObject {
 #endregion
 
 Export-ModuleMember -Function Get-PcmRunningPipeline, Get-PcmCallTimeout, Get-PcmCallTimeoutSecond, Get-PcmCallTimeoutMessage, Start-PcmCallGuard, Stop-PcmCallGuard, Install-PcmCallGuard, Test-PcmClientTimeout,
-    Connect-PcmCloud, Disconnect-PcmCloud, Get-PcmModuleQuietDefault, Read-PcmModuleWarning, Add-PcmModuleWarning, Set-PcmWriteApproval, Confirm-PcmWrite, Invoke-PcmGraph, Get-PcmGraphRole, Get-PcmTenantFact, Get-PcmSkuExchangePlan,
+    Connect-PcmCloud, Disconnect-PcmCloud, Test-PcmDomainJoined, Get-PcmHostTopologyWarning, Get-PcmModuleQuietDefault, Read-PcmModuleWarning, Add-PcmModuleWarning, Set-PcmWriteApproval, Confirm-PcmWrite, Invoke-PcmGraph, Get-PcmGraphRole, Get-PcmTenantFact, Get-PcmSkuExchangePlan,
     Test-PcmSharedGrant, Test-PcmBatchExpectation, Get-PcmDelegatedScope, Test-PcmNonInteractiveProcess, Test-PcmGroupReadRole, Get-PcmAdminRole, Get-PcmRoleNeed, Test-PcmAdminRole, Find-PcmEntraGroup, Get-PcmEntraGroupMember, Get-PcmExoCommandName,
     Test-PcmNativeResource, Get-PcmResourceIntent, Get-PcmResourceProtectionMode, Assert-PcmUnprotectedResource, Assert-PcmResourceOrganizationUnheld, Test-PcmUnprotectedResourceDeleted, Get-PcmUnprotectedRecoverCollisions, Get-PcmUnprotectedDeletionProgress, Assert-PcmUnprotectedDeletionRepeatable, Get-PcmResourceAddresses, Get-PcmResourceInventory, Get-PcmResourceCollisions,
     Get-PcmOwnedResource, Read-PcmResourceSettings, Test-PcmResourceConfigurationReadiness, Get-PcmResourceGroup, Test-PcmResourceLicence, Set-PcmResourceProvisioningDisabled, Set-PcmResourceConfiguration, Enable-PcmResourceBooking, Set-PcmResourceRoomListMembership, Get-PcmResourceRoute,
     Get-PcmResourceKeys, ConvertTo-PcmRoomListRecord, Get-PcmResourceCloudRoomList, Test-PcmRoomListCreationReadiness, Set-PcmRoomListConfiguration,
     Get-PcmMailboxPlanId, Get-PcmFreeUnit, Get-PcmSkuSpelling, Get-PcmSharedUnitCount, Test-PcmTenantReadiness, Get-PcmCloudState, Get-PcmReadiness, Get-PcmTrusteeFinding,
-    Get-PcmCloudStateSet, Get-PcmExoStateSet, Get-PcmSyncBehaviorSet, Invoke-PcmGraphBatch, Get-PcmGraphUserSet, ConvertFrom-PcmMailboxLocation, Test-PcmNetworkFailure,
-    Wait-PcmCondition, Get-PcmExoState, Set-PcmSourceOfAuthority, Get-PcmSourceOfAuthority, Set-PcmUsageLocation, Set-PcmGroupMember,
+    Get-PcmCloudStateSet, Get-PcmExoStateSet, Get-PcmSyncBehaviorSet, Invoke-PcmGraphBatch, Get-PcmGraphUserSet, Test-PcmEntraGuid, Get-PcmAnchorUserSet, Get-PcmAnchorFinding, ConvertFrom-PcmMailboxLocation, Test-PcmNetworkFailure,
+    Wait-PcmCondition, Get-PcmExoState, Get-PcmPostSyncDifference, Set-PcmSourceOfAuthority, Get-PcmSourceOfAuthority, Set-PcmUsageLocation, Set-PcmGroupMember,
     Test-PcmGroupMember, Get-PcmDisabledPlanForExchangeOnly, Set-PcmLicence, Get-PcmUserLicence, Get-PcmDirectLicence, Enable-PcmLicencePlan,
     Restore-PcmLicence, Remove-PcmIdentity, Test-PcmDeletedIdentity,
     Connect-PcmCompliance, Get-PcmHoldPolicySet, Test-PcmToolHold, Add-PcmHoldLocationSet, Remove-PcmHoldLocationSet, Get-PcmKioskAssignment, Get-PcmSharedGrant, Grant-PcmSharedPermission, Test-PcmSyncServer, Invoke-PcmEntraConnect, Invoke-PcmEntraConnectObject
 
 # SIG # Begin signature block
-# MIImKwYJKoZIhvcNAQcCoIImHDCCJhgCAQExDzANBglghkgBZQMEAgEFADB5Bgor
+# MIImKgYJKoZIhvcNAQcCoIImGzCCJhcCAQExDzANBglghkgBZQMEAgEFADB5Bgor
 # BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
-# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCC4k+pLW2HeAetC
-# vzLqN9enOLywRDTL8wl7OVtCh9gdhqCCDW8wggZyMIIEWqADAgECAghkM1HTxzif
+# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCB/I69pxT4/hFEm
+# tsd5XW+RqgCofBuOJo/VSi8xiOTvnKCCDW8wggZyMIIEWqADAgECAghkM1HTxzif
 # CDANBgkqhkiG9w0BAQsFADB8MQswCQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMx
 # EDAOBgNVBAcMB0hvdXN0b24xGDAWBgNVBAoMD1NTTCBDb3Jwb3JhdGlvbjExMC8G
 # A1UEAwwoU1NMLmNvbSBSb290IENlcnRpZmljYXRpb24gQXV0aG9yaXR5IFJTQTAe
@@ -3508,28 +3852,28 @@ Export-ModuleMember -Function Get-PcmRunningPipeline, Get-PcmCallTimeout, Get-Pc
 # ULeH38N0Vr83psiJVuBSxQyt5nRVrpYz7FACq5gtXELkyViq/rGOlJKaRrgQ6WWq
 # eoIXqKhVFAdP/jAEm2M8ezoVYsUgPyKY2OcuecV9coulAcxUIUydx6qYiOfsGj5u
 # Dy7l4aYjvB771wkUMzUQwxzcDYXJtMMTaWRe6n9EemR67jc73u5CJyFg3PfA5WR1
-# wZislcdCZuS6MYIYEjCCGA4CAQEwgYwweDELMAkGA1UEBhMCVVMxDjAMBgNVBAgM
+# wZislcdCZuS6MYIYETCCGA0CAQEwgYwweDELMAkGA1UEBhMCVVMxDjAMBgNVBAgM
 # BVRleGFzMRAwDgYDVQQHDAdIb3VzdG9uMREwDwYDVQQKDAhTU0wgQ29ycDE0MDIG
 # A1UEAwwrU1NMLmNvbSBDb2RlIFNpZ25pbmcgSW50ZXJtZWRpYXRlIENBIFJTQSBS
 # MQIQBof4ljXihJpmCqqt2mhAWzANBglghkgBZQMEAgEFAKCBhDAYBgorBgEEAYI3
 # AgEMMQowCKACgAChAoAAMBkGCSqGSIb3DQEJAzEMBgorBgEEAYI3AgEEMBwGCisG
-# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCDoXi8+5V5f
-# jg/PAOiNOhinmF7N7v+KMgUlNavCQATHTTANBgkqhkiG9w0BAQEFAASCAgBt57ck
-# uZtwfBu/84MvMHIHNkSOWtFRKtUOfq9qagW069YDvbtihsbzzXNsjzLIyCH80Yui
-# bFWfL2q4WgSs7YIrCzCHLrO7NgmnknKCchY2zHgpM7vKApCSYzDQQq97qUwTLUBY
-# oeYZpI2/Aa+B4oOumBhT5N6YOpGwyXKs2pNsLGGxFTaTJF/ZcmqnARl6gjVXl0dt
-# 0kr3jnNCEkfHfuryU4m5GDBM5k9gbbeim5tIuR5Jdj8s+Jf+Ft9axLDm/yE/Ym92
-# LcdADg2CRp1fWVz4d06RVJg3k4Q0MvTfXK/xsyijuTpz8B/242piF19RVn5gId8W
-# v5ZFpEs7wExiJM4gjQHDiOYy83/4U76IZ9ZUlihUSKfgp+TsXTXJoJSODzw9Diwi
-# ar8mf1rOo0NTdcxGZUf+Rq8y1dwm/hrF0pCcMu3rgPjI/LyHWJS+LPkTt80ueve5
-# 0ZlatnN9ENunMWO8booq2ldpaDqmsNoja8hwR2rQW/4kNn/H5An2toBunQ8hzVkg
-# 5V5q9rKMx/5LOoOqtSB4HDOoGAo5mM3KEjFtATj2FtrHPjeA55NGiOSpulHNv4n6
-# 209/QGobBIappDYrNf6B0x0LaV71yj6Jxw1Jt92/cdoAk/5HY+FdX7dXFnKmEllz
-# O7PgR0KurcX0bRhTmJZtmTDQwARxCIvlW3N+aqGCFM8wghTLBgorBgEEAYI3AwMB
-# MYIUuzCCFLcGCSqGSIb3DQEHAqCCFKgwghSkAgEDMQ0wCwYJYIZIAWUDBAIBMIGJ
+# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCAfia71hqTc
+# uVVikHPCkhj26F4cCRLot4NONh7gsRK9fDANBgkqhkiG9w0BAQEFAASCAgBfB30i
+# GdDsm7WmdLkgoo6Ce/rwJo1L40EMgbB39TCLS+k0XSDU0dkDn8cuRMp6YRxi3p+W
+# Wq0V6PIj2Ac109Eve8cxTzp01Z6DyXzZ2Tb36K8iLuxNJSYYUtqDi8lRweV3/FF9
+# yCtDP8YtxRVjZmn2kUiGboWuv7HqgenNjpqdybRr/mL7tmIOvabKJc0ZvSi8iSeq
+# z0AiTy9/DF+F1vML5ZvBZwjZNFfLnZ7SB9cUziL/tWw4Sc6j5VUzxtQlCXqOS3f+
+# QLEZnIih8VhQRM8m/8126Czokku/6d5xLywICBfLE4SwGJ9xa7n6pTfteNb4T7h0
+# rz7PeBH+AR+r9FVRSg//mkvsIwgut5fwKCL7GmZTTubTH/7p5VaK1sH9e19TXw8R
+# uaUEsGQMlNlhtajmUBIagN1g52ou+ZiULYmh1Ig8JKQqsvI9ESJmBWxaBpI9OAq0
+# pQnX3RM5xBnwVzrTEToD37hSpDJsQPd1q5qGAgSxM3XK2P86plNz9keNqMfdgV1n
+# QtG8TKrzBx7mLg7K1ngUUcFQdlrVh1TktYZR9FmETkxv4LRM/ERdnJlSpoS1uM6E
+# hme4ZQwA0S+0mntm9ams2/pl4MEapLYq5xvbyaZg+YJxNLnRmLeIOF1rBKuI7VPp
+# 9ftWYlXDEh4Yg5NP41cATWhflLmzFIjzr5LXBqGCFM4wghTKBgorBgEEAYI3AwMB
+# MYIUujCCFLYGCSqGSIb3DQEHAqCCFKcwghSjAgEDMQ0wCwYJYIZIAWUDBAIBMIGJ
 # BgsqhkiG9w0BCRABBKB6BHgwdgIBAQYMKwYBBAGCqTABAwYBMDEwDQYJYIZIAWUD
-# BAIBBQAEIKPSvZbj9yy1yKgCA5OCXxJTKHQoXRI9U0QADcs03VozAggGAex7TMRv
-# axgPMjAyNjExMTcxODM5MTJaMAMCAQECEFHIBJi4yHM13V1A0+YJiCKgghGnMIIE
+# BAIBBQAEINBAnCzpiw9A1B+II6FLFRgLfFdLfmQm/eZC31W+TD1HAgglQ7lP7pOV
+# ShgPMjAyNjExMjkxNTQzNDVaMAMCAQECEF1rgcC9i50q4kbBGKMOzcGgghGnMIIE
 # 8zCCAtugAwIBAgIQVEP4N71a7hgBhHK4XNqO4zANBgkqhkiG9w0BAQsFADByMQsw
 # CQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMxEDAOBgNVBAcMB0hvdXN0b24xETAP
 # BgNVBAoMCFNTTCBDb3JwMS4wLAYDVQQDDCVTU0wuY29tIFRpbWVzdGFtcGluZyBJ
@@ -3624,17 +3968,17 @@ Export-ModuleMember -Function Get-PcmRunningPipeline, Get-PcmCallTimeout, Get-Pc
 # rDMtXndUg3qhJL4pA3ZUlo7w5lM5ml+A7ijr/3Gk2v4QRoDeE2ShmTXdHgtqo8L/
 # fT119mYcETycE2NYGRXsBl3N0rzDsHRr8P3TrprqhRrX04iS0P7eQ+lDxgS3yhGn
 # 3OzWGhDt9Gf2x1qe0/qdhFAVOkXxzMZz4Uat6xsAfzX0+/m8GEKW5Ojw/HY+kLvV
-# wzSPOzGCAlcwggJTAgEBMIGGMHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhh
+# wzSPOzGCAlYwggJSAgEBMIGGMHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhh
 # czEQMA4GA1UEBwwHSG91c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMM
 # JVNTTC5jb20gVGltZXN0YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4Y
 # AYRyuFzajuMwCwYJYIZIAWUDBAIBoIIBYDAaBgkqhkiG9w0BCQMxDQYLKoZIhvcN
-# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTExNzE4MzkxMlowKAYJKoZIhvcNAQk0
-# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEIP8L
-# lWdoJKnCS2J6Ej3roM8ur/4IlE9fFRR2x63tZ70hMIHIBgsqhkiG9w0BCRACLzGB
+# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTEyOTE1NDM0NVowKAYJKoZIhvcNAQk0
+# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEICT2
+# jXMIZaPYC6nlvL5OYYfuhxoccbL9bFpFeN9i9De0MIHIBgsqhkiG9w0BCRACLzGB
 # uDCBtTCBsjCBrwQgV0/qF6r6XnxqK5sIyZixc15FCzhzykTmokygkw5j87AwgYow
 # dqR0MHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhhczEQMA4GA1UEBwwHSG91
 # c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMMJVNTTC5jb20gVGltZXN0
 # YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4YAYRyuFzajuMwCgYIKoZI
-# zj0EAwIESDBGAiEAxE1pVfWhzVNsOj8L97oPC0+SbzwecqwYIDcQsampMDUCIQCL
-# hGiIcoONDm/GU9x1by0qe6GU15SOgH2gshntuJx+dw==
+# zj0EAwIERzBFAiEAnHU9V3MFW1b0L4BZIXoZ9dyDkTkOe0AqdEwkW1mWXX4CICrb
+# 1Dk1UhqSQKZ/ceCVfCkKfk5iNECp+p0vvsdZiuiT
 # SIG # End signature block

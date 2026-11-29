@@ -1,5 +1,24 @@
 # Changelog
 
+## 2.2.0 - 2026-11-29
+
+Highlights, in plain words:
+
+- **PowerShell 7.6 everywhere.** Every action, Collect and the console included, now requires PowerShell 7.6 or later (`pwsh.exe`). If an older 7.5 scheduled task starts the entry script, it stops before the integrity bootstrap with a clear message and writes a timestamped entry to `logs\PraCloudMailbox-engine.log`. Schedule Preview and the console **Daily Collect** light show the registered task engine version and last result code.
+- **SQLite 3.54.1 and database hardening.** Bundled SQLite is updated to `System.Data.SQLite` 2.0.4 and official SQLite 3.54.1 (`e_sqlite3.dll`), with `PRAGMA foreign_keys = ON`, `trusted_schema = OFF`, defensive mode, and triggers/views disabled on every connection. By default (`Store.RefuseForeignObjects = $true`), a snapshot or journal containing unexpected triggers, views or virtual tables is refused before any write; older schema 1, 2 and 3 snapshots and journals stay readable with unchanged digests.
+- **Recover cloud anchors and first-seen ledger.** Before changing a cloud object, Recover checks that the recorded identity ID is a GUID, that Entra objects matched by immutable ID still carry the snapshot's immutable ID, and that shared mailboxes carry the tool's tag (`Recover.RequireAnchors = $true` by default). A first-seen ledger beside the journal warns when a snapshot run reappears with different content or comes from an unexpected environment.
+- **Content fingerprints and transparent plans.** Collect computes and prints a deterministic content fingerprint (`PCMFP1`) for off-site recording; Check, Convert and Recover accept `-ExpectedFingerprint` to stop before any change on mismatch. Convert plans show shared mailbox trustees and changes since the previous snapshot, plus a concise summary of the settings steering the run.
+- **Rebuilt AD verification and host topology guidance.** Opt-in `Recover.RequireAdVerified = $true` requires `-AdVerified` or typing `AD VERIFIED` before Recover Apply, and compares post-sync attributes (`POST_SYNC_DIFF`). Cloud actions and the console warn when a domain-joined computer holds the cloud application certificate private key (`Security.AcceptedHostTopology = $true` silences it); private key exportability and key-file ACLs are checked with warnings.
+- **Optional snapshot authenticity, journal sealing, encrypted backups and Cleanup.**
+  - Opt-in `.auth` HMAC-SHA-256 sidecars (`Snapshot.Authenticate`, `Snapshot.RequireAuthentication`) and journal batch sealing / event chaining (`Journal.Seal`, `Journal.RequireSeal`, `Journal.ChainEvents`).
+  - Opt-in AES-256-GCM encrypted backup copies (`.pcmenc` under `Storage.Protect = 'KeyFile' | 'Certificate'`) requiring two independent keys (primary + offline recovery), always keeping the clear readable copy, with `-Action Check -TestRestore` and a 30-day reminder.
+  - Opt-in `-Action Cleanup` enforcing a 10-generation / 90-day history floor (unless `-AllowBelowMinimumHistory`), never automatic and requiring interactive `CLEANUP` confirmation.
+- **Folder permissions, isolated servers, Windows events and console hardening.**
+  - Read-only ACL checks on package, config, data, Entra Connect script/credential and key files, reporting non-trusted SIDs with language-neutral `icacls *SID` commands (`Security.RequireProtectedFolders` and `Security.AcceptedWriterSids` opt-in).
+  - Package integrity verifier accepts non-redirecting cloud/dedup/WOF reparse tags (refusing symlinks/junctions), handles generated folders case-insensitively, and supports isolated servers via pinned-thumbprint, timestamped chain-only verification with a warning.
+  - Opt-in Windows Application events (`Logging.WindowsEvents = 'Auto'`, source `PraCloudMailbox`, IDs `5100`–`5400`, off by default), optional UTC timestamp offset (`Logging.TimestampOffset`), operator SID in logs/journals, built-in trustee SID/RID exclusion (`Collect.ExcludeBuiltInBySid`), strict HTML report Content-Security-Policy hashes, `<0xNN>` control/bidi escaping in console/log and leading-space/bidi CSV formula guard, physical-path GUI folder enforcement, IPC nonce verification, typed consent option (`Security.TypedConsents`), and `Console.NetworkProbes = 'Off'` to skip startup probes.
+- **Upgrading from 2.1.1.** Upgrade the **cloud admin server first**, then the Collect host; keep existing schema 3 snapshots and journals (no schema version change). Add new 2.2.0 configuration keys only after every host runs 2.2.0.
+
 ## 2.1.1 - 2026-11-17
 
 Highlights, in plain words:

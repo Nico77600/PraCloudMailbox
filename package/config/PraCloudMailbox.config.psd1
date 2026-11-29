@@ -2,7 +2,7 @@
 #  PRA Cloud Mailbox - configuration file
 #  --------------------------------------------------------------------------
 #  Author  : Nicolas Fabert
-#  Version : 2.1.1
+#  Version : 2.2.0
 #
 #  This file is read by Invoke-PraCloudMailbox.ps1. It is a PowerShell data
 #  file: text between quotes, $true / $false, numbers, and @( ) for lists.
@@ -19,8 +19,9 @@
 
     # ---------------------------------------------------------------------
     # Exchange on-premises (Collect only, before the disaster).
-    # Collect reads Exchange through a remote session (http://<Server>/PowerShell/, Kerberos): run it from any domain-joined
-    # Windows server with PowerShell 7.5, typically the cloud admin server.
+    # Collect reads Exchange through a remote session (http://<Server>/PowerShell/, Kerberos): run it from a dedicated
+    # domain-joined Windows server. Keep the cloud actions and their application certificate on a separate, non-domain-joined
+    # cloud admin server so a domain compromise cannot reach the cloud certificate before a disaster.
     #   Server           : host name of an Exchange server (required to run Collect), e.g. 'EX01.contoso.com'
     #   DomainController : the DC used for every read of a run ('' = chosen by Exchange)
     # ---------------------------------------------------------------------
@@ -58,6 +59,7 @@
         SharedPermissions            = $true    # FullAccess (+ AutoMapping), SendAs, SendOnBehalf of shared/legacy synced resources; never native CloudResource
         ExpandGroupTrustees          = $true    # groups used as trustees: members stored (recursive), granted one by one at Convert
         ExcludeTrustees              = @('Administrator')   # sAMAccountName, DOMAIN\sam or wildcard; system accounts are always excluded
+        ExcludeBuiltInBySid          = $false   # $true also excludes built-in/admin trustees by well-known SID/RID (changes new snapshot permissions)
         MailboxStatistics            = $false   # item count and size (slower; useful to size Kiosk mailboxes, 2 GB)
         Contacts                     = $false   # mail contacts (optional)
         ContactsSearchBase           = ''
@@ -83,11 +85,51 @@
     # Copy it to the cloud admin server after each Collect (or replicate BackupFolder).
     # ---------------------------------------------------------------------
     Store = @{
-        Path               = '.\data\PraCloudMailbox.db'
-        KeepSnapshots      = 10                 # older complete snapshots are deleted
-        BackupFolder       = '.\data\backup'    # a consistent copy after each Collect -Mode Apply
-        MaxSnapshotAgeDays = 7                  # Check warns when the last snapshot is older
-        JournalPath        = '.\data\PraCloudMailbox-journal.db'   # cloud side: batches of Convert / Recover (never overwritten by a Collect)
+        Path                 = '.\data\PraCloudMailbox.db'
+        KeepSnapshots        = 10                 # older complete snapshots are deleted
+        BackupFolder         = '.\data\backup'    # a consistent copy after each Collect -Mode Apply
+        MaxSnapshotAgeDays   = 7                  # Check warns when the last snapshot is older
+        JournalPath          = '.\data\PraCloudMailbox-journal.db'   # cloud side: batches of Convert / Recover (never overwritten by a Collect)
+        # RefuseForeignObjects:
+        #   $true  (default) refuses a snapshot or journal database that holds a trigger, a view or a virtual table (this tool never creates them);
+        #          unknown tables and indexes produce warnings.
+        #   $false turns those refusals into warnings (triggers and views remain disabled on the connection). The override is recorded in the banner, log and journal.
+        RefuseForeignObjects = $true
+    }
+
+    # Optional keyed HMAC-SHA-256 sidecar (.auth) for the snapshot copy channel (off by default).
+    # Create the 32-byte key file once with New-PcmAuthKeyFile and copy it manually to the cloud admin server.
+    # Because the key resides on the Collect host, .auth detects tampering in transit or backup storage, not on a compromised Collect host.
+    Snapshot = @{
+        Authenticate          = $false  # Collect writes <file>.auth beside the live file and each backup copy
+        RequireAuthentication = $false  # Convert/Recover Apply stop when .auth is missing or invalid (unless -AcceptUnverifiedSnapshot)
+        KeyFile               = ''      # path to the 32-byte key file (e.g. '.\data\snapshot.auth.key')
+    }
+
+    # Optional journal authenticity controls (cloud admin server, off by default).
+    Journal = @{
+        Seal        = $false  # Convert stores an HMAC-SHA-256 batch seal in meta (seal:<batch_id>) using KeyFile
+        RequireSeal = $false  # Recover Apply stops when the batch seal is missing or invalid
+        KeyFile     = ''      # path to the 32-byte key file on the cloud admin server
+        ChainEvents = $false  # link new batch_event rows via the nullable prev SHA-256 hash column
+    }
+
+    # Optional AES-256-GCM encryption at rest for additional snapshot backup copies (.pcmenc, off by default).
+    # Always requires two independent wrappers (primary + offline recovery) and never removes the clear live file or clear backup copy.
+    # Run -Action Check -TestRestore after enabling and at least every 30 days to verify decryption end to end.
+    Storage = @{
+        Protect                       = 'Off'  # 'Off', 'KeyFile' or 'Certificate'
+        KeyFile                       = ''     # primary 32-byte key file (KeyFile mode)
+        RecoveryKeyFile               = ''     # independent offline recovery 32-byte key file (mandatory in KeyFile mode)
+        CertificateThumbprint         = ''     # primary RSA certificate thumbprint (Certificate mode)
+        RecoveryCertificateThumbprint = ''     # independent offline recovery RSA certificate thumbprint (mandatory in Certificate mode)
+    }
+
+    # History floor for -Action Cleanup (never automatic; Apply requires typing CLEANUP).
+    # Values below 10 generations or 90 days are raised to the floor unless -AllowBelowMinimumHistory is passed explicitly.
+    Cleanup = @{
+        MinGenerations = 10
+        MinDays        = 90
     }
 
     # ---------------------------------------------------------------------
@@ -149,7 +191,16 @@
 
     # Recover.WaveSize: shared mailboxes rolled back together (1 to 1000). 0 = the same number as
     # Licensing.Shared.Parallel. Recover uses no licence unit: this number is independent from the licence pool.
-    Recover = @{ WaveSize = 0 }
+    # Recover.RequireAnchors: before the first change on an object, Recover compares the cloud object with the snapshot and the journal.
+    #   $true  (default) an object that no genuine run can have produced is left untouched with a reason and the rest of the batch goes on:
+    #          an identity id that is not a GUID, an Entra object that does not carry the immutable id of the snapshot row (only a row that
+    #          Convert matched by immutable id), a shared mailbox that does not carry the tool tag (Retention.TagAttribute = Retention.TagValue).
+    #   $false the same findings are warnings and the object proceeds. The override is written in the banner, the log and the journal of the run.
+    # Recover.RequireAdVerified: opt-in gate before Recover -Mode Apply starts any change.
+    #   $false (default) no extra prompt beyond the normal Apply confirmation.
+    #   $true  Apply requires -AdVerified on the command line or typing 'AD VERIFIED' (any letter case; -Force does not bypass it)
+    #          and records who confirmed and when in the run log and journal.
+    Recover = @{ WaveSize = 0; RequireAnchors = $true; RequireAdVerified = $false }
 
     # Native rooms/equipment EXCLUDED from Entra sync (Scope.ResourceMode = 'CloudResource').
     # Collect captures their booking settings; Convert creates actual room/equipment mailboxes.
@@ -195,11 +246,32 @@
         MinVersion     = '2.5.76.0'
     }
 
+    # Optional security and topology settings (all non-blocking by default).
+    #   AcceptedHostTopology    : $false (default) warns on cloud actions when this computer is joined to Active Directory
+    #                             and also holds the private key of Cloud.CertificateThumbprint (two separate hosts are recommended).
+    #                             Set to $true only if you intentionally run both roles on one host and accept that risk.
+    #   TypedConsents           : $false (default); when $true, Apply runs require typed phrases for native resource consents
+    #                             and a typed reason for -AcceptUnverifiedSnapshot (-Force does not bypass them).
+    #   RequireProtectedFolders : $false (default) warns when non-trusted SIDs can modify package/config/data/script paths
+    #                             or read data/log/report folders; $true refuses Apply runs on exposed package/data paths.
+    #   AcceptedWriterSids      : optional list of additional trusted SIDs (e.g. @('S-1-5-21-...-1001')) silenced by the folder check.
+    Security = @{
+        AcceptedHostTopology    = $false
+        TypedConsents           = $false
+        RequireProtectedFolders = $false
+        AcceptedWriterSids      = @()
+    }
+
     Logging = @{
-        Folder = '.\logs'                    # one log + one transcript per run
+        Folder          = '.\logs'           # one log + one transcript per run
+        TimestampOffset = $false             # $true appends the local UTC offset (e.g. +01:00) to log line timestamps
+        WindowsEvents   = 'Off'              # 'Off' (default) or 'Auto' (Application log, source PraCloudMailbox, IDs 5100-5400)
     }
     Report = @{
         Enabled = $true                      # CSV + HTML report of each run
         Folder  = '.\reports'
+    }
+    Console = @{
+        NetworkProbes = 'Auto'               # 'Auto' (default) or 'Off' (skips startup HTTPS and Exchange probes in -Gui)
     }
 }

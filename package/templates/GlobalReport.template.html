@@ -1,8 +1,8 @@
-<!doctype html>
+﻿<!doctype html>
 <!--
     PRA Cloud Mailbox - global report template (the batch from end to end)
     Author  : Nicolas Fabert
-    Version : 2.1.1
+    Version : 2.2.0
     PRA.Common.psm1 (Write-PcmGlobalReportHtml) replaces the markers below. Texts are HTML-encoded by the code:
       {{TITLE}} {{HEADING}} {{SUBTITLE}} {{VERSION}}  texts of the header (the title of the page, the heading, the line under it, the tool version)
       {{TILES}}        tiles (Objects, Converted, Rolled back, In progress, Failed, Skipped, Events, Runs)
@@ -16,8 +16,9 @@
     The objects are shown through a virtual grid (at most 200 rows exist in the page at any time); the journey of an object is built from the events when its row is
     clicked and is shown in pages, so no object and no event is ever left out. Adding #object=<identity or object GUID> to the address opens that journey.
     Everything else is static: edit texts, colours or layout here.
+    The Content-Security-Policy meta names the SHA-256 of each inline script and of the style element (the data blocks are not scripts). Change the text of one of them and the matching hash in the meta together.
 -->
-<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<html lang="en"><head><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-vD2P5QZUczkKHR2JjzIiYPsPm40QBXHbeq7a7TatD78='; style-src 'sha256-8yN3IxU0+hITSiObTc1Jo6A8uwPjIHhuRtv+WWAJcsI='; base-uri 'none'; form-action 'none'"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{TITLE}}</title>
 <style>
 :root {

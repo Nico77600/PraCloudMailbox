@@ -38,7 +38,7 @@ package/docs/PraCloudMailbox-Guide.md -text whitespace=blank-at-eol,space-before
 package/docs/PraCloudMailbox-UserGuide.html -text whitespace=blank-at-eol,space-before-tab,blank-at-eof,cr-at-eol
 package/docs/PraCloudMailbox-UserGuide.md -text whitespace=blank-at-eol,space-before-tab,blank-at-eof,cr-at-eol
 package/lib/sqlite/netstandard2.0/System.Data.SQLite.dll -text
-package/lib/sqlite/netstandard2.0/x64/SQLite.Interop.dll -text
+package/lib/sqlite/netstandard2.0/x64/e_sqlite3.dll -text
 package/docs/images/cli-check-dark.png -text
 package/docs/images/cli-check-light.png -text
 package/docs/images/cli-convert-dark.png -text
@@ -122,3 +122,8 @@ package/docs/images/report-convert-light.png -text
 package/docs/images/report-global-dark.png -text
 package/docs/images/report-global-light.png -text
 CHANGELOG.md -text whitespace=blank-at-eol,space-before-tab,blank-at-eof,cr-at-eol
+
+# CI workflows and repository scripts are LF in the repository and in every checkout.
+.github/** text eol=lf
+tools/*.ps1 text eol=lf
+tests/*.ps1 text eol=lf

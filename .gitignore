@@ -7,6 +7,9 @@ artifacts/
 *.db
 # The frozen legacy stores of the tests (synthetic data, neutral computer name) are tracked
 !tests/fixtures/legacy/*.db
+# The frozen stores written by the published 2.1.1 code are tracked too
+!tests/fixtures/frozen-2.1.1/store/*.db
+!tests/fixtures/frozen-2.1.1/store/backup/*.db
 *.bak
 # Credentials saved for the Entra Connect script (DPAPI, per account and computer)
 config/*.cred.xml

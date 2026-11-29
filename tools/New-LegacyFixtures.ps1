@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.5
+﻿#Requires -Version 7.6
 <#
 .SYNOPSIS
     Writes the legacy stores of tests\fixtures\legacy with the store module of the releases that created them (repository tool, not in the package).

@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     PRA Cloud Mailbox - Collect against the objects of a remote Exchange session (Pester 5+). No Exchange, no Active Directory, no network.
 .DESCRIPTION
@@ -10,7 +10,7 @@
     Author  : Nicolas Fabert
     Version : 2.1.1
 #>
-#Requires -Version 7.5
+#Requires -Version 7.6
 
 BeforeDiscovery {
     . (Join-Path $PSScriptRoot 'DeserializedFixture.ps1')
@@ -358,7 +358,8 @@ Describe 'Collect: the permissions of a shared mailbox' {
         $rows = @($result.Permissions | ForEach-Object { '{0}|{1}|{2}|{3}' -f $_.access_right, $_.trustee, $_.trustee_kind, $_.auto_mapping })
         $rows | Should -Be @('FullAccess|CONTOSO\alice|User|True', 'FullAccess|CONTOSO\finance|Group|False', 'SendAs|CONTOSO\alice|User|', 'SendOnBehalf|CN=alice,OU=PRA,DC=contoso,DC=com|User|', 'SendOnBehalf|CN=bob,OU=PRA,DC=contoso,DC=com|User|')
         @($result.Members | ForEach-Object { '{0}|{1}' -f $_.member_upn, $_.member_kind }) | Should -Be @('carol@contoso.com|User')
-        @($result.Warnings).Count | Should -Be 0
+        @($result.Warnings).Count | Should -Be 1
+        $result.Warnings[0] | Should -Match 'explicit Deny FullAccess ACE'
     }
     It 'gives the same rows for the live objects and their deserialized copies' {
         $live = Get-PcmSharedPermission -Context (New-TestContext) -Mailbox $script:shared

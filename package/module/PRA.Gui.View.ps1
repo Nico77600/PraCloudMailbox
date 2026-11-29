@@ -85,7 +85,7 @@ function Update-PcmGuiSettingsView {
 function Get-PcmGuiCollectPill {
     <# The words on the Collect tile when this computer cannot run it: the first thing that is missing. #>
     $d = $script:Gui.Detect
-    if ($d -and -not $d.CanCloudEngine) { return 'Needs PowerShell 7.5' }
+    if ($d -and -not $d.CanCloudEngine) { return 'Needs PowerShell 7.6' }
     if ($d -and -not $d.ExchangeServer) { return 'Exchange.Server is not set' }
     return 'Exchange not reachable'
 }
@@ -93,7 +93,7 @@ function Get-PcmGuiCollectPill {
 function Get-PcmGuiCloudPill {
     <# The words on the cloud tiles when this computer cannot run them: the first thing that is missing. #>
     $d = $script:Gui.Detect
-    if ($d -and -not $d.CanCloudEngine) { return 'Needs PowerShell 7.5' }
+    if ($d -and -not $d.CanCloudEngine) { return 'Needs PowerShell 7.6' }
     if (Test-PcmGuiNetworkDown) { return 'Microsoft 365 not reachable' }
     return 'Needs the cloud modules and a sign-in'
 }
@@ -148,7 +148,7 @@ function Show-PcmGuiGroupResult {
 }
 
 function Get-PcmGuiGroupLookupBlocker {
-    <# Why the engine cannot look the group up from this computer (empty when it can): no snapshot, no PowerShell 7.5, no possible sign-in to Microsoft 365. #>
+    <# Why the engine cannot look the group up from this computer (empty when it can): no snapshot, no PowerShell 7.6, no possible sign-in to Microsoft 365. #>
     $g = $script:Gui
     if (-not $g.State.Snapshot) { return 'there is no complete snapshot on this computer yet.' }
     $engine = Get-PcmGuiEngine
@@ -600,10 +600,10 @@ function Test-PcmGuiPageReachable {
 }
 
 # SIG # Begin signature block
-# MIImKwYJKoZIhvcNAQcCoIImHDCCJhgCAQExDzANBglghkgBZQMEAgEFADB5Bgor
+# MIImKgYJKoZIhvcNAQcCoIImGzCCJhcCAQExDzANBglghkgBZQMEAgEFADB5Bgor
 # BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
-# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCCUt44ovwlLfa03
-# 0FFcWttTuvJRuHMl0e4FsHweqpl/kKCCDW8wggZyMIIEWqADAgECAghkM1HTxzif
+# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCBa42Wsmkmw5YLK
+# MTYd17f20mOF2Nu95l2woDR0TncrB6CCDW8wggZyMIIEWqADAgECAghkM1HTxzif
 # CDANBgkqhkiG9w0BAQsFADB8MQswCQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMx
 # EDAOBgNVBAcMB0hvdXN0b24xGDAWBgNVBAoMD1NTTCBDb3Jwb3JhdGlvbjExMC8G
 # A1UEAwwoU1NMLmNvbSBSb290IENlcnRpZmljYXRpb24gQXV0aG9yaXR5IFJTQTAe
@@ -675,28 +675,28 @@ function Test-PcmGuiPageReachable {
 # ULeH38N0Vr83psiJVuBSxQyt5nRVrpYz7FACq5gtXELkyViq/rGOlJKaRrgQ6WWq
 # eoIXqKhVFAdP/jAEm2M8ezoVYsUgPyKY2OcuecV9coulAcxUIUydx6qYiOfsGj5u
 # Dy7l4aYjvB771wkUMzUQwxzcDYXJtMMTaWRe6n9EemR67jc73u5CJyFg3PfA5WR1
-# wZislcdCZuS6MYIYEjCCGA4CAQEwgYwweDELMAkGA1UEBhMCVVMxDjAMBgNVBAgM
+# wZislcdCZuS6MYIYETCCGA0CAQEwgYwweDELMAkGA1UEBhMCVVMxDjAMBgNVBAgM
 # BVRleGFzMRAwDgYDVQQHDAdIb3VzdG9uMREwDwYDVQQKDAhTU0wgQ29ycDE0MDIG
 # A1UEAwwrU1NMLmNvbSBDb2RlIFNpZ25pbmcgSW50ZXJtZWRpYXRlIENBIFJTQSBS
 # MQIQBof4ljXihJpmCqqt2mhAWzANBglghkgBZQMEAgEFAKCBhDAYBgorBgEEAYI3
 # AgEMMQowCKACgAChAoAAMBkGCSqGSIb3DQEJAzEMBgorBgEEAYI3AgEEMBwGCisG
-# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCCUxsh/r9lS
-# qkTd4vVB9KFJBuBgrIb0lyRbvFqqWkhY5DANBgkqhkiG9w0BAQEFAASCAgCIo4EI
-# RRmjYQGUSCooCI06lVWKCzStxVuqOKwXkRopp2yso3BM072k0AVT7QMiyh6eQG4z
-# wyAjwMFCWK0lkjda8+RudYZ+BiKblVmlUyAb3hyBl/Z3ZP7xYrT2hXT36yC9PcvV
-# daeSqh/GN7a4d7q71SDt4eVvqxsmtSu0WcbINDvEm7dfCG8gDZIgQDL2zsiad6e7
-# s+qTMhhxBBhUqUB+DocoLa4C0Cme2jQvXGFk1QHlzcW6RJzPpHWB6aFD9c7iVI+M
-# fh7aQhHih/TWKgzdE5A7m4fQXhQ+8Tz7PuaU8itYcaxFAdqnpK6gJTQczPdyuRZ3
-# 3zWZCR2C8ECOqbVMYdBu7Vq4AnLZJYStPbr/J62jfIDDSjNq0gP1OJYrYAXjLYPO
-# atorck/zJ71mc0uNaIPQH+9MeJhiFwoO573UQUNdez9/VPgsm3Y3P8HDzMXYE4Sk
-# E/BkrXYdNWRTPRe+1auShaCVK3iOdY4lbWg/woBPXVydadbS+ZduNon0Ydt+ai0d
-# hCU/a4Gd7p+Q9I553kBConz1zuempDix4mdW1tJkvGqB2U6BMt7lDO9Ll/86uJId
-# xV3qI2GFEQSOV//8nbRe43fz1QtNxeM/JTUfKFz3H81qPgBRNxmSbsvKP4VImfBu
-# QSKoXsp/HSSNPqzVKKP0L1VBcWakiUKAJjnEm6GCFM8wghTLBgorBgEEAYI3AwMB
-# MYIUuzCCFLcGCSqGSIb3DQEHAqCCFKgwghSkAgEDMQ0wCwYJYIZIAWUDBAIBMIGJ
+# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCBwTVsD/Akr
+# VNOet20sw6tRW6m5xLrqB48Sx+eeLUvC1zANBgkqhkiG9w0BAQEFAASCAgAHdp0O
+# qExBm//EvH1es4AtiANJfDee8Q2ieD+MckVLvYXY/XZe1RSCAzfcxE39QReA4fe9
+# 8/Ba4HL9ORh2yTYv1NGpMCHuIyFZk67+VV0gmjRqbMFZ5jnGuT2UW9Y2Y+YhFFYv
+# 0xDAFK3BhpnYxiFhbQnTjFwTNw2WiTaSoMIVxajmFReF7M06ygSfIAuoSt/sQAbv
+# 1elrjq0Ga/WrQNbv97WVeGFsbtRLfmDHzATt+LHS6V8jln/c8ppNdMfoD3cp864J
+# Lv1frNvK6YKExfWWFnoL7uRQE6nKOo7jnmO6zpv0yXm6iWpIJj1O+1hY8+9Spq+P
+# /RKiwbO2ixuHypzi2+GxDjS4Woh1mxeMov7tJgSiSXF9ivSwNk3+WVHIplktypKv
+# vCT7+cuEtnXlq4HEhdeRxXpiYqBfuPSKniaRbO3TTuFj6Rl+wBitOi8/7++nm9u/
+# VIswq0pIMw5FEF7K+TQynm4I5dwQZRGFYO/nZIa8Y+Onm3lAXU2fZI3qU2qJei4T
+# 5qlzXRxJ7I928K1ZX7j9HfnSoiFnX1Ba/SwzZtgPRZtO2r4BBLziQHpWulf9i5we
+# B1KI7ww8wgbUpM2XfJEIPX81XjwQx8kyt6yEm3JVcMRsvnSKZLnsQt+2PthfGGJ8
+# jASy4XjR+PAjp5fUuQ417YAfT7oWKbdZgUMPdKGCFM4wghTKBgorBgEEAYI3AwMB
+# MYIUujCCFLYGCSqGSIb3DQEHAqCCFKcwghSjAgEDMQ0wCwYJYIZIAWUDBAIBMIGJ
 # BgsqhkiG9w0BCRABBKB6BHgwdgIBAQYMKwYBBAGCqTABAwYBMDEwDQYJYIZIAWUD
-# BAIBBQAEIHwAj5m+Z9+SaODCXiwFK0voZelkeKP2pldBLxmO87w1AghM8HHczHH4
-# PxgPMjAyNjExMTUyMDA2MzdaMAMCAQECEFVMy6NNBweSyot/9SOzk6KgghGnMIIE
+# BAIBBQAEIGHuB0EuW84GLj/mDhKmujXSVLHE3v0YiAN8SDId+/D9AghmssJO9405
+# xRgPMjAyNjExMjkxNTQ0MzBaMAMCAQECECPwDCVWi37sF2JAGAdRu/SgghGnMIIE
 # 8zCCAtugAwIBAgIQVEP4N71a7hgBhHK4XNqO4zANBgkqhkiG9w0BAQsFADByMQsw
 # CQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMxEDAOBgNVBAcMB0hvdXN0b24xETAP
 # BgNVBAoMCFNTTCBDb3JwMS4wLAYDVQQDDCVTU0wuY29tIFRpbWVzdGFtcGluZyBJ
@@ -791,17 +791,17 @@ function Test-PcmGuiPageReachable {
 # rDMtXndUg3qhJL4pA3ZUlo7w5lM5ml+A7ijr/3Gk2v4QRoDeE2ShmTXdHgtqo8L/
 # fT119mYcETycE2NYGRXsBl3N0rzDsHRr8P3TrprqhRrX04iS0P7eQ+lDxgS3yhGn
 # 3OzWGhDt9Gf2x1qe0/qdhFAVOkXxzMZz4Uat6xsAfzX0+/m8GEKW5Ojw/HY+kLvV
-# wzSPOzGCAlcwggJTAgEBMIGGMHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhh
+# wzSPOzGCAlYwggJSAgEBMIGGMHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhh
 # czEQMA4GA1UEBwwHSG91c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMM
 # JVNTTC5jb20gVGltZXN0YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4Y
 # AYRyuFzajuMwCwYJYIZIAWUDBAIBoIIBYDAaBgkqhkiG9w0BCQMxDQYLKoZIhvcN
-# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTExNTIwMDYzN1owKAYJKoZIhvcNAQk0
-# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEIFA4
-# RXNYBAz4qUsQYzQyb5FapAvewTonrZMTsunLO8MGMIHIBgsqhkiG9w0BCRACLzGB
+# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTEyOTE1NDQzMFowKAYJKoZIhvcNAQk0
+# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEINPy
+# O11VC47ls8+iNYnuUITz7PRjPQQDOWxNqKHdcPnpMIHIBgsqhkiG9w0BCRACLzGB
 # uDCBtTCBsjCBrwQgV0/qF6r6XnxqK5sIyZixc15FCzhzykTmokygkw5j87AwgYow
 # dqR0MHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhhczEQMA4GA1UEBwwHSG91
 # c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMMJVNTTC5jb20gVGltZXN0
 # YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4YAYRyuFzajuMwCgYIKoZI
-# zj0EAwIESDBGAiEAuPa0TYVuZ/bIxmCBPjW2bFXzFo/XZLECG+PBr8OwjWACIQCa
-# u2qH3YdrIhLmL9pwtnISwDgHLpsWh1HYCiuYY93Rew==
+# zj0EAwIERzBFAiEA+g24PAaa781m4SMahfrkH4D/7LtzGKtQ/8VgqRbG5OcCIBlX
+# vyB7hcsZJhIO0BQICQqPCbzsLx3HbPGwuASAiwYP
 # SIG # End signature block

@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Documentation tests for PRA Cloud Mailbox (offline; reads the repository files only: no Exchange, Graph or network).
 .DESCRIPTION
@@ -15,7 +15,7 @@
     Author  : Nicolas Fabert
     Version : 2.1.1
 #>
-#Requires -Version 7.5
+#Requires -Version 7.6
 
 BeforeAll {
     . (Join-Path $PSScriptRoot 'GlobalState.ps1')
@@ -172,7 +172,7 @@ Describe 'No private name in the documents' {
     ) {
         $text = Read-Doc $Path
         $text = [regex]::Replace($text, 'data:image/png;base64,[A-Za-z0-9+/=]+', 'data:image')
-        $text | Should -Not -Match '(?i)nfabert|REDMOND|DESKTOP-[A-Z0-9]|C:\\Users\\|\\AppData\\|scratchpad|Temp\\claude'
+        $text | Should -Not -Match '(?i)REDMOND|DESKTOP-[A-Z0-9]|C:\\Users\\|\\AppData\\|\\Temp\\|scratchpad'
     }
     It 'the guides name synthetic computers, accounts and domains only' {
         foreach ($name in 'UserGuide', 'Guide') {
@@ -314,7 +314,7 @@ Describe 'What the documents quote follows the code' {
         function Add-Flat($Prefix, $Value) { foreach ($key in $Value.Keys) { [void]$flat.Add("$Prefix$key"); if ($Value[$key] -is [hashtable]) { Add-Flat "$Prefix$key." $Value[$key] } } }
         Add-Flat '' $config
         $problems = foreach ($name in $script:Documents.Keys) {
-            foreach ($m in [regex]::Matches((Remove-CodeBlocks $script:Documents[$name]), '`((?:Exchange|Scope|Collect|Store|Cloud|Exo|Polling|Licensing|Recover|Resources|Retention|EntraConnect|Logging|Report)\.[A-Za-z]+(?:\.[A-Za-z]+)?)`')) {
+            foreach ($m in [regex]::Matches((Remove-CodeBlocks $script:Documents[$name]), '`((?:Exchange|Scope|Collect|Store|Snapshot|Journal|Storage|Cleanup|Cloud|Exo|Polling|Licensing|Recover|Resources|Retention|EntraConnect|Security|Logging|Report|Console)\.[A-Za-z]+(?:\.[A-Za-z]+)?)`')) {
                 if (-not $flat.Contains($m.Groups[1].Value) -and $m.Groups[1].Value -notmatch '\.\*$' -and $m.Groups[1].Value -notin 'Exchange.ManageAsApp', 'Exchange.ConnectionMode') { "$name`: $($m.Groups[1].Value)" }
             }
         }

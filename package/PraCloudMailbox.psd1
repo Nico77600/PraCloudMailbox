@@ -19,28 +19,33 @@
 #
 @{
     RootModule            = 'PraCloudMailbox.psm1'
-    ModuleVersion         = '2.1.1'
+    ModuleVersion         = '2.2.0'
     GUID                  = 'a26c3290-5d5e-4c64-8d21-da399dbc964f'
     Author                = 'Nicolas Fabert'
     Description           = 'PRA Cloud Mailbox: disaster-recovery tool for an Exchange environment whose Active Directory, Exchange and Entra Connect are lost. Collect reads Exchange before the disaster; Convert gives users and shared mailboxes a mailbox in Exchange Online; Recover rolls everything back when the infrastructure is rebuilt.'
-    PowerShellVersion     = '7.5'
+    PowerShellVersion     = '7.6'
     CompatiblePSEditions  = @('Core')
 
     # Functions called by Invoke-PraCloudMailbox.ps1, the window and the other modules. The other functions stay internal.
     FunctionsToExport     = @(
         # Console, log, configuration, reports and shared helpers (PRA.Common)
-        'ConvertFrom-PcmJson', 'Get-PcmValue', 'Format-PcmDuration', 'Add-PcmIssue', 'Write-PcmLog', 'Write-PcmItem', 'Write-PcmProgress', 'Get-PcmDurationEstimate', 'Get-PcmRecoverWaveSize',
+        'ConvertFrom-PcmJson', 'Get-PcmValue', 'Format-PcmDuration', 'Add-PcmIssue', 'Write-PcmLog', 'Write-PcmItem', 'Write-PcmProgress', 'Get-PcmDurationEstimate', 'Get-PcmRecoverWaveSize', 'ConvertTo-PcmSafeText',
         'Write-PcmBanner', 'Write-PcmStep', 'Write-PcmPlan', 'Write-PcmStepState', 'Write-PcmStepCount', 'Write-PcmSummary', 'Write-PcmHost', 'Resolve-PcmPath',
-        'Import-PcmConfiguration', 'Initialize-PcmAudit', 'Get-PcmOutcome', 'Complete-PcmRun', 'Write-PcmEvent', 'Test-PcmStopRequest', 'Request-PcmOperator',
-        'Get-PcmToolVersion', 'Test-PcmSameText', 'Get-PcmDistinctText', 'Resolve-PcmOfficialValue', 'Get-PcmCloudModuleReport', 'Get-PcmReportHtml', 'Write-PcmReportHtml',
+        'Import-PcmConfiguration', 'Get-PcmConfigurationWarning', 'Initialize-PcmAudit', 'Get-PcmOutcome', 'Complete-PcmRun', 'Write-PcmEvent', 'Test-PcmStopRequest', 'Request-PcmOperator',
+        'Get-PcmOperatorIdentity', 'Get-PcmToolVersion', 'Get-PcmEngineReport', 'Test-PcmSameText', 'Get-PcmDistinctText', 'Resolve-PcmOfficialValue', 'Get-PcmCloudModuleReport', 'Get-PcmReportHtml', 'Write-PcmReportHtml',
         'Read-PcmReportData', 'ConvertTo-PcmHtmlText', 'Get-PcmGlobalModel', 'Write-PcmGlobalReport', 'Write-PcmGlobalReportHtml', 'Write-PcmGlobalReportCsv', 'Write-PcmGlobalEventsCsv', 'Read-PcmGlobalReportData', 'Format-PcmUtcText',
         'Get-PcmConfigurationDifference', 'Get-PcmConfigurationFlat', 'ConvertTo-PcmScheduleTime', 'ConvertTo-PcmPlainMessage', 'Test-PcmSystemMailboxName', 'ConvertTo-PcmDnKey', 'ConvertFrom-PcmDnToCanonical', 'Test-PcmInSearchBase',
         'ConvertTo-PcmGuidKey', 'New-PcmRecordIndex', 'Find-PcmRecord',
         'Initialize-PcmPrivateFolder', 'ConvertTo-PcmCsvCell', 'ConvertTo-PcmCsvRow', 'Read-PcmCsvText',
+        'Get-PcmPhysicalPath', 'Get-PcmFolderExposure', 'Write-PcmFolderExposure', 'Format-PcmExposureRefusal',
+        'Get-PcmCertificateKeyExposure', 'Write-PcmCertificateWarning',
+        'Get-PcmWindowsEventPlan', 'Initialize-PcmWindowsEvent', 'Write-PcmWindowsEvent', 'Write-PcmApplyStarted', 'Write-PcmApplyEnded', 'Add-PcmOverride',
         # Snapshot and journal store (PRA.Store)
-        'Import-PcmSqlite', 'Open-PcmStore', 'Close-PcmStore', 'Invoke-PcmSql', 'New-PcmSnapshot', 'Set-PcmSnapshotStatus', 'Add-PcmRow', 'Get-PcmSnapshot', 'Get-PcmSnapshotList',
-        'Read-PcmTable', 'Test-PcmTable', 'Find-PcmTargetGroup', 'Remove-PcmOldSnapshot', 'Get-PcmSnapshotDigest', 'Get-PcmSnapshotInUse', 'Get-PcmCsvDelimiter', 'Backup-PcmStore', 'Get-PcmFileHash', 'Write-PcmHashFile', 'Remove-PcmHashFile', 'Read-PcmHashFile', 'Test-PcmSnapshotHash', 'New-PcmBatch', 'Set-PcmBatch', 'Get-PcmBatch', 'Set-PcmBatchItem',
-        'Get-PcmBatchItem', 'Add-PcmBatchEvent', 'Set-PcmTenantChange', 'Get-PcmTenantChange', 'Add-PcmBatchRun', 'Get-PcmBatchHistory'
+        'Import-PcmSqlite', 'Get-PcmSqliteEnvironmentWarning', 'Get-PcmStoreSchemaFinding', 'Open-PcmStore', 'Close-PcmStore', 'Invoke-PcmSql', 'New-PcmSnapshot', 'Set-PcmSnapshotStatus', 'Add-PcmRow', 'Get-PcmSnapshot', 'Get-PcmSnapshotList', 'Get-PcmPreviousSnapshot', 'Get-PcmSeenLedgerPath', 'Update-PcmSeenLedger', 'Get-PcmSnapshotChange',
+        'Read-PcmTable', 'Test-PcmTable', 'Find-PcmTargetGroup', 'Remove-PcmOldSnapshot', 'Get-PcmSnapshotDigest', 'Get-PcmSnapshotFingerprint', 'Format-PcmFingerprint', 'Test-PcmFingerprintMatch', 'Get-PcmSnapshotInUse', 'Get-PcmCsvDelimiter', 'Backup-PcmStore', 'Get-PcmFileHash', 'Write-PcmHashFile', 'Remove-PcmHashFile', 'Read-PcmHashFile', 'Test-PcmSnapshotHash', 'New-PcmBatch', 'Set-PcmBatch', 'Get-PcmBatch', 'Set-PcmBatchItem',
+        'Get-PcmBatchItem', 'Add-PcmBatchEvent', 'Set-PcmTenantChange', 'Get-PcmTenantChange', 'Add-PcmBatchRun', 'Get-PcmBatchHistory',
+        'New-PcmAuthKeyFile', 'Read-PcmAuthKey', 'Write-PcmAuthFile', 'Test-PcmAuthFile', 'Set-PcmBatchSeal', 'Test-PcmBatchSeal', 'Test-PcmBatchEventChain',
+        'Protect-PcmBackupCopy', 'Unprotect-PcmBackupCopy', 'Get-PcmRestoreTestMarkerPath', 'Read-PcmRestoreTestMarker', 'Write-PcmRestoreTestMarker'
     )
     CmdletsToExport       = @()
     VariablesToExport     = @()
@@ -50,8 +55,8 @@
 # SIG # Begin signature block
 # MIImKQYJKoZIhvcNAQcCoIImGjCCJhYCAQExDzANBglghkgBZQMEAgEFADB5Bgor
 # BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
-# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCDPN1NZIUA8iTqM
-# OqVvsS1AmLxCPAqOZgvba0h3a8SiqqCCDW8wggZyMIIEWqADAgECAghkM1HTxzif
+# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCCaD++0HQP+jxYT
+# 5F8AaeVIuW+w/MqMQx3euy986dFYzqCCDW8wggZyMIIEWqADAgECAghkM1HTxzif
 # CDANBgkqhkiG9w0BAQsFADB8MQswCQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMx
 # EDAOBgNVBAcMB0hvdXN0b24xGDAWBgNVBAoMD1NTTCBDb3Jwb3JhdGlvbjExMC8G
 # A1UEAwwoU1NMLmNvbSBSb290IENlcnRpZmljYXRpb24gQXV0aG9yaXR5IFJTQTAe
@@ -128,23 +133,23 @@
 # A1UEAwwrU1NMLmNvbSBDb2RlIFNpZ25pbmcgSW50ZXJtZWRpYXRlIENBIFJTQSBS
 # MQIQBof4ljXihJpmCqqt2mhAWzANBglghkgBZQMEAgEFAKCBhDAYBgorBgEEAYI3
 # AgEMMQowCKACgAChAoAAMBkGCSqGSIb3DQEJAzEMBgorBgEEAYI3AgEEMBwGCisG
-# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCATBfufrR3j
-# H5wu2RIiD2lNrrwcEv2ozwh1KaZB3d8wyjANBgkqhkiG9w0BAQEFAASCAgAMpt+Y
-# lQc9wK9Goxy67a9kcU3JuRCQjmlDDcZdqv+NTokwoqbTNIke8v6/o7JP7DbbCptl
-# eP2XxMMcN8RxpvVYZLkNE/eAzl5nbmncWKtJT/Dl1QD/1OepQhF/iY622CgkD0bd
-# m0614lyWeHAeE3UspF4CZJL+At3PhQ1RsrQHfT+RUADBtOO6MpfJ8HEPiXb9vj7o
-# iZ1k/4g5nT/+okVI9q2VG+1yTyBEraD8lLPNyMgfdy/mHGQ1/YLYlq+LQyjVv5ve
-# V4MrYrADrVpoEdHgqVtvFqE93i4kRsLgjH3m9wY6Ohmf8iAbCh7Zm5XDw6isqVYa
-# vcsgTTz+GWMujQJ1Wdh0aNq/lFjKVBg5Ubkr4cqrcKNwNVLQnuPUew8+xV0MyMPQ
-# daOscouv03FboEH81rlZge0GAMrh5D2tvMe2LF0CViw1R0KXOUbiti0gbjlSPuVa
-# Mj9zsdk9zKMo9hf64k2c8jzOytaSPjATeWWbg4eU//5HJbUXa2Sb+Ml6S/KZEZ9R
-# RCew/mpy1UQ9XVqrDI9X6D3OVXflefxUT5H4yMj67ujvll1pWm5DnRZ4QJTjOhPr
-# 4DHdyOfwe4b7SskjZ+6OXs2T3s/cQgzA/A/3IZ+LSTQIFvbNczOfmGEG6F3yXT29
-# qeRDSbrDY3B0iTqhSi1sYUi2n9LnsqJiNAg1SKGCFM0wghTJBgorBgEEAYI3AwMB
+# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCAXbbCDxGzD
+# KK2EkJS5RcgcxJOSxRgpNZ/1sIeWSd985zANBgkqhkiG9w0BAQEFAASCAgA75tZa
+# RpWvUhls0HyUC6drt8EaPDlWJhincpzvPTXecqcdWZf/3fO2SfZTyBPQ0hm/TYtt
+# F6ldJST8pFgjNR/MESMx7MGPukZqwoorFdM7ZS+ZPDtrkVbIr9qTIf1ueIZ/98xb
+# moQVvJVvjLRYtiYvgm/ClGnFwni0UwjCE7c1Kmi7Pq7gbbyX4GH0rV9LsVnO5lhB
+# zhbfYmrcRR6OqkPLfkzBL8Km7735uSFiYR1BSOFhH++Wy91Ln5No5fhep3e78uPZ
+# uObIdEzmVqb4FuQqMxBaXgrwmykEa5IrBLRdvtluf4wx0rO51ez57PsbTHbX55cm
+# APYJSpDqEwKaQWD7dvFGEgH5HktLrEAfq2DBNpeEDRrtj+v1vwTtlj4GlSOq+uIp
+# ZdQbotZ1I7kcyM6NjKwTvTZja6aiD7EC2zjyWe2MuPDU1Xf5GqdTTTsdMRfye1Ww
+# Fnd+n2QJi2vqw/AA0jRyGmzATHNIEU5LavK6b5O8NELwLzrmEPKvQuchdW7UtRqV
+# E7dEbbqqprfDDlT4L+sA7lm4YOSEJn1fgQv4QmplYF6i6EibGfgE7LRTt2T0iY/F
+# /SAuypczWz42s+tchJCQeGVpYbeV3IJpu1oMFPsTZMAqbDzjtf1GfOoQD6bb8uSy
+# UBujtyJPKPVtKZhci23iUXTd98GMFNtZLhB00qGCFM0wghTJBgorBgEEAYI3AwMB
 # MYIUuTCCFLUGCSqGSIb3DQEHAqCCFKYwghSiAgEDMQ0wCwYJYIZIAWUDBAIBMIGJ
 # BgsqhkiG9w0BCRABBKB6BHgwdgIBAQYMKwYBBAGCqTABAwYBMDEwDQYJYIZIAWUD
-# BAIBBQAEIHzv8ttoo+kjiEa22B9gvvi4JxqsamrfenyZFZgwGZQRAghaSaqikA7n
-# /xgPMjAyNjExMTcxODM5MDVaMAMCAQECEG/TVtN9vaJ8LnIvLfWO1CqgghGnMIIE
+# BAIBBQAEIEdCTWV4OxsjandXKUWhwiOcXj3RrhwyukQDnE2fZfszAghUc/JdKenE
+# UBgPMjAyNjExMjkxNTQ0NDVaMAMCAQECEEfCKne19kTHDYBNQvDSR1+gghGnMIIE
 # 8zCCAtugAwIBAgIQVEP4N71a7hgBhHK4XNqO4zANBgkqhkiG9w0BAQsFADByMQsw
 # CQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMxEDAOBgNVBAcMB0hvdXN0b24xETAP
 # BgNVBAoMCFNTTCBDb3JwMS4wLAYDVQQDDCVTU0wuY29tIFRpbWVzdGFtcGluZyBJ
@@ -243,13 +248,13 @@
 # czEQMA4GA1UEBwwHSG91c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMM
 # JVNTTC5jb20gVGltZXN0YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4Y
 # AYRyuFzajuMwCwYJYIZIAWUDBAIBoIIBYDAaBgkqhkiG9w0BCQMxDQYLKoZIhvcN
-# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTExNzE4MzkwNVowKAYJKoZIhvcNAQk0
-# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEILFL
-# NduOdNpsPKHQcJzbO3bxb2mree9D2pMzJ4OCN3XKMIHIBgsqhkiG9w0BCRACLzGB
+# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTEyOTE1NDQ0NVowKAYJKoZIhvcNAQk0
+# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEIN8y
+# 8yVMAVDNIh5AZGFuZ75DV7DV994BypqVbLt7ajacMIHIBgsqhkiG9w0BCRACLzGB
 # uDCBtTCBsjCBrwQgV0/qF6r6XnxqK5sIyZixc15FCzhzykTmokygkw5j87AwgYow
 # dqR0MHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhhczEQMA4GA1UEBwwHSG91
 # c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMMJVNTTC5jb20gVGltZXN0
 # YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4YAYRyuFzajuMwCgYIKoZI
-# zj0EAwIERjBEAiBIxx2jwFgGrv9XtDWc9E6adTghyWgdNTODGfeaDD4jrQIgEPmo
-# swcIQJO5NNake//gMtZB5aeEkpkMIB1+5hLMRqo=
+# zj0EAwIERjBEAiAxp5nuTKUxl6UeYoobqASs2qblL023cYyYKN5wF5oAOgIgI1/f
+# crf8Hw8A20wv1j1v24qh1lyramCkGuyLQDX63gk=
 # SIG # End signature block

@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     Package integrity tests for PRA Cloud Mailbox (offline; no Exchange, Graph, signing key or network).
 .DESCRIPTION
@@ -14,7 +14,7 @@
     Author  : Nicolas Fabert
     Version : 2.1.1
 #>
-#Requires -Version 7.5
+#Requires -Version 7.6
 
 BeforeAll {
     . (Join-Path $PSScriptRoot 'GlobalState.ps1')
@@ -178,11 +178,11 @@ Describe 'Module manifest - PraCloudMailbox.psd1 and its root module' {
             @($ast.FindAll({ param($n) $n -is [Management.Automation.Language.CommandAst] }, $true) | ForEach-Object { $_.GetCommandName() } | Where-Object { $_ })
         }
     }
-    It 'passes Test-ModuleManifest, requires PowerShell 7.5 and is Core only' {
+    It 'passes Test-ModuleManifest, requires PowerShell 7.6 and is Core only' {
         $info = Test-ModuleManifest -Path $script:ManifestPath -ErrorAction Stop
         $info.Name | Should -Be 'PraCloudMailbox'
         $info.Author | Should -Be 'Nicolas Fabert'
-        $info.PowerShellVersion | Should -Be ([version]'7.5')
+        $info.PowerShellVersion | Should -Be ([version]'7.6')
         @($info.CompatiblePSEditions) | Should -Be @('Core')
         $info.RootModule | Should -Be 'PraCloudMailbox.psm1'
     }
@@ -282,7 +282,7 @@ Describe 'Module manifest - PraCloudMailbox.psd1 and its root module' {
         $command = "try { Import-Module -Name '$(Join-Path $script:Fixture 'PraCloudMailbox.psd1')' -Force -ErrorAction Stop; 'LOADED' } catch { [Console]::Error.WriteLine(`$_.Exception.Message); exit 1 }"
         $output = & $script:Ps51 -NoLogo -NoProfile -NonInteractive -Command $command 2>&1 | ForEach-Object { [string]$_ }
         $LASTEXITCODE | Should -Not -Be 0
-        ($output -join "`n") | Should -Match '7\.5'
+        ($output -join "`n") | Should -Match '7\.6'
         ($output -join "`n") | Should -Not -Match 'LOADED|Package integrity'
     }
 }
@@ -314,7 +314,7 @@ Describe 'Controlled fixture - real verifier, bootstrap, hash and path logic (si
         $result.Code | Should -Not -Be 0
         $result.Text | Should -Match 'Package integrity:'
     }
-    It 'rejects a missing stable file <Path>' -ForEach @(@{ Path = 'module\PRA.Gui.xaml' }, @{ Path = 'docs\images\console-setup-light.png' }, @{ Path = 'LICENSE' }, @{ Path = 'lib\sqlite\netstandard2.0\x64\SQLite.Interop.dll' }) {
+    It 'rejects a missing stable file <Path>' -ForEach @(@{ Path = 'module\PRA.Gui.xaml' }, @{ Path = 'docs\images\console-setup-light.png' }, @{ Path = 'LICENSE' }, @{ Path = 'lib\sqlite\netstandard2.0\x64\e_sqlite3.dll' }) {
         $case = Copy-Case
         Remove-Item -LiteralPath (Join-Path $case $Path)
         $result = Invoke-Verifier $case -Distribution
@@ -399,7 +399,8 @@ Describe 'Controlled fixture - real verifier, bootstrap, hash and path logic (si
     ) {
         $target = Join-Path $script:Fixture $Relative
         $text = [IO.File]::ReadAllText($target)
-        $text | Should -Match '(?m)^#Requires -Version 7\.5\r?$'
+        $expectedVer = if ($Relative -eq 'Invoke-PraCloudMailbox.ps1') { '7\.5' } else { '7\.6' }
+        $text | Should -Match ("(?m)^#Requires -Version $expectedVer\r?$")
         $text | Should -Not -Match '(?m)^#Requires -PSEdition'
         $previous = $ErrorActionPreference
         $ErrorActionPreference = 'Continue'
@@ -410,7 +411,7 @@ Describe 'Controlled fixture - real verifier, bootstrap, hash and path logic (si
         }
         finally { $ErrorActionPreference = $previous }
         $code | Should -Not -Be 0
-        ($output -join "`n") | Should -Match '7\.5'
+        ($output -join "`n") | Should -Match $expectedVer
         ($output -join "`n") | Should -Not -Match 'Package integrity'
     }
     It 'imports the modules of an intact fixture package (the bootstrap passes, then the module loads)' {

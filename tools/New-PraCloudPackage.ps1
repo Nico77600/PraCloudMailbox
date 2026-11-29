@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.5
+﻿#Requires -Version 7.6
 <#
 .SYNOPSIS
     Copies the files needed to run PRA Cloud Mailbox into a separate folder, ready to be zipped, and optionally writes the release ZIP and its .sha256 file.
@@ -33,11 +33,11 @@
 
 .EXAMPLE
     .\tools\New-PraCloudPackage.ps1 -Zip
-    Creates ..\package\PraCloudMailbox-2.1.1, ..\package\PraCloudMailbox-2.1.1.zip and ..\package\PraCloudMailbox-2.1.1.zip.sha256.
+    Creates ..\package\PraCloudMailbox-2.2.0, ..\package\PraCloudMailbox-2.2.0.zip and ..\package\PraCloudMailbox-2.2.0.zip.sha256.
 
 .NOTES
     Author  : Nicolas Fabert
-    Version : 2.1.1
+    Version : 2.2.0
     Part of : PRA Cloud Mailbox (repository tool, not in the package)
 #>
 [CmdletBinding()]
