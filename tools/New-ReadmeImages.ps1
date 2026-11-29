@@ -30,7 +30,7 @@
 
 .NOTES
     Author  : Nicolas Fabert
-    Version : 2.2.0  (from Web Services Client for Exchange 1.0.0)
+    Version : 2.2.1  (from Web Services Client for Exchange 1.0.0)
     Part of : PRA Cloud Mailbox (repository tool, not in the package)
 #>
 [CmdletBinding()]
@@ -255,7 +255,7 @@ try {
     # Banner: the hero of the guide, with the key figures.
     $badges = @(
         "<span class=""badge badge-accent"">Version $($assets.Version)</span>"
-        "<span class=""badge"">$(Get-ReadmeIcon 'terminal' 'icon-sm')PowerShell 7.5+</span>"
+        "<span class=""badge"">$(Get-ReadmeIcon 'terminal' 'icon-sm')PowerShell 7.6</span>"
         "<span class=""badge"">$(Get-ReadmeIcon 'shield' 'icon-sm')Journal before each change</span>"
         "<span class=""badge"">$(Get-ReadmeIcon 'tag' 'icon-sm')MIT license</span>"
     ) -join ''
@@ -286,7 +286,7 @@ try {
         'chart | Batch and reports | SQLite journal, log, transcript, CSV and HTML report'
     )
     $actions = @(
-        [pscustomobject]@{ Icon = 'database'; Name = 'Collect'; Chip = '<span class="rb-chip hot">snapshot</span>'; Text = 'Before the disaster, read <strong>mailboxes, addresses and permissions</strong> from Exchange into SQLite. PowerShell 7.5, remote session to Exchange; never changes Exchange.'; Pills = (Get-ReadmePill 'Preview first' 'info') + (Get-ReadmePill 'Scheduled task' 'success') }
+        [pscustomobject]@{ Icon = 'database'; Name = 'Collect'; Chip = '<span class="rb-chip hot">snapshot</span>'; Text = 'Before the disaster, read <strong>mailboxes, addresses and permissions</strong> from Exchange into SQLite. PowerShell 7.6, remote session to Exchange; never changes Exchange.'; Pills = (Get-ReadmePill 'Preview first' 'info') + (Get-ReadmePill 'Scheduled task' 'success') }
         [pscustomobject]@{ Icon = 'search'; Name = 'Check'; Chip = '<span class="rb-chip">read only</span>'; Text = 'On the cloud admin server: <strong>is every object ready?</strong> Check identity, recipient, app permissions, protection and required capacity.'; Pills = (Get-ReadmePill 'Ready' 'success') + (Get-ReadmePill 'Blocked' 'warning') }
         [pscustomobject]@{ Icon = 'target'; Name = 'Convert'; Chip = '<span class="rb-chip hot">changes</span>'; Text = 'Promote user Teams storage; create shared mailboxes in waves with their permissions. <strong>Opt-in native rooms/equipment</strong> get new cloud resources.'; Pills = (Get-ReadmePill 'Journaled' 'info') + (Get-ReadmePill 'Resumable' 'success') }
         [pscustomobject]@{ Icon = 'refresh'; Name = 'Recover'; Chip = '<span class="rb-chip hot">changes</span>'; Text = 'Users return under a case hold; shared cloud mailboxes become inactive. <strong>Native bookings must be exported</strong> before destructive recovery.'; Pills = (Get-ReadmePill 'User/shared data protected' 'success') + (Get-ReadmePill 'Native: no hold' 'warning') }

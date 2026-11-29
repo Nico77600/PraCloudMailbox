@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.2.1 - 2026-11-29
+
+- Minor fixes.
+
 ## 2.2.0 - 2026-11-29
 
 Highlights, in plain words:
