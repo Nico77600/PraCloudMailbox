@@ -1,8 +1,8 @@
 # PRA Cloud Mailbox
 
-When Active Directory, Exchange and Entra Connect are all lost, gives every user and shared mailbox a mailbox in Exchange Online, and rolls everything back when the infrastructure is rebuilt. PowerShell 7.6+ engine, guided WPF console. Author: Nicolas Fabert. Version 2.2.0.
+When Active Directory, Exchange and Entra Connect are all lost, gives every user and shared mailbox a mailbox in Exchange Online, and rolls everything back when the infrastructure is rebuilt. PowerShell 7.6 engine, guided console. Author: Nicolas Fabert. Version 2.2.1.
 
-This folder contains everything needed to run the tool: `Invoke-PraCloudMailbox.ps1`, its modules and the WPF console, the configuration and samples, the report template, the SQLite library and the two guides (user guide and administrator guide). Tests and build tools stay outside it, in the repository.
+This folder contains everything needed to run the tool: `Invoke-PraCloudMailbox.ps1`, its modules and the WPF console, the configuration and samples, the report template, the SQLite library and the two guides (user guide and reference guide). Tests and build tools stay outside it, in the repository.
 
 > [!IMPORTANT]
 > Files downloaded from the Internet may be blocked by Windows and fail to run. Before using this project, unblock every file in the downloaded folder:
@@ -25,7 +25,7 @@ This folder contains everything needed to run the tool: `Invoke-PraCloudMailbox.
 
 ## Quick start
 
-1. Check the download: compare the hash of the zip with its `.sha256` file (`(Get-FileHash .\PraCloudMailbox-2.2.0.zip -Algorithm SHA256).Hash`), extract it, and check that `Get-AuthenticodeSignature .\module\Test-PackageIntegrity.ps1` says `Valid`.
+1. Check the download: compare the hash of the zip with its `.sha256` file (`(Get-FileHash .\PraCloudMailbox-2.2.1.zip -Algorithm SHA256).Hash`), extract it, and check that `Get-AuthenticodeSignature .\module\Test-PackageIntegrity.ps1` says `Valid`.
 2. Unblock the files (box above) and install the two modules in an administrator PowerShell 7: `Install-Module Microsoft.Graph.Authentication -MinimumVersion 2.41.1 -Scope AllUsers -Force`, then `Install-Module ExchangeOnlineManagement -MinimumVersion 3.10.1 -Scope AllUsers -Force`.
 3. Fill in the configuration: `notepad .\config\PraCloudMailbox.config.psd1` (`Exchange.Server`, tenant, app registration or interactive sign-in, licences, case hold, Entra Connect).
 4. Schedule the daily Collect with `pwsh.exe`, before the disaster. In an administrator PowerShell 7 on the Collect computer, one command checks the account (a domain user that Exchange accepts) and registers the task:
@@ -75,15 +75,19 @@ Output folders: `Store.Path`, `Store.BackupFolder`, `Store.JournalPath`, `Loggin
 | `config\` | Configuration to fill in, the CSV sample and the Entra Connect script sample. |
 | `templates\` | HTML report templates: the report of a run and the global report of a batch. |
 | `lib\sqlite\` | System.Data.SQLite 2.0.4 and the official SQLite 3.54.1 library (public domain) for PowerShell 7. |
-| `docs\` | User guide and administrator guide, Markdown and self-contained HTML, with images. |
+| `docs\` | User guide and reference guide, Markdown and self-contained HTML, with images. |
 | `PraCloudMailbox.psd1`, `PraCloudMailbox.psm1` | Module manifest and root module (loaded by the script). |
 | `PackageIntegrity.psd1` | Owner-signed manifest of the stable files. |
 | `README.md`, `LICENSE`, `THIRD-PARTY-NOTICES.md` | This readme, the MIT licence, the notices of the bundled library. |
 
+## Security and support
+
+Only the latest release receives fixes: a fix is a new version that replaces this folder. Watch the releases and the security advisories of https://github.com/Nico77600/PraCloudMailbox to be told. Report a vulnerability privately through the Security tab of that repository (reports go to the maintainer only); contributions (pull requests) are not accepted. The organisation that runs the tool is the controller of the data that it extracts and stores: see [appendix C of the reference guide](docs/PraCloudMailbox-Guide.md#appendix-c---security-and-data).
+
 ## Documentation
 
 - [User guide](docs/PraCloudMailbox-UserGuide.md) - the guided path in plain words, every task in the console and on the command line; also `docs/PraCloudMailbox-UserGuide.html`, a single file to open locally
-- [Administrator guide](docs/PraCloudMailbox-Guide.md) - everything else, including the exact minimum permissions; also `docs/PraCloudMailbox-Guide.html`
+- [Reference guide](docs/PraCloudMailbox-Guide.md) - everything else, including the exact minimum permissions; also `docs/PraCloudMailbox-Guide.html`
 
 Project page, releases and change log: https://github.com/Nico77600/PraCloudMailbox
 
