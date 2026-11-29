@@ -1,11 +1,11 @@
-﻿<#
+<#
 .SYNOPSIS
     PRA Cloud Mailbox - tests of the letter case (nothing an operator types is case sensitive) and of the command line of the engine
     (usage, confirmation, next steps, strict targets, module checks). Pester 5+, offline.
 .NOTES
     Author  : Nicolas Fabert
 #>
-#Requires -Version 7.5
+#Requires -Version 7.6
 
 BeforeAll {
     . (Join-Path $PSScriptRoot 'GlobalState.ps1')
@@ -134,7 +134,7 @@ Describe 'Case: helpers' {
         Resolve-PcmOfficialValue 'users' @('All', 'UsersOnly') | Should -BeNullOrEmpty
     }
     It 'reads the tool version in one place' {
-        Get-PcmToolVersion | Should -Be '2.1.1'
+        Get-PcmToolVersion | Should -Be '2.2.0'
         $script:EntrySource | Should -Match '(?m)^\$toolVersion = Get-PcmToolVersion'
         $script:EntrySource | Should -Not -Match "(?m)^\`$toolVersion = '"
     }
@@ -340,7 +340,7 @@ Describe 'Case: the entry script run as a command' {
         $run.Finished | Should -BeTrue -Because 'the script must not prompt'
         $run.ExitCode | Should -Be 1
         $run.Output | Should -Match '-Action is missing: nothing was done'
-        $run.Output | Should -Match 'Collect, Check, Convert, Recover or Schedule'
+        $run.Output | Should -Match 'Collect, Check, Convert, Recover, Schedule or Cleanup'
     }
     It 'shows the official spelling of the values typed in lower case, and still ends with the next step on exit 1' -Skip:($PSVersionTable.PSEdition -ne 'Core') {
         $folder = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
@@ -638,13 +638,14 @@ Describe 'Engine: cloud modules and versions' {
     }
     It 'stops the cloud actions before any change when the modules are missing, also in a Preview' {
         $source = $script:EntrySource
-        $source | Should -Match 'if \(\$Action -notin @\(''Collect'', ''Schedule''\)\) \{ Test-PcmCloudModuleAvailable \}'
+        $source | Should -Match 'if \(\$Action -notin @\(''Collect'', ''Schedule'', ''Cleanup''\) -and -not \$TestRestore\) \{ Test-PcmCloudModuleAvailable \}'
         $source | Should -Match 'Nothing was changed\.'' -f \(\$report\.Messages'
     }
-    It 'asks for PowerShell 7.5 or later for every action, Collect included' {
-        $script:EntrySource | Should -Match "\[version\]'7\.5'"
+    It 'asks for PowerShell 7.6 or later for every action, with a coded 7.5 refusal before the integrity bootstrap' {
+        $script:EntrySource | Should -Match "\[version\]'7\.6'"
         $script:EntrySource | Should -Not -Match '7\.4'
         $script:EntrySource | Should -Match '#Requires -Version 7\.5'
+        $script:EntrySource.IndexOf('$PSVersionTable.PSVersion -lt [version]''7.6''') | Should -BeLessThan $script:EntrySource.IndexOf('# >>> PRA package integrity bootstrap')
         $script:EntrySource | Should -Not -Match 'Windows PowerShell 5\.1 \(powershell\.exe\)'
         [IO.File]::ReadAllText((Join-Path $script:Root 'module\PRA.Gui.psm1')) | Should -Not -Match '7\.4'
     }
@@ -821,6 +822,9 @@ Describe 'Case: no new case-sensitive comparison' {
             @{ File = 'module\PRA.Cloud.psm1'; Text = '[string]$recipient.Name -cne [string]$Intent.creationName'; Count = 1; Reason = 'Creation name with the random ownership token of the journal.' }
             @{ File = 'module\PRA.Cloud.psm1'; Text = '[string]$candidate.Name -cne [string]$Intent.creationName'; Count = 1; Reason = 'Creation name with the random ownership token of the journal.' }
             @{ File = 'module\PRA.Cloud.psm1'; Text = '$marker -cne [string]$Intent.token'; Count = 2; Reason = 'Ownership marker against the random token of the journal.' }
+            @{ File = 'module\PRA.Cloud.psm1'; Text = '[string]::Equals($found, $expected, [StringComparison]::Ordinal)'; Count = 1; Reason = 'onPremisesImmutableId is base64: case significant.' }
+            @{ File = 'module\PRA.Store.psm1'; Text = '$part[0] -ceq ''PCMSEEN1'''; Count = 1; Reason = 'Format label that the tool writes at the start of each line of the first-seen ledger: a machine identifier, never typed.' }
+            @{ File = 'module\PRA.Store.psm1'; Text = '$ordinal = [StringComparer]::Ordinal'; Count = 1; Reason = 'Canonical ordering of column names and serialized rows in Get-PcmSnapshotFingerprint (deterministic SHA-256 across locales, never an operator comparison).' }
             @{ File = 'module\PRA.Common.psm1'; Text = '[string]::Equals($_, ''.'', [StringComparison]::Ordinal) -or [string]::Equals($_, ''..'', [StringComparison]::Ordinal)'; Count = 1; Reason = 'Device-namespace path segments: file system syntax, not an operator value.' }
             @{ File = 'module\PRA.Common.psm1'; Text = '$existing.StartsWith(''\\'', [StringComparison]::Ordinal)'; Count = 1; Reason = 'UNC prefix of a path resolved by Windows: file system syntax, not an operator value.' }
             @{ File = 'module\PRA.Common.psm1'; Text = '$physical.StartsWith(''\\?\'', [StringComparison]::Ordinal)'; Count = 1; Reason = 'Device-namespace prefix of a path resolved by Windows: file system syntax, not an operator value.' }

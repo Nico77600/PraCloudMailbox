@@ -10,7 +10,7 @@
 .NOTES
     Author  : Nicolas Fabert
 #>
-#Requires -Version 7.5
+#Requires -Version 7.6
 
 function global:Reset-PraFakeExoSession {
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidGlobalVars', '', Justification = 'Test fake: its state lives in the global scope, where the modules under test see it.')]

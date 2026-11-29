@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     PRA Cloud Mailbox - tests of the guided console (Pester 5+). No Exchange and no cloud: the state is a synthetic configuration, snapshot and journal
     (tools\DocumentationImages\ConsoleFixture.ps1), the engine is the synthetic engine (tools\DocumentationImages\StubEngine.ps1), the probes are mocked.
@@ -9,7 +9,7 @@
     Author  : Nicolas Fabert
     Version : 2.1.1
 #>
-#Requires -Version 7.5
+#Requires -Version 7.6
 
 BeforeAll {
     . (Join-Path $PSScriptRoot 'GlobalState.ps1')
@@ -52,10 +52,10 @@ function Scenario($holdAfter) { $s = [IO.File]::ReadAllText((Join-Path $root 'sc
 function Ask { $s = [IO.File]::ReadAllText((Join-Path $root 'scenario.json')) | ConvertFrom-Json; $s | Add-Member -NotePropertyName ask -NotePropertyValue $true -Force; [IO.File]::WriteAllText((Join-Path $root 'scenario.json'), ($s | ConvertTo-Json -Depth 6)) }
 function Args_ { [IO.File]::ReadAllText((Join-Path $root 'last-args.json')) | ConvertFrom-Json }
 function Mod([scriptblock]$Script) { & $gm $Script }
-$cloudLights = @([ordered]@{ Name = 'PowerShell 7.5'; Status = 'Ok'; Detail = 'ok' }, [ordered]@{ Name = 'Cloud modules'; Status = 'Ok'; Detail = 'ok' }, [ordered]@{ Name = 'Sign-in: certificate'; Status = 'Ok'; Detail = 'ok' })
+$cloudLights = @([ordered]@{ Name = 'PowerShell 7.6'; Status = 'Ok'; Detail = 'ok' }, [ordered]@{ Name = 'Cloud modules'; Status = 'Ok'; Detail = 'ok' }, [ordered]@{ Name = 'Sign-in: certificate'; Status = 'Ok'; Detail = 'ok' })
 $cloudProbe = { param($r) [pscustomobject]@{ CanCollect = $true; CanCloudEngine = $true; CanCloudBase = $true; ExchangeServer = 'ex01.contoso.com'; Net = ''; Role = 'None'; Lights = $cloudLights } }
 $collectProbe = { param($r) [pscustomobject]@{ CanCollect = $true; CanCloudEngine = $true; CanCloudBase = $false; ExchangeServer = 'ex01.contoso.com'; Net = ''; Role = 'None'; Lights = @(
-            [ordered]@{ Name = 'PowerShell 7.5'; Status = 'Ok'; Detail = 'ok' }, [ordered]@{ Name = 'Cloud modules'; Status = 'Fail'; Detail = 'missing' }) } }
+            [ordered]@{ Name = 'PowerShell 7.6'; Status = 'Ok'; Detail = 'ok' }, [ordered]@{ Name = 'Cloud modules'; Status = 'Fail'; Detail = 'missing' }) } }
 $exchangeAnswers = { param($server, $seconds) [pscustomobject]@{ IsCompleted = $true; Result = [pscustomobject]@{ Ok = $true; Why = '' } } }
 $exchangeSilent = { param($server, $seconds) [pscustomobject]@{ IsCompleted = $true; Result = [pscustomobject]@{ Ok = $false; Why = 'The server did not answer.' } } }
 $questions = New-Object Collections.Generic.List[string]
@@ -267,12 +267,12 @@ Describe 'Console: what this computer can do' {
         $script:Snapshot = [pscustomobject]@{ Path = 'D:\PRA\snap.db'; Exists = $true; Id = 42; Taken = '2026-11-11 22:00'; AgeHours = 14.0; MaxAgeDays = 2; Error = '' }
         $script:Journal = [pscustomobject]@{ Path = 'D:\PRA\journal.db'; Exists = $true; Batches = 1; Error = '' }
         $script:CertificateOk = [pscustomobject]@{ Certificate = [pscustomobject]@{ Subject = 'CN=PRA-Cloud-App'; NotAfter = [datetime]::Now.AddDays(230); HasPrivateKey = $true }; Store = 'CurrentUser' }
-        $script:Pwsh = [pscustomobject]@{ Ok = $true; Path = 'C:\Program Files\PowerShell\7\pwsh.exe'; Version = '7.5.1'; Problem = '' }
+        $script:Pwsh = [pscustomobject]@{ Ok = $true; Path = 'C:\Program Files\PowerShell\7\pwsh.exe'; Version = '7.6.10'; Problem = '' }
     }
     It 'shows the lights of a computer that can run every action, and settles the role from the Microsoft 365 and Exchange tests' {
-        $detect = Get-PcmGuiPrerequisite -Request @{ Edition = 'Core'; Version = '7.5.1'; Modules = $script:Modules; Snapshot = $script:Snapshot; Journal = $script:Journal; Certificate = $script:CertificateOk; Thumbprint = 'AA'; AppId = 'id'
+        $detect = Get-PcmGuiPrerequisite -Request @{ Edition = 'Core'; Version = '7.6.10'; Modules = $script:Modules; Snapshot = $script:Snapshot; Journal = $script:Journal; Certificate = $script:CertificateOk; Thumbprint = 'AA'; AppId = 'id'
             ExchangeServer = 'EX01.contoso.com'; Pwsh = $script:Pwsh; Task = [pscustomobject]@{ Found = $true; Text = 'Scheduled task "PRA Collect" found.' } }
-        @($detect.Lights | ForEach-Object { $_.Name }) | Should -Be @('PowerShell 7.5', 'Cloud modules', 'Sign-in: certificate', 'Snapshot', 'Journal', 'Daily Collect')
+        @($detect.Lights | ForEach-Object { $_.Name }) | Should -Be @('PowerShell 7.6', 'Cloud modules', 'Sign-in: certificate', 'Snapshot', 'Journal', 'Daily Collect')
         @($detect.Lights | Where-Object { $_.Status -eq 'Fail' }).Count | Should -Be 0
         $detect.CanCloudBase | Should -BeTrue
         $detect.CanCollect | Should -BeTrue
@@ -285,18 +285,18 @@ Describe 'Console: what this computer can do' {
         Get-PcmGuiRole -Detect $detect -Net 'Fail' -Exchange 'Fail' | Should -Be 'None'
     }
     It 'does not let this computer collect without Exchange.Server, and keeps the cloud actions when the cloud lights are green' {
-        $detect = Get-PcmGuiPrerequisite -Request @{ Edition = 'Core'; Version = '7.5.1'; Modules = $script:Modules; Snapshot = $script:Snapshot; Journal = $script:Journal; Certificate = $script:CertificateOk; Thumbprint = 'AA'; AppId = 'id'
+        $detect = Get-PcmGuiPrerequisite -Request @{ Edition = 'Core'; Version = '7.6.10'; Modules = $script:Modules; Snapshot = $script:Snapshot; Journal = $script:Journal; Certificate = $script:CertificateOk; Thumbprint = 'AA'; AppId = 'id'
             ExchangeServer = '  '; Pwsh = $script:Pwsh }
         $detect.CanCollect | Should -BeFalse
         Get-PcmGuiRole -Detect $detect -Net 'Ok' | Should -Be 'Cloud'
     }
-    It 'needs PowerShell 7.5 for every action' {
-        $detect = Get-PcmGuiPrerequisite -Request @{ Edition = 'Core'; Version = '7.4.6'; Modules = $script:Modules; Snapshot = $script:Snapshot; ExchangeServer = 'EX01.contoso.com'; Pwsh = $script:Pwsh }
-        ($detect.Lights | Where-Object { $_.Name -eq 'PowerShell 7.5' }).Status | Should -Be 'Fail'
+    It 'needs PowerShell 7.6 for every action' {
+        $detect = Get-PcmGuiPrerequisite -Request @{ Edition = 'Core'; Version = '7.5.13'; Modules = $script:Modules; Snapshot = $script:Snapshot; ExchangeServer = 'EX01.contoso.com'; Pwsh = $script:Pwsh }
+        ($detect.Lights | Where-Object { $_.Name -eq 'PowerShell 7.6' }).Status | Should -Be 'Fail'
         $detect.CanCollect | Should -BeFalse
         $detect.CanCloudBase | Should -BeFalse
         $detect = Get-PcmGuiPrerequisite -Request @{ Edition = 'Desktop'; Version = '5.1.17763.1'; Modules = $script:Modules; Snapshot = $script:Snapshot; ExchangeServer = 'EX01.contoso.com'; Pwsh = $script:Pwsh }
-        ($detect.Lights | Where-Object { $_.Name -eq 'PowerShell 7.5' }).Detail | Should -BeLike '*every action needs PowerShell 7.5 or later*'
+        ($detect.Lights | Where-Object { $_.Name -eq 'PowerShell 7.6' }).Detail | Should -BeLike '*every action needs PowerShell 7.6 or later*'
         $detect.CanCollect | Should -BeFalse
     }
     It 'writes the Exchange light: not set, checking, answering, or not reachable (amber: only Collect uses it)' {
@@ -324,7 +324,7 @@ Describe 'Console: what this computer can do' {
     }
     It 'explains an old module, an expired certificate and a certificate without a private key in plain words' {
         $old = @([pscustomobject]@{ Name = 'Microsoft.Graph.Authentication'; Version = [version]'2.10.0' }, [pscustomobject]@{ Name = 'ExchangeOnlineManagement'; Version = [version]'3.10.1' })
-        $detect = Get-PcmGuiPrerequisite -Request @{ Edition = 'Core'; Version = '7.5.1'; Modules = $old; Pwsh = $script:Pwsh; Thumbprint = 'AA'; AppId = 'id'
+        $detect = Get-PcmGuiPrerequisite -Request @{ Edition = 'Core'; Version = '7.6.10'; Modules = $old; Pwsh = $script:Pwsh; Thumbprint = 'AA'; AppId = 'id'
             Certificate = [pscustomobject]@{ Certificate = [pscustomobject]@{ Subject = 'CN=x'; NotAfter = [datetime]::Now.AddDays(-3); HasPrivateKey = $true }; Store = 'CurrentUser' } }
         ($detect.Lights | Where-Object { $_.Name -eq 'Cloud modules' }).Detail | Should -BeLike '*Install-Module Microsoft.Graph.Authentication -MinimumVersion 2.41.1*'
         ($detect.Lights | Where-Object { $_.Name -eq 'Sign-in: certificate' }).Detail | Should -BeLike '*expired*'
@@ -336,10 +336,10 @@ Describe 'Console: what this computer can do' {
     }
     It 'warns when the snapshot is older than the maximum age and fails when there is none' {
         $old = [pscustomobject]@{ Path = 'D:\PRA\snap.db'; Exists = $true; Id = 3; Taken = '2026-10-01 22:00'; AgeHours = 24.0 * 40; MaxAgeDays = 7; Error = '' }
-        $detect = Get-PcmGuiPrerequisite -Request @{ Edition = 'Core'; Version = '7.5.1'; Modules = $script:Modules; Snapshot = $old; Pwsh = $script:Pwsh }
+        $detect = Get-PcmGuiPrerequisite -Request @{ Edition = 'Core'; Version = '7.6.10'; Modules = $script:Modules; Snapshot = $old; Pwsh = $script:Pwsh }
         ($detect.Lights | Where-Object { $_.Name -eq 'Snapshot' }).Status | Should -Be 'Warn'
         $none = [pscustomobject]@{ Path = 'D:\PRA\snap.db'; Exists = $false; Id = 0; Taken = ''; AgeHours = 0.0; MaxAgeDays = 7; Error = '' }
-        $detect = Get-PcmGuiPrerequisite -Request @{ Edition = 'Core'; Version = '7.5.1'; Modules = $script:Modules; Snapshot = $none; Pwsh = $script:Pwsh }
+        $detect = Get-PcmGuiPrerequisite -Request @{ Edition = 'Core'; Version = '7.6.10'; Modules = $script:Modules; Snapshot = $none; Pwsh = $script:Pwsh }
         ($detect.Lights | Where-Object { $_.Name -eq 'Snapshot' }).Status | Should -Be 'Fail'
     }
     It 'says why Microsoft 365 cannot be reached: a blocked or refused connection, a name that is not found, a silent network' {

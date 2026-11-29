@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.5
+﻿#Requires -Version 7.6
 <#
 .SYNOPSIS
     Writes package\PackageIntegrity.psd1, the SHA256 inventory that the owner signs (repository tool, not in the package).

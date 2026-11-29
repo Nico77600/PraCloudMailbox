@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.5
+﻿#Requires -Version 7.6
 <#
 .SYNOPSIS
     Verifies the authenticated PRA Cloud Mailbox package before any of its code runs.
@@ -51,7 +51,7 @@ $required = @(
     'config\EntraConnect.sample.ps1'
     'lib\sqlite\README.txt'
     'lib\sqlite\netstandard2.0\System.Data.SQLite.dll'
-    'lib\sqlite\netstandard2.0\x64\SQLite.Interop.dll'
+    'lib\sqlite\netstandard2.0\x64\e_sqlite3.dll'
     'README.md'
     'LICENSE'
     'THIRD-PARTY-NOTICES.md'
@@ -156,26 +156,187 @@ function Test-OrdinalIn([AllowNull()][string]$Value, [string[]]$Set) {
     foreach ($item in $Set) { if ([string]::Equals($Value, $item, [StringComparison]::Ordinal)) { return $true } }
     return $false
 }
+function Test-OrdinalIgnoreCaseIn([AllowNull()][string]$Value, [string[]]$Set) {
+    foreach ($item in $Set) { if ([string]::Equals($Value, $item, [StringComparison]::OrdinalIgnoreCase)) { return $true } }
+    return $false
+}
+# A reparse point is judged by its tag, not by the attribute (the same text is in the bootstrap of every runtime file). Accepted: the cloud files of OneDrive
+# (0x9000001A and its variants, that is the tag with the bits 0x0000F000 cleared), data deduplication 0x80000013 and WOF 0x80000017: they do not redirect. Refused: every tag
+# with the name-surrogate bit 0x20000000 (symbolic links, junctions, mount points), every other tag, and a tag that cannot be read. The SHA256 of the signed manifest still
+# detects any change of content. FindFirstFileW reads dwReserved0 from the directory entry without opening the item, so a cloud placeholder is not downloaded.
+function Get-PathReparseTag {
+    param([Parameter(Mandatory)][string]$Path)
+    $api = [AppDomain]::CurrentDomain.GetData('PRA.FindFileApi')
+    if ($null -eq $api) {
+        $module = [Reflection.Emit.AssemblyBuilder]::DefineDynamicAssembly([Reflection.AssemblyName]::new('PraReparseTag'), [Reflection.Emit.AssemblyBuilderAccess]::Run).DefineDynamicModule('PraReparseTag')
+        $native = $module.DefineType('Native', 'Public, Abstract, Sealed')
+        foreach ($call in @(@('FindFirstFileW', [IntPtr], @([string], [IntPtr])), @('FindClose', [bool], @([IntPtr])))) {
+            $method = $native.DefinePInvokeMethod($call[0], 'kernel32.dll', $call[0], 'Public, Static, PinvokeImpl', 'Standard', $call[1], [type[]]$call[2], 'Winapi', 'Unicode')
+            $method.SetImplementationFlags('PreserveSig')
+        }
+        $api = $native.CreateType()
+        [AppDomain]::CurrentDomain.SetData('PRA.FindFileApi', $api)
+    }
+    $full = [IO.Path]::GetFullPath($Path)
+    $full = if ($full.StartsWith('\\?\', [StringComparison]::Ordinal)) { $full } elseif ($full.StartsWith('\\', [StringComparison]::Ordinal)) { '\\?\UNC\' + $full.Substring(2) } else { '\\?\' + $full }
+    $data = [Runtime.InteropServices.Marshal]::AllocHGlobal(592)
+    try {
+        $handle = $api::FindFirstFileW($full, $data)
+        if ($handle -eq [IntPtr]::new(-1)) { throw "the reparse tag cannot be read (Windows error $([Runtime.InteropServices.Marshal]::GetLastSystemError()))" }
+        [void]$api::FindClose($handle)
+        if (([Runtime.InteropServices.Marshal]::ReadInt32($data, 0) -band 0x400) -eq 0) { return $null }
+        return [uint32]([long][Runtime.InteropServices.Marshal]::ReadInt32($data, 36) -band 0xFFFFFFFFL)
+    }
+    finally { [Runtime.InteropServices.Marshal]::FreeHGlobal($data) }
+}
+function Test-ReparseTagAllowed([long]$Tag) {
+    if ($Tag -band 0x20000000L) { return $false }
+    return (($Tag -band 0xFFFF0FFFL) -eq 0x9000001AL) -or $Tag -eq 0x80000013L -or $Tag -eq 0x80000017L
+}
+function Get-RefusedReparseTag($Item) {
+    if (-not ($Item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $null }
+    try { $tag = [long](Get-PathReparseTag $Item.FullName) } catch { return 'UNREADABLE' }
+    if (Test-ReparseTagAllowed $tag) { return $null }
+    return $tag.ToString('X8')
+}
+function Get-ReadFailureCode($Exception) {
+    for ($depth = 0; $null -ne $Exception -and $depth -lt 8; $depth++) {
+        if ($Exception -is [ComponentModel.Win32Exception]) { return [int]$Exception.NativeErrorCode }
+        $hresult = [long]$Exception.HResult -band 0xFFFFFFFFL
+        if (($hresult -shr 16) -eq 0x8007) { return [int]($hresult -band 0xFFFFL) }
+        $Exception = $Exception.InnerException
+    }
+    return 0
+}
+function Get-PackageFileHash([string]$Path) {
+    try { (Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $Path -Algorithm SHA256 -ErrorAction Stop).Hash }
+    catch {
+        # 362, 369, 386, 388, 389, 393, 398, 404 and 426 are the Windows errors of a cloud file that is not downloaded and cannot be downloaded now.
+        if (Test-OrdinalIn ([string](Get-ReadFailureCode $_.Exception)) @('362', '369', '386', '388', '389', '393', '398', '404', '426')) {
+            throw "Package integrity: this cloud file (OneDrive) is not downloaded and cannot be downloaded now: $Path. Reconnect this computer to the network so that the file can be downloaded, then start the tool again, or install the tool outside OneDrive."
+        }
+        throw
+    }
+}
 function Assert-PlainPath([string]$Path, [bool]$Directory = $false) {
     if (-not (Microsoft.PowerShell.Management\Test-Path -LiteralPath $Path)) { throw "Package integrity: missing path: $Path" }
     $item = Microsoft.PowerShell.Management\Get-Item -LiteralPath $Path -Force -ErrorAction Stop
-    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint -or $item.PSIsContainer -ne $Directory) {
+    $refused = Get-RefusedReparseTag $item
+    if ($refused) { throw "Package integrity: reparse point that is not accepted (tag 0x$refused): $Path" }
+    if ($item.PSIsContainer -ne $Directory) {
         throw "Package integrity: unsafe path or unexpected type: $Path"
     }
     $parent = [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($Path))
     while ($parent) {
         $ancestor = Microsoft.PowerShell.Management\Get-Item -LiteralPath $parent -Force -ErrorAction Stop
-        if ($ancestor.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-            throw "Package integrity: reparse-point ancestor: $parent"
+        $refused = Get-RefusedReparseTag $ancestor
+        if ($refused) {
+            throw "Package integrity: reparse-point ancestor that is not accepted (tag 0x$refused): $parent"
         }
         $parent = [IO.Path]::GetDirectoryName($parent)
     }
+}
+# The publisher is accepted on the pinned thumbprint when only the certificate chain of the signature cannot be built here (an isolated server: no root, no revocation list). The
+# signature value, the signed digest of the text, the signer and the timestamp token are checked without the chain; the chain, evaluated at the time of the timestamp, may only report an
+# untrusted root, a partial chain or an unknown revocation status. The timestamp token must verify, cover the signature value and lie within the validity of the signer certificate, which must also be valid now. A changed
+# text, a changed signature value, another signer, text outside the signature block, a missing or invalid timestamp or any other chain error is refused.
+function Test-ChainOnlySignature {
+    param([Parameter(Mandatory)]$Signature, [Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Thumbprint)
+    $status = [string]$Signature.Status
+    if (-not [string]::Equals($status, 'UnknownError', [StringComparison]::Ordinal)) { return $false }
+    if ($null -eq $Signature.SignerCertificate -or -not [string]::Equals([string]$Signature.SignerCertificate.Thumbprint, $Thumbprint, [StringComparison]::Ordinal) -or $null -eq $Signature.TimeStamperCertificate) { return $false }
+    $chain = $null
+    try {
+        $source = [IO.File]::OpenRead($Path); try { $copy = New-Object IO.MemoryStream; $source.CopyTo($copy); $bytes = $copy.ToArray() } finally { $source.Dispose() }
+        if ($bytes.Length -lt 3 -or $bytes[0] -ne 0xEF -or $bytes[1] -ne 0xBB -or $bytes[2] -ne 0xBF) { return $false }
+        $text = [Text.Encoding]::UTF8.GetString($bytes)
+        $marker = '# SIG # Begin signature block'
+        $endMarker = '# SIG # End signature block'
+        $begin = $text.LastIndexOf($marker, [StringComparison]::Ordinal)
+        $end = $text.LastIndexOf($endMarker, [StringComparison]::Ordinal)
+        if ($begin -lt 2 -or $end -lt $begin) { return $false }
+        $tail = $text.Substring($end)
+        if (-not ([string]::Equals($tail, $endMarker, [StringComparison]::Ordinal) -or [string]::Equals($tail, $endMarker + "`r`n", [StringComparison]::Ordinal))) { return $false }
+        $head = $text.Substring(0, $begin)
+        $lineEnd = if ($head.EndsWith("`r`n", [StringComparison]::Ordinal)) { 2 } elseif ($head.EndsWith("`n", [StringComparison]::Ordinal)) { 1 } else { return $false }
+        $digest = [Security.Cryptography.SHA256]::HashData([Text.Encoding]::Unicode.GetBytes($head.Substring(0, $head.Length - $lineEnd)))
+        $lines = [string[]]($text.Substring($begin + $marker.Length, $end - $begin - $marker.Length) -split "`r?`n")
+        if ($lines.Count -lt 3 -or $lines[0].Length -ne 0 -or $lines[$lines.Count - 1].Length -ne 0) { return $false }
+        $base64 = [Text.StringBuilder]::new()
+        for ($i = 1; $i -lt $lines.Count - 1; $i++) {
+            if (-not $lines[$i].StartsWith('# ', [StringComparison]::Ordinal) -or -not [regex]::IsMatch($lines[$i].Substring(2), '^[A-Za-z0-9+/=]+$')) { return $false }
+            [void]$base64.Append($lines[$i].Substring(2))
+        }
+        $cms = [Security.Cryptography.Pkcs.SignedCms]::new()
+        $cms.Decode([Convert]::FromBase64String($base64.ToString()))
+        $cms.CheckSignature($true)
+        if ($cms.SignerInfos.Count -ne 1 -or -not [string]::Equals($cms.ContentInfo.ContentType.Value, '1.3.6.1.4.1.311.2.1.4', [StringComparison]::Ordinal)) { return $false }
+        $signer = $cms.SignerInfos[0]
+        if (-not [string]::Equals($signer.DigestAlgorithm.Value, '2.16.840.1.101.3.4.2.1', [StringComparison]::Ordinal) -or -not [string]::Equals([string]$signer.Certificate.Thumbprint, $Thumbprint, [StringComparison]::Ordinal)) { return $false }
+        $content = $cms.ContentInfo.Content
+        if ($content.Length -lt 34 -or $content[$content.Length - 34] -ne 0x04 -or $content[$content.Length - 33] -ne 0x20) { return $false }
+        if (-not [Security.Cryptography.CryptographicOperations]::FixedTimeEquals([byte[]]$digest, [byte[]]$content[($content.Length - 32)..($content.Length - 1)])) { return $false }
+        $signatureValue = [byte[]]$signer.GetSignature()
+        $stamp = $null
+        foreach ($attribute in $signer.UnsignedAttributes) {
+            if ($null -ne $stamp -or -not [string]::Equals($attribute.Oid.Value, '1.3.6.1.4.1.311.3.3.1', [StringComparison]::Ordinal)) { continue }
+            foreach ($value in $attribute.Values) {
+                $token = [Security.Cryptography.Pkcs.SignedCms]::new()
+                $token.Decode([byte[]]$value.RawData)
+                $token.CheckSignature($true)
+                if (-not [string]::Equals($token.ContentInfo.ContentType.Value, '1.2.840.113549.1.9.16.1.4', [StringComparison]::Ordinal)) { return $false }
+                $info = [System.Formats.Asn1.AsnReader]::new([byte[]]$token.ContentInfo.Content, [System.Formats.Asn1.AsnEncodingRules]::DER).ReadSequence()
+                [void]$info.ReadInteger()
+                [void]$info.ReadObjectIdentifier()
+                $imprint = $info.ReadSequence()
+                $imprintAlgorithm = $imprint.ReadSequence().ReadObjectIdentifier()
+                $imprintHash = [byte[]]$imprint.ReadOctetString()
+                [void]$info.ReadInteger()
+                $genTime = $info.ReadGeneralizedTime()
+                if ([string]::Equals($imprintAlgorithm, '2.16.840.1.101.3.4.2.1', [StringComparison]::Ordinal) -and [Security.Cryptography.CryptographicOperations]::FixedTimeEquals($imprintHash, [byte[]][Security.Cryptography.SHA256]::HashData($signatureValue))) { $stamp = $genTime.UtcDateTime; break }
+            }
+        }
+        if ($null -eq $stamp) {
+            foreach ($counter in $signer.CounterSignerInfos) {
+                $counter.CheckSignature($true)
+                $counterHash = $null
+                if ([string]::Equals($counter.DigestAlgorithm.Value, '2.16.840.1.101.3.4.2.1', [StringComparison]::Ordinal)) { $counterHash = [byte[]][Security.Cryptography.SHA256]::HashData($signatureValue) }
+                elseif ([string]::Equals($counter.DigestAlgorithm.Value, '1.3.14.3.2.26', [StringComparison]::Ordinal)) { $counterHash = [byte[]][Security.Cryptography.SHA1]::HashData($signatureValue) }
+                if ($null -eq $counterHash) { continue }
+                $counterDigest = $null
+                $counterTime = $null
+                foreach ($attribute in $counter.SignedAttributes) {
+                    if ([string]::Equals($attribute.Oid.Value, '1.2.840.113549.1.9.4', [StringComparison]::Ordinal)) { $counterDigest = [byte[]][System.Formats.Asn1.AsnReader]::new([byte[]]$attribute.Values[0].RawData, [System.Formats.Asn1.AsnEncodingRules]::DER).ReadOctetString() }
+                    elseif ([string]::Equals($attribute.Oid.Value, '1.2.840.113549.1.9.5', [StringComparison]::Ordinal)) { $counterTime = [Security.Cryptography.Pkcs.Pkcs9SigningTime]::new([byte[]]$attribute.Values[0].RawData).SigningTime.ToUniversalTime() }
+                }
+                if ($null -ne $counterDigest -and $null -ne $counterTime -and [Security.Cryptography.CryptographicOperations]::FixedTimeEquals($counterDigest, $counterHash)) { $stamp = $counterTime; break }
+            }
+        }
+        if ($null -eq $stamp) { return $false }
+        $stamp = [DateTime]::SpecifyKind([DateTime]$stamp, [DateTimeKind]::Utc)
+        if ($stamp -lt $signer.Certificate.NotBefore.ToUniversalTime() -or $stamp -gt $signer.Certificate.NotAfter.ToUniversalTime()) { return $false }
+        if ([DateTime]::UtcNow -lt $signer.Certificate.NotBefore.ToUniversalTime() -or [DateTime]::UtcNow -gt $signer.Certificate.NotAfter.ToUniversalTime()) { return $false }
+        $chain = [Security.Cryptography.X509Certificates.X509Chain]::new()
+        $chain.ChainPolicy.RevocationMode = [Security.Cryptography.X509Certificates.X509RevocationMode]::Offline
+        $chain.ChainPolicy.VerificationTime = $stamp
+        $chain.ChainPolicy.ExtraStore.AddRange($cms.Certificates)
+        [void]$chain.Build($signer.Certificate)
+        $allowed = [Security.Cryptography.X509Certificates.X509ChainStatusFlags]::UntrustedRoot -bor [Security.Cryptography.X509Certificates.X509ChainStatusFlags]::PartialChain -bor [Security.Cryptography.X509Certificates.X509ChainStatusFlags]::OfflineRevocation -bor [Security.Cryptography.X509Certificates.X509ChainStatusFlags]::RevocationStatusUnknown
+        foreach ($element in $chain.ChainStatus) { if (([int]$element.Status -band (-bnot [int]$allowed)) -ne 0) { return $false } }
+        return $true
+    }
+    catch { return $false }
+    finally { if ($null -ne $chain) { $chain.Dispose() } }
 }
 function Assert-OwnerSignature([string]$Path) {
     $signature = Microsoft.PowerShell.Security\Get-AuthenticodeSignature -LiteralPath $Path -ErrorAction Stop
     if (-not (Test-Ordinal ([string]$signature.Status) 'Valid') -or $null -eq $signature.SignerCertificate -or
         -not (Test-Ordinal ([string]$signature.SignerCertificate.Thumbprint) $signer) -or $null -eq $signature.TimeStamperCertificate) {
-        throw "Package integrity: expected trusted, timestamped owner signature: $Path"
+        if (-not (Test-ChainOnlySignature -Signature $signature -Path $Path -Thumbprint $signer)) { throw "Package integrity: expected trusted, timestamped owner signature: $Path" }
+        if ($null -eq [AppDomain]::CurrentDomain.GetData('PRA.ChainOnlyWarned')) {
+            [AppDomain]::CurrentDomain.SetData('PRA.ChainOnlyWarned', $true)
+            Microsoft.PowerShell.Utility\Write-Warning 'Package integrity: the certificate chain of the publisher cannot be built on this computer (no trusted root certificate or no revocation list, as on an isolated server). The signature is valid, the publisher is the expected one, the file is intact and the signature is timestamped, so the package starts. Install the publisher root certificate on this computer to remove this warning.'
+        }
     }
 }
 Assert-PlainPath $rootPath $true
@@ -211,7 +372,7 @@ foreach ($entry in $manifest.Files) {
     if ((Test-OrdinalIn $entry.Path $distributionOnly) -and -not $Distribution -and
         -not (Microsoft.PowerShell.Management\Test-Path -LiteralPath $path)) { continue }
     Assert-PlainPath $path
-    $hash = (Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $path -Algorithm SHA256 -ErrorAction Stop).Hash
+    $hash = Get-PackageFileHash $path
     if (-not (Test-Ordinal $hash $entry.Sha256)) { throw "Package integrity: SHA256 mismatch: $($entry.Path)" }
     if ($entry.Path -cmatch '\.ps(m1|d1|1)$') { Assert-OwnerSignature $path }
 }
@@ -224,9 +385,10 @@ while ($queue.Count) {
     $directory = $queue.Dequeue()
     foreach ($item in Microsoft.PowerShell.Management\Get-ChildItem -LiteralPath $directory -Force -ErrorAction Stop) {
         $relative = $item.FullName.Substring($rootPath.Length + 1)
-        if ((Test-Ordinal $directory $rootPath) -and $item.PSIsContainer -and (Test-OrdinalIn $item.Name $generatedFolders)) { continue }
-        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-            throw "Package integrity: protected reparse point: $relative"
+        if ((Test-Ordinal $directory $rootPath) -and $item.PSIsContainer -and (Test-OrdinalIgnoreCaseIn $item.Name $generatedFolders)) { continue }
+        $refused = Get-RefusedReparseTag $item
+        if ($refused) {
+            throw "Package integrity: protected reparse point that is not accepted (tag 0x$refused): $relative"
         }
         if ($item.PSIsContainer) { $queue.Enqueue($item.FullName); continue }
         if (Test-OrdinalIn $relative $editableFiles) { continue }
@@ -240,8 +402,8 @@ while ($queue.Count) {
 # SIG # Begin signature block
 # MIImKwYJKoZIhvcNAQcCoIImHDCCJhgCAQExDzANBglghkgBZQMEAgEFADB5Bgor
 # BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
-# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCB4IaJfpumnyoQn
-# rlNfwy+mxvPOfwwCqQEKxroP6WVOvaCCDW8wggZyMIIEWqADAgECAghkM1HTxzif
+# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCAbAwhupaS3Ke+m
+# MfqgLsOo2sicauv+43S0ZP+paSCVkaCCDW8wggZyMIIEWqADAgECAghkM1HTxzif
 # CDANBgkqhkiG9w0BAQsFADB8MQswCQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMx
 # EDAOBgNVBAcMB0hvdXN0b24xGDAWBgNVBAoMD1NTTCBDb3Jwb3JhdGlvbjExMC8G
 # A1UEAwwoU1NMLmNvbSBSb290IENlcnRpZmljYXRpb24gQXV0aG9yaXR5IFJTQTAe
@@ -318,23 +480,23 @@ while ($queue.Count) {
 # A1UEAwwrU1NMLmNvbSBDb2RlIFNpZ25pbmcgSW50ZXJtZWRpYXRlIENBIFJTQSBS
 # MQIQBof4ljXihJpmCqqt2mhAWzANBglghkgBZQMEAgEFAKCBhDAYBgorBgEEAYI3
 # AgEMMQowCKACgAChAoAAMBkGCSqGSIb3DQEJAzEMBgorBgEEAYI3AgEEMBwGCisG
-# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCCWlJo79QiH
-# q69T7SaGM1nO34COoKiZP+VPH8KqH1qKSTANBgkqhkiG9w0BAQEFAASCAgBUxlTm
-# DmMoPKIdoQmxZaKFBq3ty6NN+p0aBnIPAkNBX2cNGr8fRqdhfbTR8w5lV5hDVXzU
-# v7LAaiJ6xmfYFVO1e9H0ZKWllvtmf33Gpxgw6uW8gaSsSzCKrmPHPdtYVPlE9zYn
-# BXT5w03yTm6hBWpv5IQikQnQCDO/Y3HMFNgu4BkkmrC3vQpD/seucyGiUVW+jvn1
-# UaOlsGIddRK7H6TYDuOWrPe6b/i8OFt8gq8h7+0+I7t+v8C+eZSURM0P4jOnv5ZA
-# ev+E9YLsJvYhP0KJyd/Pt072B1ud0yOL1F0I40ooLVfaDq+PQ1U5/BUoCqasEDd7
-# vAd/MeDmISnVJkdOipHU5rOcb1c5qB60c3AKdujUVM+DNVHwQOyLt0BHZRjJ4psE
-# uOvv0RLjVoVNPUC+HHXOBYpe1r9fIJ0ouDyt4wG3C/MItjkEzsKwUUyfUH0LZuxi
-# OCc8H4G1SGB76gxXYrdE4inQf5r3/LjSy9HZfY1l22yOc+lrjO14N4J4h8BarhaD
-# LXJTnHsFFoNke8CbFLEf6RC69kvZ4DqO98PUyWH/+vyCBNrL8Fd1rhU0DM1nljFt
-# /b8J9EFpyKy+o+/V5d1IYq1H44brlmlf33AEKYB/q3dkSaeP3g1Q6eiREI5XQIxv
-# fA+bdZ9oy7UCFYYxGAcwmsrPIgoFBTsERCxQmqGCFM8wghTLBgorBgEEAYI3AwMB
+# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCB22mo9GP+5
+# 2KdxzNbVFdu1sybh//Gm6DM7UVm3nI5rzDANBgkqhkiG9w0BAQEFAASCAgCUittM
+# 61PizEQ//uIBFDIz/08JipMAMspIY/SC7O0Nxp0nFOvCSbQrzTWhPNJyBRCZXm7T
+# MJNzQVUQkVRazQKM0uu75YpDE9jwfmC+I07ntHJp7Ak2XdJtFoRPEZ+qdUs7u1iX
+# gXJDxdYjrsNdUc3ho2smRg0ZABErKDGLUegGeQQkrsBqVAhWWOTeaKx0iqcQePBS
+# 72KbeF5IVNa9DYgh2mtD3bmF5CWuA37YKKZlLRjJHWHkX0ohiArC3lpWnQGupZny
+# eBkRb0vc8oMYdlc9xyp+PawhZEeTDso2uFqBbnoZOhnNizaH8sroXq+zql1ug3jn
+# l6xEamm+p+5N8n1oFXXX62cxp99kKdGx8lcKZ95+oQBi6QJu3SE2wjYPMWbivUat
+# M3QQdlbFiWvMykbyBfg2rZMO4zlwUQHht0rGO6UNqYWX4y800iZBoPU+8Nl3rP4h
+# 2NSK/j9XgztD49eYG1FV01T3MpMp/HWpNqaF9gwzRFOOpxcfmucJymlTVINm+edb
+# jT77DmC833yc51YPKsny0fseCygLDRLyFjne7acy9tEtxT1iTRvLQDVL5EZW8pWU
+# 9IdWaqWESi8kKE1iU+evlC8qwi1xbD4uZJbm7k9a/4OlBE55VmDXklAVavQjWlRf
+# hBhDuQv/sNKijpKGGffpQivigdqjRBpLgCL056GCFM8wghTLBgorBgEEAYI3AwMB
 # MYIUuzCCFLcGCSqGSIb3DQEHAqCCFKgwghSkAgEDMQ0wCwYJYIZIAWUDBAIBMIGJ
 # BgsqhkiG9w0BCRABBKB6BHgwdgIBAQYMKwYBBAGCqTABAwYBMDEwDQYJYIZIAWUD
-# BAIBBQAEIAHdxVotMesO+vGXIm2P5BcLqmTTbmfcoolEwg5jml+hAgh/zWm6Fdn4
-# IhgPMjAyNjExMTUyMDA2NDRaMAMCAQECED/cyLFOd9C4OUfugJXeWEKgghGnMIIE
+# BAIBBQAEIFV9rk9yFX2yuJmrMWzeddneNJf8fwguMWgk485TRskWAggDy63Akpct
+# 7RgPMjAyNjExMjkxNTQ0NDBaMAMCAQECEFf12M9L+lHw6Yw7Iau3lxGgghGnMIIE
 # 8zCCAtugAwIBAgIQVEP4N71a7hgBhHK4XNqO4zANBgkqhkiG9w0BAQsFADByMQsw
 # CQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMxEDAOBgNVBAcMB0hvdXN0b24xETAP
 # BgNVBAoMCFNTTCBDb3JwMS4wLAYDVQQDDCVTU0wuY29tIFRpbWVzdGFtcGluZyBJ
@@ -433,13 +595,13 @@ while ($queue.Count) {
 # czEQMA4GA1UEBwwHSG91c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMM
 # JVNTTC5jb20gVGltZXN0YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4Y
 # AYRyuFzajuMwCwYJYIZIAWUDBAIBoIIBYDAaBgkqhkiG9w0BCQMxDQYLKoZIhvcN
-# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTExNTIwMDY0NFowKAYJKoZIhvcNAQk0
-# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEIAD/
-# G9AEjWyqZa2Ng63C6pKDlk4iWQ5uoL8igf7j2TOsMIHIBgsqhkiG9w0BCRACLzGB
+# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTEyOTE1NDQ0MFowKAYJKoZIhvcNAQk0
+# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEIOsq
+# P2Es5iaNzi+UitpAkMVg60p2XLS07SJArBce7cpKMIHIBgsqhkiG9w0BCRACLzGB
 # uDCBtTCBsjCBrwQgV0/qF6r6XnxqK5sIyZixc15FCzhzykTmokygkw5j87AwgYow
 # dqR0MHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhhczEQMA4GA1UEBwwHSG91
 # c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMMJVNTTC5jb20gVGltZXN0
 # YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4YAYRyuFzajuMwCgYIKoZI
-# zj0EAwIESDBGAiEA2ap75U6O6XdFxnV4zofNvN/A3L3QKbmguNHGzpsyYG4CIQDL
-# Io38QhPyv+yZupgStFk8f5evcEjgdSncbz/S6BuZhg==
+# zj0EAwIESDBGAiEA0LibNt+ZjthdKMkewXeuMCAL2RhUxhruXPU2qJ486hoCIQDd
+# RrP0MiczR0h54qBHh4qGP1P8lCU9kDp7zJoJ6Le8NQ==
 # SIG # End signature block

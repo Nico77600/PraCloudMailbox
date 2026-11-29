@@ -7,6 +7,7 @@
 - Keep private configuration, credentials, customer data, and backup files out of commits and release packages.
 - Commits carry only the repository owner's identity. Do not add co-author trailers for assistants or tools.
 - Preview public changes and obtain the repository owner's approval before publishing.
+- The snapshot digest covers every column of the tables mailbox, permission and group_member, and it is built from values converted to text. Never add, remove, rename or reorder a column of these tables. New snapshot-level data goes into nullable columns of the table snapshot or into keys of the table meta, read with a default. The schema versions of the snapshot database and of the journal do not change, and every store written by an earlier version (tests/fixtures/legacy and tests/fixtures/frozen-2.1.1) stays readable with the same digest, also after a change of PowerShell runtime or of the SQLite library.
 
 ## Changes to main
 
@@ -43,4 +44,8 @@ Required validation checks are enabled only after successful GitHub runs. Do not
 
 The release attestation workflow does not build or execute repository code. It attests the actual published ZIP bytes; it does not prove their original build. Manual attestation must run from the default branch with an explicit existing release tag. Missing releases or ZIPs fail explicitly; no source archive is substituted.
 
-Actions are pinned to full commit IDs. Updates require review of the action source and an explicit pin change. Repository policies may reject unpinned or unapproved actions; never relax them to merge a contribution.
+Actions are pinned to full commit IDs, each with its exact release tag in a comment on the same line. Updates require review of the action source and an explicit pin change, and the repository's allowed-actions list names the same commits. Repository policies may reject unpinned or unapproved actions; never relax them to merge a contribution.
+
+The CI PowerShell, Pester and PSScriptAnalyzer are pinned in .github/ci-pins.json: the version and the hash of the official archive or package change together, in one commit. A monthly workflow compares the pins, the declared minimum versions and the bundled SQLite library with the public sources and reports; it fails only when a pinned version is named by an advisory, a pinned action commit is no longer the commit of its tag, or the bundled SQLite engine is older than the fix of a defect that a crafted database file or a view can reach and the pin file does not acknowledge. The end of support of the floor line is reported as information. It opens no issue and no pull request.
+
+tools/New-Sbom.ps1 writes the bill of materials and the dependency declaration of a release ZIP at packaging time (the CI Package stage runs it on the built package and checks the result), and tools/Compare-ReleaseSource.ps1 compares a release ZIP with the source committed in git, byte for byte. tests/fixtures/frozen-2.1.1 holds stores written by the published 2.1.1 code: their digests must stay green after any change of runtime, of the SQLite library or of the store module.

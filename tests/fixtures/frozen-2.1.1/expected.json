@@ -1,0 +1,198 @@
+{
+  "schema": 1,
+  "writtenWith": {
+    "release": "2.1.1",
+    "sourceCommit": "1fde72aea91e7ab17510c00ab6182a1116f38594",
+    "powerShell": "7.5.13",
+    "dotNet": "9.0.22",
+    "systemDataSqlite": "1.0.119.0",
+    "sqlite": "3.46.1"
+  },
+  "snapshot": {
+    "file": "store/PraCloudMailbox.db",
+    "sha256": "688954b42c9dfdb6f8fcf9d9f5e6b08bc798dafc21a28c3b7c941fede9c92d0c",
+    "hashFile": "store/PraCloudMailbox.db.sha256",
+    "hashFileSha256": "126f93ff1808e80f2d97f7568273e0b6e99ccd5a67e728932f1e57831f674c21",
+    "snapshots": [
+      {
+        "id": 1,
+        "runId": "run-frozen-0001",
+        "status": "Complete",
+        "mailbox": 5,
+        "permission": 4,
+        "groupMember": 2,
+        "digest": "11204368460d9f8b832b187352cd2bc70a4ffe7ca34dc8b3737b18482b7782d0"
+      },
+      {
+        "id": 2,
+        "runId": "run-frozen-0002",
+        "status": "Complete",
+        "mailbox": 6,
+        "permission": 5,
+        "groupMember": 2,
+        "digest": "c318296e5bc3a1a47095b3403bdc12674aed6c7604174c34183943a24017ae8c"
+      }
+    ],
+    "lastComplete": 2,
+    "columns": {
+      "mailbox": [
+        "snapshot_id",
+        "object_guid",
+        "kind",
+        "recipient_type_details",
+        "sam_account_name",
+        "user_principal_name",
+        "name",
+        "display_name",
+        "alias",
+        "distinguished_name",
+        "organizational_unit",
+        "primary_smtp_address",
+        "windows_email_address",
+        "legacy_exchange_dn",
+        "exchange_guid",
+        "archive_guid",
+        "archive_status",
+        "hidden_from_address_lists",
+        "immutable_id",
+        "database",
+        "email_addresses_json",
+        "custom_attributes_json",
+        "grant_send_on_behalf_json",
+        "item_count",
+        "total_item_size_bytes",
+        "resource_settings_json"
+      ],
+      "permission": [
+        "snapshot_id",
+        "mailbox_guid",
+        "access_right",
+        "trustee",
+        "trustee_guid",
+        "trustee_kind",
+        "trustee_upn",
+        "trustee_smtp",
+        "trustee_name",
+        "trustee_dn",
+        "auto_mapping",
+        "resolved",
+        "note"
+      ],
+      "group_member": [
+        "snapshot_id",
+        "group_guid",
+        "member_guid",
+        "member_kind",
+        "member_upn",
+        "member_smtp",
+        "member_name",
+        "via_group_guid",
+        "depth"
+      ]
+    },
+    "tables": [
+      "collect_issue",
+      "contact",
+      "distribution_group",
+      "dl_member",
+      "group_member",
+      "mailbox",
+      "meta",
+      "permission",
+      "snapshot",
+      "sqlite_sequence",
+      "target_group",
+      "target_member"
+    ]
+  },
+  "backup": {
+    "file": "store/backup/PraCloudMailbox_PROD_snapshot2_20261002-030500.db",
+    "sha256": "43633c64162ca3012d696bc5626a13cf9fb1a529c8cae721f6c55441ce8ae3d2",
+    "hashFile": "store/backup/PraCloudMailbox_PROD_snapshot2_20261002-030500.db.sha256",
+    "hashFileSha256": "7afff01a6f3ff569f7b2c9d297f367751a0400f29a761c29407b7d537c43452e",
+    "snapshotId": 2,
+    "digest": "c318296e5bc3a1a47095b3403bdc12674aed6c7604174c34183943a24017ae8c"
+  },
+  "journal": {
+    "file": "store/PraCloudMailbox-journal.db",
+    "sha256": "612c5ef134b47f08fa4e367139aba20bf96c19b1de945770ba9ae647a7d5998d",
+    "convertInFlight": "d2236ce1",
+    "convertComplete": "b2a3c474",
+    "recoverPartial": "7dc99c34",
+    "batches": [
+      {
+        "id": "b2a3c474",
+        "action": "Convert",
+        "status": "Complete",
+        "convertBatch": "",
+        "snapshotId": 1,
+        "snapshotRunId": "run-frozen-0001",
+        "snapshotHash": "11204368460d9f8b832b187352cd2bc70a4ffe7ca34dc8b3737b18482b7782d0",
+        "tenantId": "00000000-0000-0000-0000-0000000000a1",
+        "items": 3,
+        "itemStatus": {
+          "Done": 3,
+          "Running": 0,
+          "Planned": 0,
+          "Failed": 0
+        },
+        "events": 2,
+        "tenantChanges": 1,
+        "runs": 1
+      },
+      {
+        "id": "7dc99c34",
+        "action": "Recover",
+        "status": "Partial",
+        "convertBatch": "b2a3c474",
+        "snapshotId": 1,
+        "snapshotRunId": "run-frozen-0001",
+        "snapshotHash": "11204368460d9f8b832b187352cd2bc70a4ffe7ca34dc8b3737b18482b7782d0",
+        "tenantId": "00000000-0000-0000-0000-0000000000a1",
+        "items": 3,
+        "itemStatus": {
+          "Done": 2,
+          "Running": 0,
+          "Planned": 0,
+          "Failed": 1
+        },
+        "events": 1,
+        "tenantChanges": 0,
+        "runs": 1
+      },
+      {
+        "id": "d2236ce1",
+        "action": "Convert",
+        "status": "Running",
+        "convertBatch": "",
+        "snapshotId": 2,
+        "snapshotRunId": "run-frozen-0002",
+        "snapshotHash": "c318296e5bc3a1a47095b3403bdc12674aed6c7604174c34183943a24017ae8c",
+        "tenantId": "00000000-0000-0000-0000-0000000000a1",
+        "items": 4,
+        "itemStatus": {
+          "Done": 1,
+          "Running": 1,
+          "Planned": 2,
+          "Failed": 0
+        },
+        "events": 2,
+        "tenantChanges": 1,
+        "runs": 1
+      }
+    ],
+    "inUse": [
+      {
+        "snapshotId": 1,
+        "runId": "run-frozen-0001",
+        "batch": "b2a3c474"
+      },
+      {
+        "snapshotId": 2,
+        "runId": "run-frozen-0002",
+        "batch": "d2236ce1"
+      }
+    ],
+    "inUseReadable": true
+  }
+}

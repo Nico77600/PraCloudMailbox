@@ -5,7 +5,7 @@
 .DESCRIPTION
     Helper functions used by Invoke-PraCloudMailbox.ps1 and by the other modules. Taken from PRA Remote
     Mailbox 2.0.0 (scenario 1) so that both tools look and behave the same. The module never reads
-    Exchange and never connects to Microsoft 365. It runs in PowerShell 7.5 or later. It is organised in regions, in the order of an execution:
+    Exchange and never connects to Microsoft 365. It runs in PowerShell 7.6 or later. It is organised in regions, in the order of an execution:
 
         1. Console theme       icons, frames and colours (console colours, no ANSI sequences)
         2. Console and log     Write-PcmBanner, Write-PcmStep, Write-PcmItem, Write-PcmLog, Write-PcmSummary;
@@ -19,28 +19,160 @@
 
 .NOTES
     Author  : Nicolas Fabert
-    Version : 2.1.1
+    Version : 2.2.0
     History : see CHANGELOG.md
 #>
-#Requires -Version 7.5
+#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 # >>> PRA package integrity bootstrap: identical in every runtime PowerShell file (checked by the tests).
 # It authenticates module\Test-PackageIntegrity.ps1 before running it; there is no unsigned or bypass path.
 & {
     param([Parameter(Mandatory)][string]$PackageRoot)
+    # A reparse point is judged by its tag, not by the attribute. Accepted: the cloud files of OneDrive, data deduplication and WOF (they do not redirect); refused: every tag that
+    # redirects (name-surrogate bit 0x20000000: symbolic links, junctions, mount points), every unknown tag and a tag that cannot be read. The tag is read with FindFirstFileW
+    # (dwReserved0), declared with Reflection.Emit because this runs before the engine exists; a cloud placeholder is not downloaded.
+    function Get-PcmPathReparseTag {
+        param([Parameter(Mandatory)][string]$Path)
+        $api = [AppDomain]::CurrentDomain.GetData('PRA.FindFileApi')
+        if ($null -eq $api) {
+            $module = [Reflection.Emit.AssemblyBuilder]::DefineDynamicAssembly([Reflection.AssemblyName]::new('PraReparseTag'), [Reflection.Emit.AssemblyBuilderAccess]::Run).DefineDynamicModule('PraReparseTag')
+            $native = $module.DefineType('Native', 'Public, Abstract, Sealed')
+            foreach ($call in @(@('FindFirstFileW', [IntPtr], @([string], [IntPtr])), @('FindClose', [bool], @([IntPtr])))) {
+                $method = $native.DefinePInvokeMethod($call[0], 'kernel32.dll', $call[0], 'Public, Static, PinvokeImpl', 'Standard', $call[1], [type[]]$call[2], 'Winapi', 'Unicode')
+                $method.SetImplementationFlags('PreserveSig')
+            }
+            $api = $native.CreateType()
+            [AppDomain]::CurrentDomain.SetData('PRA.FindFileApi', $api)
+        }
+        $full = [IO.Path]::GetFullPath($Path)
+        $full = if ($full.StartsWith('\\?\', [StringComparison]::Ordinal)) { $full } elseif ($full.StartsWith('\\', [StringComparison]::Ordinal)) { '\\?\UNC\' + $full.Substring(2) } else { '\\?\' + $full }
+        $data = [Runtime.InteropServices.Marshal]::AllocHGlobal(592)
+        try {
+            $handle = $api::FindFirstFileW($full, $data)
+            if ($handle -eq [IntPtr]::new(-1)) { throw "the reparse tag cannot be read (Windows error $([Runtime.InteropServices.Marshal]::GetLastSystemError()))" }
+            [void]$api::FindClose($handle)
+            if (([Runtime.InteropServices.Marshal]::ReadInt32($data, 0) -band 0x400) -eq 0) { return $null }
+            return [uint32]([long][Runtime.InteropServices.Marshal]::ReadInt32($data, 36) -band 0xFFFFFFFFL)
+        }
+        finally { [Runtime.InteropServices.Marshal]::FreeHGlobal($data) }
+    }
+    function Get-PcmRefusedReparseTag {
+        param([Parameter(Mandatory)]$Item)
+        if (-not ($Item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $null }
+        try { $tag = [long](Get-PcmPathReparseTag $Item.FullName) } catch { return 'UNREADABLE' }
+        if (-not ($tag -band 0x20000000L) -and ((($tag -band 0xFFFF0FFFL) -eq 0x9000001AL) -or $tag -eq 0x80000013L -or $tag -eq 0x80000017L)) { return $null }
+        return $tag.ToString('X8')
+    }
+    # The publisher is accepted on the pinned thumbprint when only the certificate chain of the signature cannot be built here (an isolated server: no root, no revocation list). The
+    # signature value, the signed digest of the text, the signer and the timestamp token are checked without the chain; the chain, evaluated at the time of the timestamp, may only report an
+    # untrusted root, a partial chain or an unknown revocation status. The timestamp token must verify, cover the signature value and lie within the validity of the signer certificate, which must also be valid now. A changed
+    # text, a changed signature value, another signer, text outside the signature block, a missing or invalid timestamp or any other chain error is refused.
+    function Test-PcmChainOnlySignature {
+        param([Parameter(Mandatory)]$Signature, [Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Thumbprint)
+        $status = [string]$Signature.Status
+        if (-not [string]::Equals($status, 'UnknownError', [StringComparison]::Ordinal)) { return $false }
+        if ($null -eq $Signature.SignerCertificate -or -not [string]::Equals([string]$Signature.SignerCertificate.Thumbprint, $Thumbprint, [StringComparison]::Ordinal) -or $null -eq $Signature.TimeStamperCertificate) { return $false }
+        $chain = $null
+        try {
+            $source = [IO.File]::OpenRead($Path); try { $copy = New-Object IO.MemoryStream; $source.CopyTo($copy); $bytes = $copy.ToArray() } finally { $source.Dispose() }
+            if ($bytes.Length -lt 3 -or $bytes[0] -ne 0xEF -or $bytes[1] -ne 0xBB -or $bytes[2] -ne 0xBF) { return $false }
+            $text = [Text.Encoding]::UTF8.GetString($bytes)
+            $marker = '# SIG # Begin signature block'
+            $endMarker = '# SIG # End signature block'
+            $begin = $text.LastIndexOf($marker, [StringComparison]::Ordinal)
+            $end = $text.LastIndexOf($endMarker, [StringComparison]::Ordinal)
+            if ($begin -lt 2 -or $end -lt $begin) { return $false }
+            $tail = $text.Substring($end)
+            if (-not ([string]::Equals($tail, $endMarker, [StringComparison]::Ordinal) -or [string]::Equals($tail, $endMarker + "`r`n", [StringComparison]::Ordinal))) { return $false }
+            $head = $text.Substring(0, $begin)
+            $lineEnd = if ($head.EndsWith("`r`n", [StringComparison]::Ordinal)) { 2 } elseif ($head.EndsWith("`n", [StringComparison]::Ordinal)) { 1 } else { return $false }
+            $digest = [Security.Cryptography.SHA256]::HashData([Text.Encoding]::Unicode.GetBytes($head.Substring(0, $head.Length - $lineEnd)))
+            $lines = [string[]]($text.Substring($begin + $marker.Length, $end - $begin - $marker.Length) -split "`r?`n")
+            if ($lines.Count -lt 3 -or $lines[0].Length -ne 0 -or $lines[$lines.Count - 1].Length -ne 0) { return $false }
+            $base64 = [Text.StringBuilder]::new()
+            for ($i = 1; $i -lt $lines.Count - 1; $i++) {
+                if (-not $lines[$i].StartsWith('# ', [StringComparison]::Ordinal) -or -not [regex]::IsMatch($lines[$i].Substring(2), '^[A-Za-z0-9+/=]+$')) { return $false }
+                [void]$base64.Append($lines[$i].Substring(2))
+            }
+            $cms = [Security.Cryptography.Pkcs.SignedCms]::new()
+            $cms.Decode([Convert]::FromBase64String($base64.ToString()))
+            $cms.CheckSignature($true)
+            if ($cms.SignerInfos.Count -ne 1 -or -not [string]::Equals($cms.ContentInfo.ContentType.Value, '1.3.6.1.4.1.311.2.1.4', [StringComparison]::Ordinal)) { return $false }
+            $signer = $cms.SignerInfos[0]
+            if (-not [string]::Equals($signer.DigestAlgorithm.Value, '2.16.840.1.101.3.4.2.1', [StringComparison]::Ordinal) -or -not [string]::Equals([string]$signer.Certificate.Thumbprint, $Thumbprint, [StringComparison]::Ordinal)) { return $false }
+            $content = $cms.ContentInfo.Content
+            if ($content.Length -lt 34 -or $content[$content.Length - 34] -ne 0x04 -or $content[$content.Length - 33] -ne 0x20) { return $false }
+            if (-not [Security.Cryptography.CryptographicOperations]::FixedTimeEquals([byte[]]$digest, [byte[]]$content[($content.Length - 32)..($content.Length - 1)])) { return $false }
+            $signatureValue = [byte[]]$signer.GetSignature()
+            $stamp = $null
+            foreach ($attribute in $signer.UnsignedAttributes) {
+                if ($null -ne $stamp -or -not [string]::Equals($attribute.Oid.Value, '1.3.6.1.4.1.311.3.3.1', [StringComparison]::Ordinal)) { continue }
+                foreach ($value in $attribute.Values) {
+                    $token = [Security.Cryptography.Pkcs.SignedCms]::new()
+                    $token.Decode([byte[]]$value.RawData)
+                    $token.CheckSignature($true)
+                    if (-not [string]::Equals($token.ContentInfo.ContentType.Value, '1.2.840.113549.1.9.16.1.4', [StringComparison]::Ordinal)) { return $false }
+                    $info = [System.Formats.Asn1.AsnReader]::new([byte[]]$token.ContentInfo.Content, [System.Formats.Asn1.AsnEncodingRules]::DER).ReadSequence()
+                    [void]$info.ReadInteger()
+                    [void]$info.ReadObjectIdentifier()
+                    $imprint = $info.ReadSequence()
+                    $imprintAlgorithm = $imprint.ReadSequence().ReadObjectIdentifier()
+                    $imprintHash = [byte[]]$imprint.ReadOctetString()
+                    [void]$info.ReadInteger()
+                    $genTime = $info.ReadGeneralizedTime()
+                    if ([string]::Equals($imprintAlgorithm, '2.16.840.1.101.3.4.2.1', [StringComparison]::Ordinal) -and [Security.Cryptography.CryptographicOperations]::FixedTimeEquals($imprintHash, [byte[]][Security.Cryptography.SHA256]::HashData($signatureValue))) { $stamp = $genTime.UtcDateTime; break }
+                }
+            }
+            if ($null -eq $stamp) {
+                foreach ($counter in $signer.CounterSignerInfos) {
+                    $counter.CheckSignature($true)
+                    $counterHash = $null
+                    if ([string]::Equals($counter.DigestAlgorithm.Value, '2.16.840.1.101.3.4.2.1', [StringComparison]::Ordinal)) { $counterHash = [byte[]][Security.Cryptography.SHA256]::HashData($signatureValue) }
+                    elseif ([string]::Equals($counter.DigestAlgorithm.Value, '1.3.14.3.2.26', [StringComparison]::Ordinal)) { $counterHash = [byte[]][Security.Cryptography.SHA1]::HashData($signatureValue) }
+                    if ($null -eq $counterHash) { continue }
+                    $counterDigest = $null
+                    $counterTime = $null
+                    foreach ($attribute in $counter.SignedAttributes) {
+                        if ([string]::Equals($attribute.Oid.Value, '1.2.840.113549.1.9.4', [StringComparison]::Ordinal)) { $counterDigest = [byte[]][System.Formats.Asn1.AsnReader]::new([byte[]]$attribute.Values[0].RawData, [System.Formats.Asn1.AsnEncodingRules]::DER).ReadOctetString() }
+                        elseif ([string]::Equals($attribute.Oid.Value, '1.2.840.113549.1.9.5', [StringComparison]::Ordinal)) { $counterTime = [Security.Cryptography.Pkcs.Pkcs9SigningTime]::new([byte[]]$attribute.Values[0].RawData).SigningTime.ToUniversalTime() }
+                    }
+                    if ($null -ne $counterDigest -and $null -ne $counterTime -and [Security.Cryptography.CryptographicOperations]::FixedTimeEquals($counterDigest, $counterHash)) { $stamp = $counterTime; break }
+                }
+            }
+            if ($null -eq $stamp) { return $false }
+            $stamp = [DateTime]::SpecifyKind([DateTime]$stamp, [DateTimeKind]::Utc)
+            if ($stamp -lt $signer.Certificate.NotBefore.ToUniversalTime() -or $stamp -gt $signer.Certificate.NotAfter.ToUniversalTime()) { return $false }
+            if ([DateTime]::UtcNow -lt $signer.Certificate.NotBefore.ToUniversalTime() -or [DateTime]::UtcNow -gt $signer.Certificate.NotAfter.ToUniversalTime()) { return $false }
+            $chain = [Security.Cryptography.X509Certificates.X509Chain]::new()
+            $chain.ChainPolicy.RevocationMode = [Security.Cryptography.X509Certificates.X509RevocationMode]::Offline
+            $chain.ChainPolicy.VerificationTime = $stamp
+            $chain.ChainPolicy.ExtraStore.AddRange($cms.Certificates)
+            [void]$chain.Build($signer.Certificate)
+            $allowed = [Security.Cryptography.X509Certificates.X509ChainStatusFlags]::UntrustedRoot -bor [Security.Cryptography.X509Certificates.X509ChainStatusFlags]::PartialChain -bor [Security.Cryptography.X509Certificates.X509ChainStatusFlags]::OfflineRevocation -bor [Security.Cryptography.X509Certificates.X509ChainStatusFlags]::RevocationStatusUnknown
+            foreach ($element in $chain.ChainStatus) { if (([int]$element.Status -band (-bnot [int]$allowed)) -ne 0) { return $false } }
+            return $true
+        }
+        catch { return $false }
+        finally { if ($null -ne $chain) { $chain.Dispose() } }
+    }
     $verifier = [IO.Path]::GetFullPath([IO.Path]::Combine($PackageRoot, 'module', 'Test-PackageIntegrity.ps1'))
     $cursor = $verifier
     while ($cursor) {
         $item = Microsoft.PowerShell.Management\Get-Item -LiteralPath $cursor -Force -ErrorAction Stop
-        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Package integrity: reparse point: $cursor" }
+        $refused = Get-PcmRefusedReparseTag $item
+        if ($refused) { throw "Package integrity: reparse point that is not accepted (tag 0x$refused): $cursor" }
         $cursor = [IO.Path]::GetDirectoryName($cursor)
     }
     $signature = Microsoft.PowerShell.Security\Get-AuthenticodeSignature -LiteralPath $verifier -ErrorAction Stop
     if (-not [string]::Equals([string]$signature.Status, 'Valid', [StringComparison]::Ordinal) -or $null -eq $signature.SignerCertificate -or
         -not [string]::Equals([string]$signature.SignerCertificate.Thumbprint, '0F28E442889F17B5F4D251E8F96E7CC6E2C9C6D6', [StringComparison]::Ordinal) -or
         $null -eq $signature.TimeStamperCertificate) {
-        throw 'Package integrity: verifier must have the trusted, timestamped owner signature.'
+        if (-not (Test-PcmChainOnlySignature -Signature $signature -Path $verifier -Thumbprint '0F28E442889F17B5F4D251E8F96E7CC6E2C9C6D6')) { throw 'Package integrity: verifier must have the trusted, timestamped owner signature.' }
+        if ($null -eq [AppDomain]::CurrentDomain.GetData('PRA.ChainOnlyWarned')) {
+            [AppDomain]::CurrentDomain.SetData('PRA.ChainOnlyWarned', $true)
+            Microsoft.PowerShell.Utility\Write-Warning 'Package integrity: the certificate chain of the publisher cannot be built on this computer (no trusted root certificate or no revocation list, as on an isolated server). The signature is valid, the publisher is the expected one, the file is intact and the signature is timestamped, so the package starts. Install the publisher root certificate on this computer to remove this warning.'
+        }
     }
     & $verifier -Root $PackageRoot
 } ([IO.Path]::GetDirectoryName($PSScriptRoot))
@@ -153,6 +285,7 @@ function Write-PcmHost {
     # on its own line, which would make the audit transcript unreadable.
     # The colour is -Color, or the first colour given in the segments.
     $text = (@($Segments | ForEach-Object { [string]($_ | Select-Object -First 1) })) -join ''
+    $text = ConvertTo-PcmSafeText $text 0
     if (-not $Color) {
         foreach ($segment in $Segments) { $parts = @($segment); if ($parts.Count -ge 2 -and $parts[1]) { $Color = [string]$parts[1]; break } }
     }
@@ -502,11 +635,36 @@ function Write-PcmEvent {
     }
 }
 
+function Test-PcmIpcFileTrusted {
+    <# Verifies an operator answer or stop file is not a reparse point (nor its parent folder) and is owned by the current account or Administrators. #>
+    param([Parameter(Mandatory)][string]$Path)
+    try {
+        if (-not [IO.File]::Exists($Path)) { return $false }
+        $item = [IO.FileInfo]::new($Path)
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { return $false }
+        $parent = $item.Directory
+        if ($parent -and ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }
+        $owner = [IO.FileSystemAclExtensions]::GetAccessControl($item).GetOwner([Security.Principal.SecurityIdentifier])
+        $current = [Security.Principal.WindowsIdentity]::GetCurrent().User
+        $admins = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
+        if ($null -eq $owner -or $null -eq $current) { return $false }
+        return ($owner.Equals($current) -or $owner.Equals($admins))
+    } catch { return $false }
+}
+
 function Test-PcmStopRequest {
-    <# The window asked for a stop (the file PRA_STOP_FILE exists): the run starts no new object. #>
+    <# The window asked for a stop (the file PRA_STOP_FILE exists, is owned by the caller, is not a reparse point, and matches PRA_GUI_NONCE when set): the run starts no new object. #>
     [CmdletBinding()]
     param()
-    return [bool]($env:PRA_STOP_FILE -and (Test-Path -LiteralPath $env:PRA_STOP_FILE))
+    if (-not $env:PRA_STOP_FILE) { return $false }
+    if (-not (Test-PcmIpcFileTrusted -Path $env:PRA_STOP_FILE)) { return $false }
+    if ($env:PRA_GUI_NONCE) {
+        try {
+            $body = [IO.File]::ReadAllText($env:PRA_STOP_FILE, [Text.Encoding]::UTF8)
+            if ($body.IndexOf($env:PRA_GUI_NONCE, [StringComparison]::OrdinalIgnoreCase) -lt 0) { return $false }
+        } catch { return $false }
+    }
+    return $true
 }
 
 function Request-PcmOperator {
@@ -520,23 +678,49 @@ function Request-PcmOperator {
     if ($script:EventFile) {
         $script:QuestionCount++
         $answer = '{0}.answer-{1}' -f $script:EventFile, $script:QuestionCount
-        Write-PcmEvent 'ask' @{ id = $script:QuestionCount; title = $Title; text = $Question; answer = $answer }
+        $nonce = [guid]::NewGuid().ToString('N').Substring(0, 16)
+        Write-PcmEvent 'ask' @{ id = $script:QuestionCount; title = $Title; text = $Question; answer = $answer; nonce = $nonce }
         while (-not (Test-Path -LiteralPath $answer)) {
             if (Test-PcmStopRequest) { return $false }
             Start-Sleep -Milliseconds 500
         }
-        return ([string](Get-Content -LiteralPath $answer -Raw) -match '^\s*yes')
+        if (-not (Test-PcmIpcFileTrusted -Path $answer)) { return $false }
+        $rawAnswer = ([string](Get-Content -LiteralPath $answer -Raw)).Trim()
+        if ($env:PRA_GUI_NONCE) {
+            if (-not $rawAnswer.StartsWith($nonce, [StringComparison]::OrdinalIgnoreCase)) { return $false }
+            $rawAnswer = $rawAnswer.Substring($nonce.Length).Trim()
+        } elseif ($rawAnswer.StartsWith($nonce, [StringComparison]::OrdinalIgnoreCase)) {
+            $rawAnswer = $rawAnswer.Substring($nonce.Length).Trim()
+        }
+        return ($rawAnswer -match '^\s*yes\b')
     }
     if (-not $Caller) { throw "$Question - the operator cannot be asked in this run." }
     return [bool]$Caller.ShouldContinue($Question, $Title)
+}
+
+function Get-PcmOperatorIdentity {
+    <# Current operator identity formatted as 'DOMAIN\user (S-1-5-21-...)' so audit logs and journals record the SID next to the name. #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param()
+    try {
+        $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+        $name = [string]$id.Name
+        $sid = if ($id.User) { [string]$id.User.Value } else { '' }
+        if ($sid) { return ('{0} ({1})' -f $name, $sid) }
+        return $name
+    } catch { return [Environment]::UserName }
 }
 
 function Write-PcmLogFile {
     <# Appends one line to the log file. A log that cannot be written stops the run (audit). #>
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingWriteHost','',Justification='Last-resort console message when the log is broken.')]
     param([Parameter(Mandatory)][hashtable]$Context, [Parameter(Mandatory)][string]$Level, [AllowEmptyString()][string]$Message)
-    if (-not $Context.LogFile) { return }
-    $line = '{0} [{1,-6}] {2}' -f (Get-Date).ToString('yyyy-MM-dd HH:mm:ss.fff', [Globalization.CultureInfo]::InvariantCulture), $Level, ($Message -replace '[\r\n]+', ' | ')
+    if (-not (Get-PcmValue $Context 'LogFile' '')) { return }
+    $withOffset = [bool](Get-PcmValue (Get-PcmValue (Get-PcmValue $Context 'Config' @{}) 'Logging' @{}) 'TimestampOffset' $false)
+    $fmt = if ($withOffset) { 'yyyy-MM-dd HH:mm:ss.fff zzz' } else { 'yyyy-MM-dd HH:mm:ss.fff' }
+    $safeMessage = ConvertTo-PcmSafeText ($Message -replace '[\r\n]+', ' | ') 0
+    $line = '{0} [{1,-6}] {2}' -f (Get-Date).ToString($fmt, [Globalization.CultureInfo]::InvariantCulture), $Level, $safeMessage
     try { [IO.File]::AppendAllText($Context.LogFile, $line + "`r`n", (New-Object Text.UTF8Encoding($false))) }
     catch {
         $failure = 'The log file cannot be written: {0}' -f $_.Exception.Message
@@ -641,6 +825,20 @@ function Write-PcmProgress {
     if ($Done -gt 0 -and $Done -lt $Total -and $ElapsedSeconds -gt 0) { $eta = 'about {0} left at this pace' -f (Format-PcmDuration ($ElapsedSeconds * ($Total - $Done) / $Done)) }
     Write-PcmItem -Context $Context -Status Info -Icon Batch -Text ('{0}: {1} of {2} ({3}%){4}' -f $Phase, $Done, $Total, $percent, $(if ($eta) { '; ' + $eta } else { '' }))
     Write-PcmEvent 'progress' @{ phase = $Phase; done = $Done; total = $Total; percent = $percent; eta = $eta }
+}
+
+$script:PcmControlPattern = New-Object Text.RegularExpressions.Regex('[\x00-\x08\x0A-\x1F\x7F-\x9F\u061C\u200E\u200F\u2028\u2029\u202A-\u202E\u2066-\u2069]', [Text.RegularExpressions.RegexOptions]::CultureInvariant)
+$script:PcmControlEvaluator = [Text.RegularExpressions.MatchEvaluator]{ param($Match) '<0x{0:X2}>' -f [int][char]$Match.Value }
+
+function ConvertTo-PcmSafeText {
+    <# Text made safe for the console and the log: control characters (except TAB) and bidirectional marks become visible <0xNN> placeholders, and the text is cut at MaxLength (0 = no cut). #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([AllowNull()][AllowEmptyString()][string]$Text, [int]$MaxLength = 120)
+    if ([string]::IsNullOrEmpty($Text)) { return '' }
+    $clean = if ($script:PcmControlPattern.IsMatch($Text)) { $script:PcmControlPattern.Replace($Text, $script:PcmControlEvaluator) } else { $Text }
+    if ($MaxLength -gt 0 -and $clean.Length -gt $MaxLength) { $clean = $clean.Substring(0, $MaxLength) + '...' }
+    return $clean
 }
 
 function Get-PcmRecoverWaveSize {
@@ -906,12 +1104,16 @@ function Get-PcmDefaultConfiguration {
         Exchange = @{ Server=''; DomainController='' }
         Scope = @{ Mode='OU'; SearchBase=''; GroupDN=''; CsvPath=''; IncludeUsers=$true; IncludeShared=$true; IncludeRoom=$false; IncludeEquipment=$false; ExcludeSamAccountNames=@(); ConvertRooms=$false; ResourceMode='SynchronizedShared' }
         Collect = @{
-            SharedPermissions=$true; ExpandGroupTrustees=$true; ExcludeTrustees=@(); MailboxStatistics=$false
+            SharedPermissions=$true; ExpandGroupTrustees=$true; ExcludeTrustees=@(); ExcludeBuiltInBySid=$false; MailboxStatistics=$false
             Contacts=$false; ContactsSearchBase=''; DistributionGroups=$false; DistributionGroupsSearchBase=''; DynamicDistributionGroups=$false
             TargetGroups=@(); MaxDropPercent=50
             Schedule=@{ TaskName='PraCloudMailbox Collect'; At='02:00' }
         }
-        Store = @{ Path='.\data\PraCloudMailbox.db'; KeepSnapshots=10; BackupFolder='.\data\backup'; MaxSnapshotAgeDays=7; JournalPath='.\data\PraCloudMailbox-journal.db' }
+        Store = @{ Path='.\data\PraCloudMailbox.db'; KeepSnapshots=10; BackupFolder='.\data\backup'; MaxSnapshotAgeDays=7; JournalPath='.\data\PraCloudMailbox-journal.db'; RefuseForeignObjects=$true }
+        Snapshot = @{ Authenticate=$false; RequireAuthentication=$false; KeyFile='' }
+        Journal = @{ Seal=$false; RequireSeal=$false; KeyFile=''; ChainEvents=$false }
+        Storage = @{ Protect='Off'; KeyFile=''; RecoveryKeyFile=''; CertificateThumbprint=''; RecoveryCertificateThumbprint='' }
+        Cleanup = @{ MinGenerations=10; MinDays=90 }
         Cloud = @{ TenantId=''; Organization=''; AppId=''; CertificateThumbprint=''; DefaultUsageLocation=''; SignIn='Certificate'; UserPrincipalName='' }
         Exo = @{ MinModuleVersion='3.10.1' }
         Polling = @{ IntervalSeconds=20; MailboxTimeoutMinutes=30; SyncTimeoutMinutes=30; HoldTimeoutMinutes=30; CallTimeoutMinutes=5 }
@@ -919,12 +1121,14 @@ function Get-PcmDefaultConfiguration {
             Users = @{ Mode='Group'; GroupId=''; SkuPartNumber='' }
             Shared = @{ SkuPartNumber=''; Parallel=100; KeepFree=0 }
         }
-        Recover = @{ WaveSize=0 }
+        Recover = @{ WaveSize=0; RequireAnchors=$true; RequireAdVerified=$false }
         Retention = @{ TagAttribute='CustomAttribute1'; TagValue='Converted'; HoldPolicy=''; HoldPolicyLimit=1000 }
         Resources = @{ LicensingGroupId=''; OnPremisesRoutingDomain=''; OnPremisesReady=$false; AllowUnprotectedDeletion=$false; Parallel=100 }
         EntraConnect = @{ Mode='Remoting'; Server=''; ScriptPath=''; CredentialPath=''; MinVersion='2.5.76.0' }
-        Logging = @{ Folder='.\logs' }
+        Security = @{ AcceptedHostTopology=$false; TypedConsents=$false; RequireProtectedFolders=$false; AcceptedWriterSids=@() }
+        Logging = @{ Folder='.\logs'; TimestampOffset=$false; WindowsEvents='Off' }
         Report = @{ Enabled=$true; Folder='.\reports' }
+        Console = @{ NetworkProbes='Auto' }
     }
 }
 
@@ -1074,6 +1278,40 @@ function Assert-PcmOutputFolder {
     return $physical
 }
 
+function Get-PcmConfigurationWarning {
+    <#
+    .SYNOPSIS
+        Non-blocking shape warnings on configuration values (certificate thumbprint length, non-FQDN Entra Connect host name).
+    .OUTPUTS
+        String array (empty when nothing warrants a warning).
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][hashtable]$Config,
+        [string]$Action = ''
+    )
+    $warnings = [System.Collections.Generic.List[string]]::new()
+    $cloud = Get-PcmValue $Config 'Cloud' @{}
+    $thumbprint = ([string](Get-PcmValue $cloud 'CertificateThumbprint' '')).Trim()
+    $signIn = [string](Get-PcmValue $cloud 'SignIn' 'Certificate')
+    if ($thumbprint -and (Test-PcmSameText $signIn 'Certificate') -and (-not $Action -or $Action -in @('Check', 'Convert', 'Recover'))) {
+        if ($thumbprint -notmatch '^[0-9a-fA-F]{40}\z|^[0-9a-fA-F]{64}\z') {
+            [void]$warnings.Add("Configuration: Cloud.CertificateThumbprint has an unusual format (expected 40 hexadecimal characters for SHA-1 or 64 for SHA-256). Verify the thumbprint before signing in.")
+        }
+    }
+    $entra = Get-PcmValue $Config 'EntraConnect' @{}
+    $entraServer = ([string](Get-PcmValue $entra 'Server' '')).Trim()
+    $entraMode = [string](Get-PcmValue $entra 'Mode' 'Manual')
+    if ($entraServer -and $entraMode -in @('Remoting', 'Script') -and (-not $Action -or $Action -in @('Check', 'Recover'))) {
+        if ($entraServer -match '^\d{1,3}(\.\d{1,3}){3}\z') {
+            [void]$warnings.Add(("Configuration: EntraConnect.Server '{0}' is an IP address: Kerberos authentication for PowerShell remoting requires a DNS host name (FQDN) such as aadc01.contoso.com." -f (ConvertTo-PcmSafeText $entraServer 80)))
+        } elseif (-not $entraServer.Contains('.')) {
+            [void]$warnings.Add(("Configuration: EntraConnect.Server '{0}' is not a fully qualified domain name (FQDN): use a full DNS name such as aadc01.contoso.com so Kerberos resolves the right server." -f (ConvertTo-PcmSafeText $entraServer 80)))
+        }
+    }
+    return $warnings.ToArray()
+}
+
 function Import-PcmConfiguration {
     <#
     .SYNOPSIS
@@ -1191,6 +1429,61 @@ function Import-PcmConfiguration {
     $config.Store.JournalPath = Resolve-PcmPath $config.Store.JournalPath 'Store.JournalPath' $Root
     if ($config.EntraConnect.ScriptPath) { $config.EntraConnect.ScriptPath = Resolve-PcmPath $config.EntraConnect.ScriptPath 'EntraConnect.ScriptPath' $Root }
     if ($config.EntraConnect.CredentialPath) { $config.EntraConnect.CredentialPath = Resolve-PcmPath $config.EntraConnect.CredentialPath 'EntraConnect.CredentialPath' $Root }
+    if (($config.Snapshot.Authenticate -or $config.Snapshot.RequireAuthentication) -and -not $config.Snapshot.KeyFile) {
+        throw 'Configuration: Snapshot.Authenticate and Snapshot.RequireAuthentication require Snapshot.KeyFile.'
+    }
+    if ($config.Snapshot.KeyFile) { $config.Snapshot.KeyFile = Resolve-PcmPath $config.Snapshot.KeyFile 'Snapshot.KeyFile' $Root }
+    if (($config.Journal.Seal -or $config.Journal.RequireSeal) -and -not $config.Journal.KeyFile) {
+        throw 'Configuration: Journal.Seal and Journal.RequireSeal require Journal.KeyFile.'
+    }
+    if ($config.Journal.KeyFile) { $config.Journal.KeyFile = Resolve-PcmPath $config.Journal.KeyFile 'Journal.KeyFile' $Root }
+    $protectOfficial = Resolve-PcmOfficialValue ([string]$config.Storage.Protect) @('Off', 'KeyFile', 'Certificate')
+    if (-not $protectOfficial) { throw 'Configuration: Storage.Protect must be Off, KeyFile or Certificate.' }
+    $config.Storage.Protect = $protectOfficial
+    if ($config.Storage.KeyFile) { $config.Storage.KeyFile = Resolve-PcmPath $config.Storage.KeyFile 'Storage.KeyFile' $Root }
+    if ($config.Storage.RecoveryKeyFile) { $config.Storage.RecoveryKeyFile = Resolve-PcmPath $config.Storage.RecoveryKeyFile 'Storage.RecoveryKeyFile' $Root }
+    if ($config.Storage.CertificateThumbprint) { $config.Storage.CertificateThumbprint = ([string]$config.Storage.CertificateThumbprint -replace '\s+', '').ToUpperInvariant() }
+    if ($config.Storage.RecoveryCertificateThumbprint) { $config.Storage.RecoveryCertificateThumbprint = ([string]$config.Storage.RecoveryCertificateThumbprint -replace '\s+', '').ToUpperInvariant() }
+    if ($config.Storage.Protect -eq 'KeyFile') {
+        if (-not $config.Storage.KeyFile -or -not $config.Storage.RecoveryKeyFile) {
+            throw 'Configuration: Storage.Protect = KeyFile requires both Storage.KeyFile and an independent Storage.RecoveryKeyFile.'
+        }
+        if (Test-PcmSameText $config.Storage.KeyFile $config.Storage.RecoveryKeyFile) {
+            throw 'Configuration: Storage.KeyFile and Storage.RecoveryKeyFile must point to two distinct key files.'
+        }
+    } elseif ($config.Storage.Protect -eq 'Certificate') {
+        if (-not $config.Storage.CertificateThumbprint -or -not $config.Storage.RecoveryCertificateThumbprint) {
+            throw 'Configuration: Storage.Protect = Certificate requires both Storage.CertificateThumbprint and an independent Storage.RecoveryCertificateThumbprint.'
+        }
+        foreach ($name in @('CertificateThumbprint', 'RecoveryCertificateThumbprint')) {
+            if ([string]$config.Storage[$name] -notmatch '^[0-9A-F]{40}\z|^[0-9A-F]{64}\z') {
+                throw ("Configuration: Storage.{0} must be a 40- or 64-character hexadecimal thumbprint." -f $name)
+            }
+        }
+        if (Test-PcmSameText $config.Storage.CertificateThumbprint $config.Storage.RecoveryCertificateThumbprint) {
+            throw 'Configuration: Storage.CertificateThumbprint and Storage.RecoveryCertificateThumbprint must name two distinct certificates.'
+        }
+    }
+    if ($config.Cleanup.MinGenerations -isnot [int] -or $config.Cleanup.MinGenerations -lt 1 -or $config.Cleanup.MinGenerations -gt 10000) {
+        throw 'Configuration: Cleanup.MinGenerations must be a whole number between 1 and 10000.'
+    }
+    if ($config.Cleanup.MinDays -isnot [int] -or $config.Cleanup.MinDays -lt 0 -or $config.Cleanup.MinDays -gt 36500) {
+        throw 'Configuration: Cleanup.MinDays must be a whole number between 0 and 36500.'
+    }
+    $acceptedSids = [System.Collections.Generic.List[string]]::new()
+    foreach ($entry in @($config.Security.AcceptedWriterSids)) {
+        $sid = ([string]$entry).Trim()
+        if (-not $sid) { continue }
+        if ($sid -notmatch '^S-1-[0-9]+(?:-[0-9]+)*\z') { throw ("Configuration: Security.AcceptedWriterSids entry '{0}' is not a valid Windows SID (for example S-1-5-21-...-1001)." -f $sid) }
+        if (-not (@($acceptedSids | Where-Object { Test-PcmSameText $_ $sid }).Count)) { $acceptedSids.Add($sid) }
+    }
+    $config.Security.AcceptedWriterSids = $acceptedSids.ToArray()
+    $winEvents = Resolve-PcmOfficialValue ([string]$config.Logging.WindowsEvents) @('Off', 'Auto')
+    if (-not $winEvents) { throw 'Configuration: Logging.WindowsEvents must be Off or Auto.' }
+    $config.Logging.WindowsEvents = $winEvents
+    $netProbes = Resolve-PcmOfficialValue ([string]$config.Console.NetworkProbes) @('Auto', 'Off')
+    if (-not $netProbes) { throw 'Configuration: Console.NetworkProbes must be Auto or Off.' }
+    $config.Console.NetworkProbes = $netProbes
     $config.Logging.Folder = Resolve-PcmPath $config.Logging.Folder 'Logging.Folder' $Root
     $config.Report.Folder = Resolve-PcmPath $config.Report.Folder 'Report.Folder' $Root
     $config.Store.Path = Assert-PcmOutputFolder $config.Store.Path 'Store.Path' 'data' $Root
@@ -1332,7 +1625,9 @@ function Initialize-PcmAudit {
                 Set-Content -LiteralPath $probe -Value 'PRA audit probe' -Encoding UTF8 -WhatIf:$false -Confirm:$false -ErrorAction Stop
             } finally { if ($created) { Remove-Item -LiteralPath $probe -WhatIf:$false -Confirm:$false -ErrorAction Stop } }
         }
-        Write-PcmLog $Context ('Audit started: run {0}, version {1}, account {2}, computer {3}' -f $Context.RunId, $Context.Version, [Security.Principal.WindowsIdentity]::GetCurrent().Name, $env:COMPUTERNAME) -Level Detail
+        $engine = Get-PcmEngineReport -IncludeCloudModules:$false
+        Write-PcmLog $Context ('Audit started: run {0}, version {1}, account {2}, computer {3}' -f $Context.RunId, $Context.Version, (Get-PcmOperatorIdentity), $env:COMPUTERNAME) -Level Detail
+        Write-PcmLog $Context ('Runtime engine: {0}' -f $engine.Summary) -Level Detail
     } catch {
         Write-PcmLog $Context ('Audit could not start: {0}' -f $_.Exception.Message) -Level Error
         throw
@@ -1568,6 +1863,10 @@ function Write-PcmReportHtml {
         'Batch' = [string](Get-PcmValue $Context 'BatchId' '')
         'Snapshot' = [string](Get-PcmValue $Context 'SnapshotLabel' '')
         'Snapshot check' = [string](Get-PcmValue $Context 'SnapshotCheck' '')
+        'Snapshot authenticity' = [string](Get-PcmValue $Context 'SnapshotAuth' '')
+        'Snapshot fingerprint' = [string](Get-PcmValue $Context 'SnapshotFingerprintReport' '')
+        'Restore test' = [string](Get-PcmValue $Context 'RestoreTestStatus' '')
+        'Engine' = (Get-PcmEngineReport -IncludeCloudModules:($Context.Action -in @('Check', 'Convert', 'Recover'))).Summary
         'Exchange server' = [string](Get-PcmValue $Context 'Server' '')
         'Tenant' = [string](Get-PcmValue (Get-PcmValue $Context.Config 'Cloud' @{}) 'Organization' '')
         'Computer / account' = ('{0} · {1}\{2}' -f $env:COMPUTERNAME, $env:USERDOMAIN, $env:USERNAME)
@@ -1688,7 +1987,7 @@ function ConvertTo-PcmCsvCell {
     [CmdletBinding()]
     [OutputType([string])]
     param([AllowNull()][AllowEmptyString()][string]$Value)
-    if ($null -ne $Value -and $Value -match '^[=+\-@\t\r]') { return "'" + $Value }
+    if ($null -ne $Value -and $Value -match '^(?:[=+\-@\t\r]|[\s\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]+[=+\-@])') { return "'" + $Value }
     return $Value
 }
 
@@ -1848,6 +2147,12 @@ function Complete-PcmRun {
     if ($snapshot) { $values['Snapshot'] = @('Batch', $snapshot) }
     $snapshotCheck = [string](Get-PcmValue $Context 'SnapshotCheck' '')
     if ($snapshotCheck) { $values['Integrity'] = @('Key', $snapshotCheck) }
+    $snapshotAuth = [string](Get-PcmValue $Context 'SnapshotAuth' '')
+    if ($snapshotAuth) { $values['Snap. auth'] = @('Key', $snapshotAuth) }
+    $snapshotFp = [string](Get-PcmValue $Context 'SnapshotFingerprintDisplay' '')
+    if ($snapshotFp) { $values['Fingerprint'] = @('Key', $snapshotFp) }
+    $restoreTest = [string](Get-PcmValue $Context 'RestoreTestStatus' '')
+    if ($restoreTest) { $values['Restore'] = @('Backup', $restoreTest) }
     $objectsText = [string](Get-PcmValue $Context 'ObjectsText' '')
     if ($objectsText) { $values['Objects'] = @('Target', $objectsText) }
     $overrides = @(@(Get-PcmValue $Context 'ConfigOverrides' @()) | ForEach-Object { $_ } | Where-Object { $_ })
@@ -1927,6 +2232,7 @@ function Complete-PcmRun {
         PendingCount = $outcome.Counts.Pending; SkippedCount = $outcome.Counts.Skipped; PlannedCount = $outcome.Counts.Planned
         TotalCount = $outcome.Rows.Count; Duration = ((Get-Date) - [datetime]$Context.StartTime)
         BatchId = [string](Get-PcmValue $Context 'BatchId' ''); NextSteps = [string[]]@(@(Get-PcmValue $Context 'NextSteps' @()) | ForEach-Object { $_ } | Where-Object { $_ })
+        SnapshotFingerprint = [string](Get-PcmValue $Context 'SnapshotFingerprint' '')
         Server = $Context.Server; BackupFiles = [string[]]$paths.BackupFiles; StateFiles = [string[]]$paths.StateFiles
         LogFile = $paths.LogFile; TranscriptPath = $paths.TranscriptPath
         CsvReport = $(if (-not $reports.CsvFailed) { $reports.Csv } else { '' })
@@ -1936,6 +2242,7 @@ function Complete-PcmRun {
         Warnings = [object[]]@(@(Get-PcmValue $Context 'WarningList' @()) | ForEach-Object { $_ } | Where-Object { $null -ne $_ })
     }
     Write-PcmStepState -Context $Context
+    Write-PcmApplyEnded -Context $Context -Result $result
     Write-PcmEvent 'result' @{ status = $result.Status; exitCode = $result.ExitCode; action = [string]$result.Action; mode = [string]$result.Mode
         success = $result.SuccessCount; error = $result.ErrorCount; pending = $result.PendingCount; skipped = $result.SkippedCount; planned = $result.PlannedCount
         total = $result.TotalCount; seconds = [int]$result.Duration.TotalSeconds; batchId = $result.BatchId; nextSteps = @($result.NextSteps)
@@ -2231,6 +2538,50 @@ function Write-PcmGlobalReport {
     return $result
 }
 
+function Get-PcmEngineReport {
+    <#
+    .SYNOPSIS
+        Reports the running PowerShell engine version and path, .NET runtime, and (for cloud actions) loaded cloud module versions and paths.
+    .DESCRIPTION
+        Also emits an informational patch-range warning when running an unpatched PowerShell 7.6 release (7.6.0 through 7.6.7).
+    #>
+    [CmdletBinding()]
+    param(
+        [bool]$IncludeCloudModules = $true,
+        [AllowNull()][version]$VersionOverride = $null,
+        [string]$PathOverride = ''
+    )
+    $ver = if ($null -ne $VersionOverride) { $VersionOverride } else { [version](($PSVersionTable.PSVersion.ToString()) -replace '[-+].*$', '') }
+    $pwshPath = if ($PathOverride) { $PathOverride } else {
+        try { [string](Get-Process -Id $PID -ErrorAction Stop).Path } catch { Join-Path $PSHOME 'pwsh.exe' }
+    }
+    $dotnet = [Runtime.InteropServices.RuntimeInformation]::FrameworkDescription
+    $mods = [System.Collections.Generic.List[object]]::new()
+    if ($IncludeCloudModules) {
+        foreach ($name in @('Microsoft.Graph.Authentication', 'ExchangeOnlineManagement')) {
+            $loaded = @(Get-Module -Name $name -ErrorAction SilentlyContinue) | Select-Object -First 1
+            if ($loaded) {
+                [void]$mods.Add([pscustomobject]@{ Name = [string]$loaded.Name; Version = [string]$loaded.Version; Path = [string]$loaded.Path })
+            }
+        }
+    }
+    $parts = [System.Collections.Generic.List[string]]::new()
+    [void]$parts.Add(('PowerShell {0} ({1}; {2})' -f $ver, $pwshPath, $dotnet))
+    foreach ($m in $mods) { [void]$parts.Add(('{0} {1} ({2})' -f $m.Name, $m.Version, $m.Path)) }
+    $patchWarning = ''
+    if ($ver.Major -eq 7 -and $ver.Minor -eq 6 -and $ver.Build -ge 0 -and $ver.Build -lt 8) {
+        $patchWarning = 'PowerShell {0} is older than 7.6.8 (a published security patch exists for the 7.6 line): update PowerShell 7.6 when convenient.' -f $ver
+    }
+    return [pscustomobject]@{
+        PwshVersion = $ver
+        PwshPath = $pwshPath
+        DotNet = $dotnet
+        Modules = $mods.ToArray()
+        Summary = ($parts -join '; ')
+        PatchWarning = $patchWarning
+    }
+}
+
 function Get-PcmConfigurationFlat {
     <# Dotted key -> text, for every leaf of a configuration (lists are joined with ', '); a key that starts with _ is not a setting. #>
     [CmdletBinding()]
@@ -2260,19 +2611,455 @@ function Get-PcmConfigurationDifference {
 }
 #endregion
 
-Export-ModuleMember -Function ConvertFrom-PcmJson, Get-PcmValue, Format-PcmDuration, Add-PcmIssue, Write-PcmLog, Write-PcmItem, Write-PcmProgress, Get-PcmDurationEstimate, Get-PcmRecoverWaveSize,
-    Write-PcmBanner, Write-PcmStep, Write-PcmPlan, Write-PcmStepState, Write-PcmStepCount, Write-PcmSummary, Write-PcmHost, Resolve-PcmPath, Import-PcmConfiguration, Initialize-PcmAudit, Get-PcmOutcome, Complete-PcmRun,
-    Write-PcmEvent, Test-PcmStopRequest, Request-PcmOperator, Get-PcmToolVersion, Test-PcmSameText, Get-PcmDistinctText, Resolve-PcmOfficialValue, Get-PcmCloudModuleReport,
+#region 8. Folder exposure, certificate key and Windows events ------------------------------------
+
+$script:PcmWriteRightsMask = [int64](0x2 -bor 0x4 -bor 0x10 -bor 0x40 -bor 0x100 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x40000000 -bor 0x10000000)
+$script:PcmReadRightsMask = [int64]1 -bor [int64]2147483648
+$script:PcmTrustedSid = @('S-1-5-18', 'S-1-5-32-544', 'S-1-3-0', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
+$script:PcmEventSource = 'PraCloudMailbox'
+$script:PcmEventId = @{ ApplyStarted = 5100; ApplyCompleted = 5101; ApplyFailed = 5102; OverrideUsed = 5200; CollectDbChanged = 5300; ScheduledCollectFailed = 5400 }
+
+function Test-PcmTrustedWriterSid {
+    <# True for a SID of the fixed trusted set, the account that runs the tool, Domain/Enterprise Admins, or an accepted SID. #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param([Parameter(Mandatory)][string]$Sid, [string]$CurrentSid = '', [string[]]$Accepted = @())
+    foreach ($trusted in $script:PcmTrustedSid) { if (Test-PcmSameText $Sid $trusted) { return $true } }
+    if ($CurrentSid -and (Test-PcmSameText $Sid $CurrentSid)) { return $true }
+    if ($Sid -match '^S-1-5-21-[0-9]+-[0-9]+-[0-9]+-(512|519)\z') { return $true }
+    foreach ($allowed in @($Accepted)) { if ($allowed -and (Test-PcmSameText $Sid ([string]$allowed))) { return $true } }
+    return $false
+}
+
+function Get-PcmSidDisplayName {
+    <# Display-only label for a SID: fixed English names for well-known groups, local lookup otherwise (never queries AD). #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)][string]$Sid)
+    $known = @{ 'S-1-1-0' = 'Everyone'; 'S-1-5-11' = 'Authenticated Users'; 'S-1-5-32-545' = 'Users'; 'S-1-5-32-546' = 'Guests'; 'S-1-5-32-547' = 'Power Users'; 'S-1-5-32-548' = 'Account Operators'
+        'S-1-5-32-549' = 'Server Operators'; 'S-1-5-32-550' = 'Print Operators'; 'S-1-5-32-551' = 'Backup Operators'; 'S-1-5-4' = 'Interactive'; 'S-1-5-2' = 'Network'; 'S-1-5-19' = 'Local Service'; 'S-1-5-20' = 'Network Service' }
+    if ($known.ContainsKey($Sid)) { return $known[$Sid] }
+    if ($Sid -match '^S-1-5-21-[0-9]+-[0-9]+-[0-9]+-(513|514|515)\z') { return @{ '513' = 'Domain Users'; '514' = 'Domain Guests'; '515' = 'Domain Computers' }[$Matches[1]] }
+    if ($Sid -match '^S-1-5-21-') { return '' }
+    try { return [string]([Security.Principal.SecurityIdentifier]::new($Sid)).Translate([Security.Principal.NTAccount]).Value } catch { return '' }
+}
+
+function Get-PcmFolderAccessRule {
+    <# The entries of the ACL of a folder or file as plain objects (Sid, Allow, Rights, Inherited, InheritOnly). #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Path)
+    $security = if ([IO.Directory]::Exists($Path)) { [IO.FileSystemAclExtensions]::GetAccessControl([IO.DirectoryInfo]::new($Path)) } else { [IO.FileSystemAclExtensions]::GetAccessControl([IO.FileInfo]::new($Path)) }
+    foreach ($rule in $security.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+        [pscustomobject]@{ Sid = [string]$rule.IdentityReference.Value; Allow = ([int]$rule.AccessControlType -eq 0); Rights = ([int64][int]$rule.FileSystemRights -band 0xFFFFFFFFL)
+            Inherited = [bool]$rule.IsInherited; InheritOnly = (([int]$rule.PropagationFlags -band 2) -ne 0) }
+    }
+}
+
+function Get-PcmFolderOwner {
+    <# The SID of the owner of a folder or file ('' when it cannot be read). #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Path)
+    try {
+        $security = if ([IO.Directory]::Exists($Path)) { [IO.FileSystemAclExtensions]::GetAccessControl([IO.DirectoryInfo]::new($Path)) } else { [IO.FileSystemAclExtensions]::GetAccessControl([IO.FileInfo]::new($Path)) }
+        $owner = $security.GetOwner([Security.Principal.SecurityIdentifier])
+        if ($null -ne $owner) { return [string]$owner.Value }
+    } catch { $null = $_ }
+    return ''
+}
+
+function Get-PcmPathExposure {
+    <# One path: the non-trusted SIDs holding a write right (Write: Sid, Inherited, Owner) and a read right (Read). #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Path, [string]$CurrentSid = '', [string[]]$Accepted = @(), [scriptblock]$ReadAcl, [scriptblock]$ReadOwner)
+    $rules = if ($ReadAcl) { @(& $ReadAcl $Path) } else { @(Get-PcmFolderAccessRule -Path $Path) }
+    $allowed = New-Object 'Collections.Generic.Dictionary[string,long]' ([StringComparer]::OrdinalIgnoreCase)
+    $denied = New-Object 'Collections.Generic.Dictionary[string,long]' ([StringComparer]::OrdinalIgnoreCase)
+    $inheritedWrite = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $ownerLimited = $false
+    foreach ($rule in $rules) {
+        $sid = [string]$rule.Sid
+        if (Test-PcmSameText $sid 'S-1-3-4') { $ownerLimited = $true }
+        if ($rule.InheritOnly) { continue }
+        $before = [long]0
+        if (-not $rule.Allow) { [void]$denied.TryGetValue($sid, [ref]$before); $denied[$sid] = $before -bor [long]$rule.Rights; continue }
+        $taken = [long]0; [void]$denied.TryGetValue($sid, [ref]$taken)
+        $effective = [long]$rule.Rights -band (-bnot $taken)
+        [void]$allowed.TryGetValue($sid, [ref]$before)
+        $allowed[$sid] = $before -bor $effective
+        if ($rule.Inherited -and (($effective -band $script:PcmWriteRightsMask) -ne 0)) { [void]$inheritedWrite.Add($sid) }
+    }
+    $write = New-Object 'Collections.Generic.List[object]'; $read = New-Object 'Collections.Generic.List[string]'
+    foreach ($sid in @($allowed.Keys)) {
+        if (Test-PcmTrustedWriterSid -Sid $sid -CurrentSid $CurrentSid -Accepted $Accepted) { continue }
+        if (($allowed[$sid] -band $script:PcmWriteRightsMask) -ne 0) { $write.Add([pscustomobject]@{ Sid = $sid; Inherited = $inheritedWrite.Contains($sid); Owner = $false }) }
+        elseif (($allowed[$sid] -band $script:PcmReadRightsMask) -ne 0) { $read.Add($sid) }
+    }
+    $ownerSid = if ($ReadOwner) { [string](& $ReadOwner $Path) } else { Get-PcmFolderOwner -Path $Path }
+    if ($ownerSid -and -not $ownerLimited -and -not (Test-PcmTrustedWriterSid -Sid $ownerSid -CurrentSid $CurrentSid -Accepted $Accepted)) {
+        $known = @($write | Where-Object { Test-PcmSameText $_.Sid $ownerSid })
+        if ($known.Count) { $known[0].Owner = $true } else { $write.Add([pscustomobject]@{ Sid = $ownerSid; Inherited = $false; Owner = $true }) }
+    }
+    return [pscustomobject]@{ Write = [object[]]$write.ToArray(); Read = [string[]]$read.ToArray() }
+}
+
+function Get-PcmExposureFix {
+    <# Language-neutral icacls commands (using *SID) that remove exposed grants and assign ownership to Administrators when needed. #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string[]]$Sid, [bool]$Inherited, [string[]]$OwnerSid = @())
+    $quoted = '"' + $Path + $(if ($Path.EndsWith('\', [StringComparison]::OrdinalIgnoreCase)) { '\' } else { '' }) + '"'
+    $steps = New-Object 'Collections.Generic.List[string]'
+    if ($Inherited) { $steps.Add('icacls ' + $quoted + ' /inheritance:d') }
+    foreach ($item in $Sid) { $steps.Add('icacls ' + $quoted + ' /remove:g *' + $item) }
+    if (@($OwnerSid).Count) { $steps.Add('icacls ' + $quoted + ' /setowner *S-1-5-32-544') }
+    return ($steps -join ' && ')
+}
+
+function Get-PcmExposureTarget {
+    <# Locations inspected by the folder exposure check: Role, Path and Class (Package, Data, Module). Only existing paths are listed once. #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Root, [Parameter(Mandatory)][hashtable]$Config, [string]$PowerShellHome = $PSHOME, [string[]]$BaseFile = @())
+    $targets = New-Object 'Collections.Generic.List[object]'
+    $seen = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $add = {
+        param([string]$Role, [string]$Path, [string]$Class)
+        if (-not $Path) { return }
+        try { $full = [IO.Path]::GetFullPath($Path) } catch { return }
+        if ($full.Length -gt 3) { $full = $full.TrimEnd('\') }
+        if (-not ([IO.Directory]::Exists($full) -or [IO.File]::Exists($full))) { return }
+        if ($seen.Add($full)) { $targets.Add([pscustomobject]@{ Role = $Role; Path = $full; Class = $Class }) }
+    }
+    & $add 'package folder' $Root 'Package'
+    & $add 'module folder' (Join-Path $Root 'module') 'Package'
+    & $add 'config folder' (Join-Path $Root 'config') 'Package'
+    & $add 'entry script' (Join-Path $Root 'Invoke-PraCloudMailbox.ps1') 'Package'
+    $store = Get-PcmValue $Config 'Store' @{}
+    $dbPath = [string](Get-PcmValue $store 'Path' '')
+    if ($dbPath) { & $add 'data folder' (Split-Path $dbPath -Parent) 'Data'; & $add 'snapshot database' $dbPath 'Data' }
+    $journalPath = [string](Get-PcmValue $store 'JournalPath' '')
+    if ($journalPath) { & $add 'journal folder' (Split-Path $journalPath -Parent) 'Data'; & $add 'journal database' $journalPath 'Data' }
+    & $add 'backup folder' ([string](Get-PcmValue $store 'BackupFolder' '')) 'Data'
+    & $add 'log folder' ([string](Get-PcmValue (Get-PcmValue $Config 'Logging' @{}) 'Folder' '')) 'Data'
+    & $add 'report folder' ([string](Get-PcmValue (Get-PcmValue $Config 'Report' @{}) 'Folder' '')) 'Data'
+    & $add 'configuration file' ([string](Get-PcmValue $Config '_Path' '')) 'Package'
+    foreach ($base in @($BaseFile)) { & $add 'base configuration file' ([string]$base) 'Package' }
+    $scope = Get-PcmValue $Config 'Scope' @{}
+    if (Test-PcmSameText ([string](Get-PcmValue $scope 'Mode' '')) 'Csv') { & $add 'target list (CSV)' ([string](Get-PcmValue $scope 'CsvPath' '')) 'Package' }
+    $ec = Get-PcmValue $Config 'EntraConnect' @{}
+    $ecScript = [string](Get-PcmValue $ec 'ScriptPath' '')
+    if ($ecScript) { & $add 'Entra Connect script' $ecScript 'Package' }
+    $ecCred = [string](Get-PcmValue $ec 'CredentialPath' '')
+    if (-not $ecCred -and $ecScript) {
+        $defaultCred = Join-Path (Split-Path $ecScript -Parent) 'EntraConnect.cred.xml'
+        if ([IO.File]::Exists($defaultCred)) { $ecCred = $defaultCred }
+    }
+    if ($ecCred) { & $add 'Entra Connect credential file' $ecCred 'Data' }
+    & $add 'snapshot authenticity key file' ([string](Get-PcmValue (Get-PcmValue $Config 'Snapshot' @{}) 'KeyFile' '')) 'Data'
+    & $add 'journal seal key file' ([string](Get-PcmValue (Get-PcmValue $Config 'Journal' @{}) 'KeyFile' '')) 'Data'
+    $storage = Get-PcmValue $Config 'Storage' @{}
+    & $add 'backup encryption primary key file' ([string](Get-PcmValue $storage 'KeyFile' '')) 'Data'
+    & $add 'backup encryption recovery key file' ([string](Get-PcmValue $storage 'RecoveryKeyFile' '')) 'Data'
+    foreach ($location in @([string]$env:PSModulePath -split ';' | Where-Object { $_ })) {
+        foreach ($name in 'ExchangeOnlineManagement', 'Microsoft.Graph.Authentication') {
+            try {
+                $modDir = Join-Path $location $name
+                if ([IO.Directory]::Exists($modDir)) { & $add ('PowerShell module ' + $name) $modDir 'Module' }
+            } catch { $null = $_ }
+        }
+    }
+    & $add 'PowerShell folder' $PowerShellHome 'Module'
+    return [object[]]$targets.ToArray()
+}
+
+function Get-PcmFolderExposure {
+    <# Checks ACLs on package, data, Entra Connect script/credential, key and module paths. Read-only. #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Root, [Parameter(Mandatory)][hashtable]$Config, [string]$CurrentSid, [scriptblock]$ReadAcl, [scriptblock]$ReadOwner, [string]$PowerShellHome = $PSHOME, [string[]]$BaseFile = @())
+    if (-not $PSBoundParameters.ContainsKey('CurrentSid')) { $CurrentSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value }
+    $rawAccepted = Get-PcmValue (Get-PcmValue $Config 'Security' @{}) 'AcceptedWriterSids' @()
+    $accepted = [string[]]@($rawAccepted | ForEach-Object { $_ } | ForEach-Object { [string]$_ } | Where-Object { $_ })
+    $findings = New-Object 'Collections.Generic.List[object]'; $notAssessed = New-Object 'Collections.Generic.List[string]'; $checked = 0
+    foreach ($target in @(Get-PcmExposureTarget -Root $Root -Config $Config -PowerShellHome $PowerShellHome -BaseFile $BaseFile)) {
+        if ($target.Path.StartsWith('\\', [StringComparison]::OrdinalIgnoreCase) -and $target.Path -notmatch '^\\\\[?.]\\') { $notAssessed.Add(('{0} {1}: share ACL not assessable from here' -f $target.Role, $target.Path)); continue }
+        try { $exposure = Get-PcmPathExposure -Path $target.Path -CurrentSid $CurrentSid -Accepted $accepted -ReadAcl $ReadAcl -ReadOwner $ReadOwner }
+        catch { $notAssessed.Add(('{0} {1}: the ACL cannot be read' -f $target.Role, $target.Path)); continue }
+        $checked++
+        if ($exposure.Write.Count) {
+            $sids = [string[]]@($exposure.Write | ForEach-Object { $_.Sid })
+            $inherited = [bool]@($exposure.Write | Where-Object { $_.Inherited }).Count
+            $owners = [string[]]@($exposure.Write | Where-Object { $_.Owner } | ForEach-Object { $_.Sid })
+            $findings.Add([pscustomobject]@{ Role = $target.Role; Path = $target.Path; Class = $target.Class; Kind = 'Write'; Sids = $sids
+                Names = [string[]]@($sids | ForEach-Object { Get-PcmSidDisplayName $_ }); Inherited = $inherited; Fix = (Get-PcmExposureFix -Path $target.Path -Sid $sids -Inherited $inherited -OwnerSid $owners) })
+        }
+        if ($exposure.Read.Count -and (Test-PcmSameText $target.Class 'Data')) {
+            $sids = [string[]]$exposure.Read
+            $findings.Add([pscustomobject]@{ Role = $target.Role; Path = $target.Path; Class = $target.Class; Kind = 'Read'; Sids = $sids
+                Names = [string[]]@($sids | ForEach-Object { Get-PcmSidDisplayName $_ }); Inherited = $true; Fix = (Get-PcmExposureFix -Path $target.Path -Sid $sids -Inherited $true) })
+        }
+    }
+    $blocking = @($findings | Where-Object { (Test-PcmSameText $_.Class 'Package') -or (Test-PcmSameText $_.Class 'Data') })
+    return [pscustomobject]@{ Findings = [object[]]$findings.ToArray(); NotAssessed = [string[]]$notAssessed.ToArray(); Checked = $checked; Blocking = [object[]]$blocking }
+}
+
+function Format-PcmExposureFinding {
+    param([Parameter(Mandatory)]$Finding)
+    $who = @(for ($i = 0; $i -lt $Finding.Sids.Count; $i++) { '*' + $Finding.Sids[$i] + $(if ($Finding.Names[$i]) { ' (' + $Finding.Names[$i] + ')' } else { '' }) }) -join ', '
+    return ('{0} {1}: {2}' -f $Finding.Role, $Finding.Path, $who)
+}
+
+function Write-PcmFolderExposure {
+    <# Logs every exposure finding with its icacls fix and raises one warning when findings exist. Never modifies ACLs or exit code. #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Context, [Parameter(Mandatory)]$Result)
+    $Context['FolderExposure'] = $Result
+    foreach ($finding in @($Result.Findings)) {
+        Write-PcmLog -Context $Context -Level Detail -Message ('FOLDER EXPOSURE | {0} by {1} | fix: {2}' -f $(if (Test-PcmSameText $finding.Kind 'Write') { 'changeable' } else { 'readable' }), (Format-PcmExposureFinding $finding), $finding.Fix)
+    }
+    foreach ($note in @($Result.NotAssessed)) { Write-PcmLog -Context $Context -Level Detail -Message ('FOLDER EXPOSURE | ' + $note) }
+    $write = @($Result.Findings | Where-Object { Test-PcmSameText $_.Kind 'Write' })
+    $read = @($Result.Findings | Where-Object { Test-PcmSameText $_.Kind 'Read' })
+    if ($write.Count -or $read.Count) {
+        $parts = New-Object 'Collections.Generic.List[string]'
+        $list = { param($Items) $shown = @($Items | Select-Object -First 3 | ForEach-Object { Format-PcmExposureFinding $_ }) -join '; '; if (@($Items).Count -gt 3) { $shown += ('; and {0} more' -f (@($Items).Count - 3)) }; $shown }
+        if ($write.Count) { $parts.Add(('{0} location(s) can be changed by accounts other than SYSTEM, Administrators and the account that runs the tool: {1}.' -f $write.Count, (& $list $write))) }
+        if ($read.Count) { $parts.Add(('{0} data location(s) hold snapshots, credentials, keys, logs or reports that other accounts can read: {1}.' -f $read.Count, (& $list $read))) }
+        $first = (@($write) + @($read)) | Select-Object -First 1
+        $parts.Add(('To remove these rights, for example: {0}. Every location and its command is in the log; no right was changed. Trusted administrator SIDs can be listed in Security.AcceptedWriterSids. This warning never stops a run unless Security.RequireProtectedFolders is on.' -f $first.Fix))
+        Write-PcmLog -Context $Context -Level Warning -Message ('Folder permissions: ' + ($parts -join ' '))
+    }
+    if (@($Result.NotAssessed).Count) {
+        Write-PcmItem -Context $Context -Status Info -Text ('Folder permissions: {0} location(s) are not assessed from here (network share or unreadable ACL): check share and NTFS permissions yourself. See the log.' -f @($Result.NotAssessed).Count)
+    }
+}
+
+function Format-PcmExposureRefusal {
+    <# Refusal message when Security.RequireProtectedFolders stops an Apply on exposed package or data locations. #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)]$Result)
+    $blocking = @($Result.Blocking)
+    $shown = @($blocking | Select-Object -First 3 | ForEach-Object { Format-PcmExposureFinding $_ }) -join '; '
+    if ($blocking.Count -gt 3) { $shown += ('; and {0} more' -f ($blocking.Count - 3)) }
+    return ('Security.RequireProtectedFolders is on and {0} location(s) are not protected: {1}. Nothing was written. Remove the rights, for example: {2}. Then start the Apply again. Trusted administrator SIDs go into Security.AcceptedWriterSids. PowerShell and module folders are warned only.' -f $blocking.Count, $shown, $blocking[0].Fix)
+}
+
+function Get-PcmCertificateKeyExposure {
+    <# Checks whether the RSA private key of the application certificate is exportable or its key file ACL grants access to non-trusted SIDs. #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Thumbprint, [string]$StoreLocation = '', [string]$CurrentSid, [scriptblock]$ReadAcl)
+    if (-not $PSBoundParameters.ContainsKey('CurrentSid')) { $CurrentSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value }
+    $result = [pscustomobject]@{ Found = $false; Store = ''; Exportable = $false; KeyFile = ''; Sids = [string[]]@() }
+    $clean = ($Thumbprint -replace '[^0-9A-Fa-f]', '')
+    if (-not $clean) { return $result }
+    $stores = if ($StoreLocation) { @($StoreLocation) } else { @('CurrentUser', 'LocalMachine') }
+    foreach ($loc in $stores) {
+        $store = New-Object Security.Cryptography.X509Certificates.X509Store('My', $loc)
+        $certificate = $null; $key = $null
+        try {
+            $store.Open([Security.Cryptography.X509Certificates.OpenFlags]'ReadOnly,OpenExistingOnly')
+            $certificate = @($store.Certificates.Find([Security.Cryptography.X509Certificates.X509FindType]::FindByThumbprint, $clean, $false)) | Select-Object -First 1
+            if ($null -eq $certificate -or -not $certificate.HasPrivateKey) { continue }
+            $result.Found = $true; $result.Store = $loc
+            $key = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($certificate)
+            $name = ''; $machine = $false
+            if ($key -is [Security.Cryptography.RSACng]) {
+                $result.Exportable = (([int]$key.Key.ExportPolicy -band 3) -ne 0)
+                $name = [string]$key.Key.UniqueName; $machine = [bool]$key.Key.IsMachineKey
+            } elseif ($key -is [Security.Cryptography.RSACryptoServiceProvider]) {
+                $result.Exportable = [bool]$key.CspKeyContainerInfo.Exportable
+                $name = [string]$key.CspKeyContainerInfo.UniqueKeyContainerName; $machine = [bool]$key.CspKeyContainerInfo.MachineKeyStore
+            }
+            if ($name -and $name -notmatch '[\\/:]') {
+                $common = [Environment]::GetFolderPath('CommonApplicationData')
+                $base = [Environment]::GetFolderPath($(if ($machine) { 'CommonApplicationData' } else { 'ApplicationData' }))
+                $candidates = if ($machine) { @((Join-Path $common ('Microsoft\Crypto\Keys\' + $name)), (Join-Path $common ('Microsoft\Crypto\RSA\MachineKeys\' + $name)), (Join-Path $common ('Microsoft\Crypto\SystemKeys\' + $name))) }
+                    else { @((Join-Path $base ('Microsoft\Crypto\Keys\' + $name)), (Join-Path $base ('Microsoft\Crypto\RSA\' + $CurrentSid + '\' + $name)), (Join-Path $common ('Microsoft\Crypto\RSA\' + $CurrentSid + '\' + $name)), (Join-Path $common ('Microsoft\Crypto\SystemKeys\' + $name))) }
+                $file = @($candidates | Where-Object { [IO.File]::Exists($_) }) | Select-Object -First 1
+                if ($file) {
+                    $result.KeyFile = [string]$file
+                    $rules = if ($ReadAcl) { @(& $ReadAcl $file) } else { @(Get-PcmFolderAccessRule -Path $file) }
+                    $sids = @($rules | Where-Object { $_.Allow -and -not (Test-PcmTrustedWriterSid -Sid $_.Sid -CurrentSid $CurrentSid) } | ForEach-Object { [string]$_.Sid } | Where-Object { $_ })
+                    $result.Sids = [string[]]@(if ($sids.Count) { $sids | Get-PcmDistinctText })
+                }
+            }
+            break
+        } catch { $null = $_ }
+        finally { if ($key) { $key.Dispose() }; if ($certificate) { $certificate.Dispose() }; $store.Dispose() }
+    }
+    return $result
+}
+
+function Write-PcmCertificateWarning {
+    <# Raises one warning when the application certificate private key is exportable or its key file is open to non-trusted SIDs. Best effort, never blocks. #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Context, [Parameter(Mandatory)][string]$Thumbprint)
+    try { $exposure = Get-PcmCertificateKeyExposure -Thumbprint $Thumbprint }
+    catch { Write-PcmLog -Context $Context -Level Detail -Message ('The key of the application certificate was not assessed: ' + $_.Exception.Message); return }
+    if (-not $exposure.Found) { return }
+    $parts = New-Object 'Collections.Generic.List[string]'
+    if ($exposure.Exportable) { $parts.Add('The private key of the application certificate can be exported: anyone running as this account can copy it and sign in as the application. Create the certificate with -KeyExportPolicy NonExportable (see the administrator guide).') }
+    if (@($exposure.Sids).Count) {
+        $current = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        $parts.Add(('The private key file of the application certificate can be accessed by other accounts ({0}). Restrict it to this account, SYSTEM and Administrators: icacls "{1}" /inheritance:r /grant:r *{2}:F *S-1-5-18:F *S-1-5-32-544:F' -f (($exposure.Sids | ForEach-Object { '*' + $_ }) -join ', '), $exposure.KeyFile, $current))
+    }
+    if ($parts.Count) { Write-PcmLog -Context $Context -Level Warning -Message ($parts -join ' ') }
+}
+
+function Test-PcmEventSource {
+    try { return [Diagnostics.EventLog]::SourceExists($script:PcmEventSource) } catch { return $false }
+}
+
+function Test-PcmAdministrator {
+    try { return ([Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) } catch { return $false }
+}
+
+function Get-PcmWindowsEventPlan {
+    <# Decides what a run does about Windows events: Off, Write, Register or Warn. #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([string]$Mode = 'Off', [Parameter(Mandatory)][bool]$SourceExists, [Parameter(Mandatory)][bool]$Elevated)
+    if (Test-PcmSameText $Mode 'Off') { return 'Off' }
+    if ($SourceExists) { return 'Write' }
+    if ($Elevated) { return 'Register' }
+    return 'Warn'
+}
+
+function Initialize-PcmWindowsEvent {
+    <# Decides once per run whether Windows Application events are written (Ready, Off, Unavailable or None). Never stops a run. #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Context, [Nullable[bool]]$SourceExists, [Nullable[bool]]$Elevated)
+    $Context['WindowsEventState'] = 'None'
+    $mode = [string](Get-PcmValue (Get-PcmValue (Get-PcmValue $Context 'Config' @{}) 'Logging' @{}) 'WindowsEvents' 'Off')
+    $exists = if ($null -ne $SourceExists) { [bool]$SourceExists } else { Test-PcmEventSource }
+    $admin = if ($null -ne $Elevated) { [bool]$Elevated } else { Test-PcmAdministrator }
+    $plan = Get-PcmWindowsEventPlan -Mode $mode -SourceExists $exists -Elevated $admin
+    if (Test-PcmSameText $plan 'Off') { $Context['WindowsEventState'] = 'Off' }
+    elseif (Test-PcmSameText $plan 'Write') { $Context['WindowsEventState'] = 'Ready' }
+    elseif (Test-PcmSameText $plan 'Register') {
+        try {
+            [Diagnostics.EventLog]::CreateEventSource($script:PcmEventSource, 'Application')
+            $Context['WindowsEventState'] = 'Ready'
+            Write-PcmLog -Context $Context -Level Detail -Message ('Windows event source {0} registered in the Application log.' -f $script:PcmEventSource)
+        } catch {
+            $Context['WindowsEventState'] = 'Unavailable'
+            Write-PcmLog -Context $Context -Level Warning -Message ('The Windows event source {0} could not be registered ({1}): no Windows event is written in this run. Register it once from an elevated window: [System.Diagnostics.EventLog]::CreateEventSource(''{0}'', ''Application''). Set Logging.WindowsEvents = ''Off'' to silence this warning.' -f $script:PcmEventSource, $_.Exception.GetType().Name)
+        }
+    } else {
+        $Context['WindowsEventState'] = 'Unavailable'
+        Write-PcmLog -Context $Context -Level Warning -Message ('No Windows event is written in this run: event source {0} is not registered and this window is not elevated. Register it once from an elevated window: [System.Diagnostics.EventLog]::CreateEventSource(''{0}'', ''Application''). Set Logging.WindowsEvents = ''Off'' to silence this warning.' -f $script:PcmEventSource)
+    }
+    Send-PcmOverrideEvent -Context $Context
+}
+
+function Write-PcmWindowsEvent {
+    <# Writes one Application log event when WindowsEventState is Ready (or via WindowsEventSink in tests). Never stops a run. #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Context, [Parameter(Mandatory)][int]$Id, [ValidateSet('Information', 'Warning', 'Error')][string]$Type = 'Information', [Parameter(Mandatory)][string]$Message)
+    if (-not (Test-PcmSameText ([string](Get-PcmValue $Context 'WindowsEventState' '')) 'Ready')) { return }
+    $text = (@($Message -split "`n" | ForEach-Object { ConvertTo-PcmSafeText $_ 0 }) -join "`n")
+    if ($text.Length -gt 8000) { $text = $text.Substring(0, 8000) }
+    try {
+        $sink = Get-PcmValue $Context 'WindowsEventSink' $null
+        if ($sink -is [scriptblock]) { & $sink $Id $Type $text; return }
+        [Diagnostics.EventLog]::WriteEntry($script:PcmEventSource, $text, [Diagnostics.EventLogEntryType]$Type, $Id)
+    } catch {
+        try { Write-PcmLog -Context $Context -Level Detail -Message ('Windows event {0} not written ({1}).' -f $Id, $_.Exception.GetType().Name) } catch { $null = $_ }
+    }
+}
+
+function Format-PcmEventText {
+    <# Formats a structured Windows event payload with fixed Key=Value fields and zero mailbox/user PII lists. #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)][hashtable]$Context, [Parameter(Mandatory)][string]$Headline, [System.Collections.Specialized.OrderedDictionary]$Field)
+    $invariant = [Globalization.CultureInfo]::InvariantCulture
+    $lines = New-Object 'Collections.Generic.List[string]'
+    $lines.Add($Headline)
+    $lines.Add('Run=' + [string](Get-PcmValue $Context 'RunId' ''))
+    $lines.Add('Action=' + [string](Get-PcmValue $Context 'Action' ''))
+    $lines.Add('Mode=' + [string](Get-PcmValue $Context 'Mode' ''))
+    $lines.Add('Batch=' + [string](Get-PcmValue $Context 'BatchId' ''))
+    $sid = ''
+    try { $sid = [string][Security.Principal.WindowsIdentity]::GetCurrent().User.Value } catch { $sid = '' }
+    $lines.Add('AccountSid=' + $sid)
+    $lines.Add('Version=' + [string](Get-PcmValue $Context 'Version' ''))
+    if ($null -ne $Field) { foreach ($key in $Field.Keys) { $lines.Add(('{0}={1}' -f $key, ([string]([Convert]::ToString($Field[$key], $invariant))))) } }
+    return ($lines -join "`n")
+}
+
+function Send-PcmOverrideEvent {
+    param([Parameter(Mandatory)][hashtable]$Context)
+    if (-not (Test-PcmSameText ([string](Get-PcmValue $Context 'WindowsEventState' '')) 'Ready')) { return }
+    if (-not [bool](Get-PcmValue $Context 'ApplyEventStarted' $false)) { return }
+    foreach ($entry in @(@(Get-PcmValue $Context 'OverrideList' @()) | ForEach-Object { $_ } | Where-Object { $null -ne $_ })) {
+        if ($entry.Sent) { continue }
+        $entry.Sent = $true
+        Write-PcmWindowsEvent -Context $Context -Id $script:PcmEventId.OverrideUsed -Type Warning -Message (Format-PcmEventText -Context $Context -Headline 'PraCloudMailbox safety override used.' -Field ([ordered]@{ Override = $entry.Id; Origin = $entry.Origin }))
+    }
+}
+
+function Add-PcmOverride {
+    <# Records one safety override in memory, log and (once Apply starts) Windows event 5200. #>
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions','',Justification='Records an override in memory and in the log; nothing of the system is changed.')]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Context, [Parameter(Mandatory)][string]$Id, [Parameter(Mandatory)][string]$Text, [ValidateSet('command line', 'console', 'file')][string]$Origin = 'command line')
+    $list = New-Object 'Collections.Generic.List[object]'
+    foreach ($entry in @(@(Get-PcmValue $Context 'OverrideList' @()) | ForEach-Object { $_ } | Where-Object { $null -ne $_ })) { $list.Add($entry) }
+    foreach ($entry in $list) { if (Test-PcmSameText ([string]$entry.Id) $Id) { return } }
+    $list.Add([pscustomobject]@{ Id = $Id; Origin = $Origin; Sent = $false })
+    $Context['OverrideList'] = $list.ToArray()
+    try { Write-PcmLog -Context $Context -Level Detail -Message ('OVERRIDE | {0} | {1} | {2}' -f $Id, $Origin, $Text) } catch { $null = $_ }
+    Send-PcmOverrideEvent -Context $Context
+}
+
+function Write-PcmApplyStarted {
+    <# Emits Windows event 5100 once per Apply run. #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Context)
+    if (-not (Test-PcmSameText ([string](Get-PcmValue $Context 'Mode' '')) 'Apply') -or [bool](Get-PcmValue $Context 'ApplyEventStarted' $false)) { return }
+    $Context['ApplyEventStarted'] = $true
+    Write-PcmWindowsEvent -Context $Context -Id $script:PcmEventId.ApplyStarted -Message (Format-PcmEventText -Context $Context -Headline 'PraCloudMailbox Apply started.' -Field ([ordered]@{ Overrides = @(@(Get-PcmValue $Context 'OverrideList' @()) | Where-Object { $null -ne $_ }).Count }))
+    Send-PcmOverrideEvent -Context $Context
+}
+
+function Write-PcmApplyEnded {
+    <# Emits Windows event 5101 (ended) or 5102 (failed) at the end of an Apply run, plus 5400 on failed scheduled Collect. #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Context, $Result = $null)
+    if (-not [bool](Get-PcmValue $Context 'ApplyEventStarted' $false) -or [bool](Get-PcmValue $Context 'ApplyEventEnded' $false)) { return }
+    $Context['ApplyEventEnded'] = $true
+    if ($null -eq $Result) {
+        $Result = [pscustomobject]@{ Status = 'Failed'; ExitCode = 1; SuccessCount = 0; ErrorCount = @($Context.Issues).Count; PendingCount = 0; SkippedCount = 0; WarningCount = [int](Get-PcmValue $Context 'Warnings' 0); Issues = @($Context.Issues) }
+    }
+    $fields = [ordered]@{ Status = [string]$Result.Status; ExitCode = [int]$Result.ExitCode; Success = [int]$Result.SuccessCount; Error = [int]$Result.ErrorCount; Pending = [int]$Result.PendingCount; Skipped = [int]$Result.SkippedCount; Warnings = [int]$Result.WarningCount; Overrides = @(@(Get-PcmValue $Context 'OverrideList' @()) | Where-Object { $null -ne $_ }).Count }
+    if ([int]$Result.ExitCode -eq 1) {
+        $first = @($Result.Issues) | Select-Object -First 1
+        $fields['FirstErrorSource'] = if ($null -ne $first) { [string](Get-PcmValue $first 'Source' '') } else { '' }
+        Write-PcmWindowsEvent -Context $Context -Id $script:PcmEventId.ApplyFailed -Type Error -Message (Format-PcmEventText -Context $Context -Headline 'PraCloudMailbox Apply failed.' -Field $fields)
+        if (Test-PcmSameText ([string](Get-PcmValue $Context 'Action' '')) 'Collect') {
+            Write-PcmWindowsEvent -Context $Context -Id $script:PcmEventId.ScheduledCollectFailed -Type Error -Message (Format-PcmEventText -Context $Context -Headline 'PraCloudMailbox Collect failed.' -Field $fields)
+        }
+    } else {
+        Write-PcmWindowsEvent -Context $Context -Id $script:PcmEventId.ApplyCompleted -Message (Format-PcmEventText -Context $Context -Headline 'PraCloudMailbox Apply ended.' -Field $fields)
+    }
+}
+#endregion
+
+Export-ModuleMember -Function ConvertFrom-PcmJson, Get-PcmValue, Format-PcmDuration, Add-PcmIssue, Write-PcmLog, Write-PcmItem, Write-PcmProgress, Get-PcmDurationEstimate, Get-PcmRecoverWaveSize, ConvertTo-PcmSafeText,
+    Write-PcmBanner, Write-PcmStep, Write-PcmPlan, Write-PcmStepState, Write-PcmStepCount, Write-PcmSummary, Write-PcmHost, Resolve-PcmPath, Import-PcmConfiguration, Get-PcmConfigurationWarning, Initialize-PcmAudit, Get-PcmOutcome, Complete-PcmRun,
+    Write-PcmEvent, Test-PcmStopRequest, Request-PcmOperator, Get-PcmOperatorIdentity, Get-PcmToolVersion, Get-PcmEngineReport, Test-PcmSameText, Get-PcmDistinctText, Resolve-PcmOfficialValue, Get-PcmCloudModuleReport,
     Get-PcmReportHtml, Write-PcmReportHtml, Read-PcmReportData, Read-PcmGlobalReportData, ConvertTo-PcmHtmlText, Get-PcmGlobalModel, Write-PcmGlobalReport, Write-PcmGlobalReportHtml, Write-PcmGlobalReportCsv, Write-PcmGlobalEventsCsv, Format-PcmUtcText,
     Initialize-PcmPrivateFolder, ConvertTo-PcmCsvCell, ConvertTo-PcmCsvRow, Read-PcmCsvText,
+    Get-PcmPhysicalPath, Get-PcmFolderExposure, Write-PcmFolderExposure, Format-PcmExposureRefusal, Get-PcmCertificateKeyExposure, Write-PcmCertificateWarning,
+    Get-PcmWindowsEventPlan, Initialize-PcmWindowsEvent, Write-PcmWindowsEvent, Write-PcmApplyStarted, Write-PcmApplyEnded, Add-PcmOverride,
     Get-PcmConfigurationDifference, Get-PcmConfigurationFlat, ConvertTo-PcmScheduleTime, ConvertTo-PcmPlainMessage,
     Test-PcmSystemMailboxName, ConvertTo-PcmDnKey, ConvertFrom-PcmDnToCanonical, Test-PcmInSearchBase, ConvertTo-PcmGuidKey, New-PcmRecordIndex, Find-PcmRecord
 
 # SIG # Begin signature block
-# MIImKwYJKoZIhvcNAQcCoIImHDCCJhgCAQExDzANBglghkgBZQMEAgEFADB5Bgor
+# MIImKgYJKoZIhvcNAQcCoIImGzCCJhcCAQExDzANBglghkgBZQMEAgEFADB5Bgor
 # BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
-# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCAX6f8TRuNICzRo
-# LBgpbjsDuw8ywcvBjPLdXdJm9iumg6CCDW8wggZyMIIEWqADAgECAghkM1HTxzif
+# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCC8e2CZGpcsMgA1
+# Ri7mW5W4d9B1ceZZdiRm+na8WDnrJ6CCDW8wggZyMIIEWqADAgECAghkM1HTxzif
 # CDANBgkqhkiG9w0BAQsFADB8MQswCQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMx
 # EDAOBgNVBAcMB0hvdXN0b24xGDAWBgNVBAoMD1NTTCBDb3Jwb3JhdGlvbjExMC8G
 # A1UEAwwoU1NMLmNvbSBSb290IENlcnRpZmljYXRpb24gQXV0aG9yaXR5IFJTQTAe
@@ -2344,28 +3131,28 @@ Export-ModuleMember -Function ConvertFrom-PcmJson, Get-PcmValue, Format-PcmDurat
 # ULeH38N0Vr83psiJVuBSxQyt5nRVrpYz7FACq5gtXELkyViq/rGOlJKaRrgQ6WWq
 # eoIXqKhVFAdP/jAEm2M8ezoVYsUgPyKY2OcuecV9coulAcxUIUydx6qYiOfsGj5u
 # Dy7l4aYjvB771wkUMzUQwxzcDYXJtMMTaWRe6n9EemR67jc73u5CJyFg3PfA5WR1
-# wZislcdCZuS6MYIYEjCCGA4CAQEwgYwweDELMAkGA1UEBhMCVVMxDjAMBgNVBAgM
+# wZislcdCZuS6MYIYETCCGA0CAQEwgYwweDELMAkGA1UEBhMCVVMxDjAMBgNVBAgM
 # BVRleGFzMRAwDgYDVQQHDAdIb3VzdG9uMREwDwYDVQQKDAhTU0wgQ29ycDE0MDIG
 # A1UEAwwrU1NMLmNvbSBDb2RlIFNpZ25pbmcgSW50ZXJtZWRpYXRlIENBIFJTQSBS
 # MQIQBof4ljXihJpmCqqt2mhAWzANBglghkgBZQMEAgEFAKCBhDAYBgorBgEEAYI3
 # AgEMMQowCKACgAChAoAAMBkGCSqGSIb3DQEJAzEMBgorBgEEAYI3AgEEMBwGCisG
-# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCAvhtYwFGKg
-# A2M7bTDs42K4MmNwu6bDYO92LLW/3xdD1DANBgkqhkiG9w0BAQEFAASCAgCFhrIW
-# sFXrAYwQ9eZIAdL2qf01mBcN/q17dVYFm5NZe8kkignaCZS7vNLYmHsy5z/FBwZg
-# +yI4Hb4lvXKAGq69q7dH+4AGbGDQ0bvQbT6b8hOPkDnhRcl9dPhkLD6J2yg7hHNv
-# 7QaI6OZb5685EjX89duSxgwpk34dnMQftFp5skZN5CCo3p9+eRHTGPH265AR0wr4
-# PAiMoU+23JqgVX4/3KGNjlBHEmamimzXeGbEoC6YUGD9pIC4bjYWG+bvA3uCD4s6
-# aJgL5ufSusxMHy+J3w/PbiXnw0dBH3LCHisF+NPlSulDKi7b3sanCUZ1VOgHa2t8
-# NmztVQZEFa+CGgt7jYeOqSFzbhtyEeEocficsFhd4HqAv9bu+qhFaz5kZaggmruN
-# NGjyfCtXmeEXrlNRnnbHxSp6quP0b5TpZ2e0ajUKvaIEwMWTpPdgRCCKkKGqs88z
-# LykzknAIPFAZEU+Dfmph1YBw/5rAEkYlam9/5JSr5UjlbxneggIwh1IXm81cKlbB
-# P1zFyNUWAuNDzVUdo6xS6Dbi15c9av5SKzeSnaBEgf+JZozlxtzo1EPKneHxdKTg
-# WGCySkPa5Np30U6WfC9J1p2Ozo+5ZEMBUvhEXTSr7ywdoIsAVrs/YjDq71Xz3tCP
-# mBvORib3oRPRdqD1hA6/JKweGGFGiOUwsKGrKaGCFM8wghTLBgorBgEEAYI3AwMB
-# MYIUuzCCFLcGCSqGSIb3DQEHAqCCFKgwghSkAgEDMQ0wCwYJYIZIAWUDBAIBMIGJ
+# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCArMl9+WRh2
+# so3PqgaWOa63PfH0LGazsdc/vUfGjD318DANBgkqhkiG9w0BAQEFAASCAgAAZuNo
+# zOqRjVPom8u3AxQzf+Xr0UcYVPBhv4dZE7YqGp4QPGpdjlYs/hG8WmQ8h7ceu7oU
+# 7b/xaae4E1Dk390aCpF5rOgn2TXYwnNXEkX3a3UWXvL6s8s4HGw3hpRmfLBJEi7V
+# //BmNyAeA297N9eQPtKmCeEaN0S8G4DfZ6ozzUuBFahIN8sWAuKPimNwpqs8CEFz
+# ViRGf+SJCeubIiVcN+5F9jhYVqHJAB5JItnwWhEkQsTOwen7337KMUhShE+ZHgCt
+# BIe2+ct+toJFFlByFaHTm3PyDH3mNQtSuZ3rMR9dSTW1+IowHQeUbqjhyhdkTU0P
+# iAxrJIVHBTiIJxl9xFTZElhO9KfCsoG+ZLbBY4VkUxEkSxgQ7Xa5mNjBxcTOqX1s
+# wEhT+5NY1WDYA37VUR1C/d6O3jjUUW4uKlNLPXng3BdAIq3v9+z6cUrrFPhyj37N
+# mmcVsCwrZKuwsmt3Gg6CluEWzPPKQrH/lA7BYxkQ5Pmk0V2FOjKsKfPVsKsuYizq
+# /YSl/klk23kqzyRLCVVTThoU75fN6u9eyQDMHo1znryY3hfDEahftZB3NWlsNfPI
+# jkL8SSLe1ZwNfC7btpkwJ03SLZvxkxPlpQsTH8ksnmfNaH1SwqvsbNeECAmjRC6V
+# xg7XhBeONIVhZA/BwoAo6kutOOq5FmbAXd1A+aGCFM4wghTKBgorBgEEAYI3AwMB
+# MYIUujCCFLYGCSqGSIb3DQEHAqCCFKcwghSjAgEDMQ0wCwYJYIZIAWUDBAIBMIGJ
 # BgsqhkiG9w0BCRABBKB6BHgwdgIBAQYMKwYBBAGCqTABAwYBMDEwDQYJYIZIAWUD
-# BAIBBQAEIJOWmx/U4K7cwRnevMzFR+CaPD/o7JGVqFQ6r+d44SFfAggXz0ySWkj3
-# AhgPMjAyNjExMTcxODM5MjBaMAMCAQECECl4nUGpaFRDvflNzkuCizagghGnMIIE
+# BAIBBQAEIP24JOH4WzkF7tPJxOQTsBswCq2qeU5XRqZkPSA8kcnEAgge20ZOvClu
+# 8BgPMjAyNjExMjkxNTQzNTVaMAMCAQECEAO0T/LXZDwu2Mrx36XlnNugghGnMIIE
 # 8zCCAtugAwIBAgIQVEP4N71a7hgBhHK4XNqO4zANBgkqhkiG9w0BAQsFADByMQsw
 # CQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMxEDAOBgNVBAcMB0hvdXN0b24xETAP
 # BgNVBAoMCFNTTCBDb3JwMS4wLAYDVQQDDCVTU0wuY29tIFRpbWVzdGFtcGluZyBJ
@@ -2460,17 +3247,17 @@ Export-ModuleMember -Function ConvertFrom-PcmJson, Get-PcmValue, Format-PcmDurat
 # rDMtXndUg3qhJL4pA3ZUlo7w5lM5ml+A7ijr/3Gk2v4QRoDeE2ShmTXdHgtqo8L/
 # fT119mYcETycE2NYGRXsBl3N0rzDsHRr8P3TrprqhRrX04iS0P7eQ+lDxgS3yhGn
 # 3OzWGhDt9Gf2x1qe0/qdhFAVOkXxzMZz4Uat6xsAfzX0+/m8GEKW5Ojw/HY+kLvV
-# wzSPOzGCAlcwggJTAgEBMIGGMHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhh
+# wzSPOzGCAlYwggJSAgEBMIGGMHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhh
 # czEQMA4GA1UEBwwHSG91c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMM
 # JVNTTC5jb20gVGltZXN0YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4Y
 # AYRyuFzajuMwCwYJYIZIAWUDBAIBoIIBYDAaBgkqhkiG9w0BCQMxDQYLKoZIhvcN
-# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTExNzE4MzkyMFowKAYJKoZIhvcNAQk0
-# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEIE0W
-# XCUZdT6DkUUh3BJZAPpaoyepSAh06uEf7rEB7r1qMIHIBgsqhkiG9w0BCRACLzGB
+# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTEyOTE1NDM1NVowKAYJKoZIhvcNAQk0
+# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEIEMW
+# YhTVbtELYF0KyCuDYWXZ2xHxwC2CdbTq4hZ9mdoRMIHIBgsqhkiG9w0BCRACLzGB
 # uDCBtTCBsjCBrwQgV0/qF6r6XnxqK5sIyZixc15FCzhzykTmokygkw5j87AwgYow
 # dqR0MHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhhczEQMA4GA1UEBwwHSG91
 # c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMMJVNTTC5jb20gVGltZXN0
 # YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4YAYRyuFzajuMwCgYIKoZI
-# zj0EAwIESDBGAiEAjRM3Ta30nCSYe6l5RwEdyOQNJX/QQgG/2LCVao0tiR4CIQCi
-# ID0FOEtib/NrmUdvHThDmNXOJUsVAqeTHdfNo8RgvQ==
+# zj0EAwIERzBFAiEAtjpQzbpkvgTOECeA0NYLX1kOy4fn+4mcRMLwnBPDeIICIHtV
+# dgcf9BLQrpRpbucVxwFialqY3Xmk19OR7XYlOYxf
 # SIG # End signature block

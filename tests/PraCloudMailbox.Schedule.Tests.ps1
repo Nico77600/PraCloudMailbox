@@ -8,7 +8,7 @@
 .NOTES
     Author  : Nicolas Fabert
 #>
-#Requires -Version 7.5
+#Requires -Version 7.6
 
 BeforeAll {
     . (Join-Path $PSScriptRoot 'GlobalState.ps1')
@@ -43,6 +43,7 @@ BeforeAll {
     $global:ConsoleCaller = [pscustomobject]@{}
     $global:ConsoleCaller | Add-Member -MemberType ScriptMethod -Name ShouldContinue -Value { param($q, $t) $false }
     $global:ConsoleCaller | Add-Member -MemberType ScriptMethod -Name ShouldProcess -Value { param($t, $o) $true }
+    function global:Get-PcmFolderExposure { [pscustomobject]@{ Findings = @(); NotAssessed = @(); Checked = 0; Blocking = @() } }
 
     function script:Set-ScheduleFake {
         <# The synthetic computer: what the directory knows, what Exchange answers, the rights of the domain controller and the tasks of the Task Scheduler. #>
@@ -727,7 +728,7 @@ Describe 'Schedule: nothing is case sensitive, and the options are checked' {
     }
     It 'is in the usage and in the parameters of the entry script' {
         $usage = [IO.File]::ReadAllText((Join-Path $script:Root 'Invoke-PraCloudMailbox.ps1'))
-        $usage | Should -Match 'Give the task: -Action Collect, Check, Convert, Recover or Schedule \(Preview is the default mode\)'
+        $usage | Should -Match 'Give the task: -Action Collect, Check, Convert, Recover, Schedule or Cleanup \(Preview is the default mode\)'
         $command = Get-Command (Join-Path $script:Root 'Invoke-PraCloudMailbox.ps1')
         @($command.Parameters['Action'].Attributes | Where-Object { $_ -is [Management.Automation.ValidateSetAttribute] })[0].ValidValues | Should -Contain 'Schedule'
         $command.Parameters['Credential'].ParameterType | Should -Be ([pscredential])

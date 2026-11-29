@@ -6,37 +6,169 @@
     Five pages: Setup (what this computer can do, run settings), Task (what to do, on which objects), Verify (a preview that must run first, then a typed
     confirmation), Run (the steps of the engine, object by object) and Next steps (what to do now, the command line, the batch ID).
 
-    The console never changes anything itself: every run starts Invoke-PraCloudMailbox.ps1 in a child PowerShell 7.5 or later with its own console, exactly as on the
+    The console never changes anything itself: every run starts Invoke-PraCloudMailbox.ps1 in a child PowerShell 7.6 or later with its own console, exactly as on the
     command line, with the same log, transcript, journal and report. The window follows the run through a file of
     events (PRA_EVENT_FILE, one JSON object per line), asks for a stop with PRA_STOP_FILE (no new object is started, the run ends normally and can be continued) and
     answers the questions of the run (Entra Connect Manual mode) in the answer file of the event. What the operator changes on the Setup page is for that run only: the
     configuration file is never written (a generated copy is passed with -ConfigPath, the original with -BaseConfigPath).
 
-    Runs in PowerShell 7.5 or later with the native Fluent theme of Windows 11 (light or dark). The layout is in PRA.Gui.xaml; the helpers are in PRA.Gui.*.ps1 (data, detection, process, run configuration, views, run).
+    Runs in PowerShell 7.6 or later with the native Fluent theme of Windows 11 (light or dark). The layout is in PRA.Gui.xaml; the helpers are in PRA.Gui.*.ps1 (data, detection, process, run configuration, views, run).
 
 .NOTES
     Author  : Nicolas Fabert
-    Version : 2.1.1
+    Version : 2.2.0
 #>
-#Requires -Version 7.5
+#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 # >>> PRA package integrity bootstrap: identical in every runtime PowerShell file (checked by the tests).
 # It authenticates module\Test-PackageIntegrity.ps1 before running it; there is no unsigned or bypass path.
 & {
     param([Parameter(Mandatory)][string]$PackageRoot)
+    # A reparse point is judged by its tag, not by the attribute. Accepted: the cloud files of OneDrive, data deduplication and WOF (they do not redirect); refused: every tag that
+    # redirects (name-surrogate bit 0x20000000: symbolic links, junctions, mount points), every unknown tag and a tag that cannot be read. The tag is read with FindFirstFileW
+    # (dwReserved0), declared with Reflection.Emit because this runs before the engine exists; a cloud placeholder is not downloaded.
+    function Get-PcmPathReparseTag {
+        param([Parameter(Mandatory)][string]$Path)
+        $api = [AppDomain]::CurrentDomain.GetData('PRA.FindFileApi')
+        if ($null -eq $api) {
+            $module = [Reflection.Emit.AssemblyBuilder]::DefineDynamicAssembly([Reflection.AssemblyName]::new('PraReparseTag'), [Reflection.Emit.AssemblyBuilderAccess]::Run).DefineDynamicModule('PraReparseTag')
+            $native = $module.DefineType('Native', 'Public, Abstract, Sealed')
+            foreach ($call in @(@('FindFirstFileW', [IntPtr], @([string], [IntPtr])), @('FindClose', [bool], @([IntPtr])))) {
+                $method = $native.DefinePInvokeMethod($call[0], 'kernel32.dll', $call[0], 'Public, Static, PinvokeImpl', 'Standard', $call[1], [type[]]$call[2], 'Winapi', 'Unicode')
+                $method.SetImplementationFlags('PreserveSig')
+            }
+            $api = $native.CreateType()
+            [AppDomain]::CurrentDomain.SetData('PRA.FindFileApi', $api)
+        }
+        $full = [IO.Path]::GetFullPath($Path)
+        $full = if ($full.StartsWith('\\?\', [StringComparison]::Ordinal)) { $full } elseif ($full.StartsWith('\\', [StringComparison]::Ordinal)) { '\\?\UNC\' + $full.Substring(2) } else { '\\?\' + $full }
+        $data = [Runtime.InteropServices.Marshal]::AllocHGlobal(592)
+        try {
+            $handle = $api::FindFirstFileW($full, $data)
+            if ($handle -eq [IntPtr]::new(-1)) { throw "the reparse tag cannot be read (Windows error $([Runtime.InteropServices.Marshal]::GetLastSystemError()))" }
+            [void]$api::FindClose($handle)
+            if (([Runtime.InteropServices.Marshal]::ReadInt32($data, 0) -band 0x400) -eq 0) { return $null }
+            return [uint32]([long][Runtime.InteropServices.Marshal]::ReadInt32($data, 36) -band 0xFFFFFFFFL)
+        }
+        finally { [Runtime.InteropServices.Marshal]::FreeHGlobal($data) }
+    }
+    function Get-PcmRefusedReparseTag {
+        param([Parameter(Mandatory)]$Item)
+        if (-not ($Item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $null }
+        try { $tag = [long](Get-PcmPathReparseTag $Item.FullName) } catch { return 'UNREADABLE' }
+        if (-not ($tag -band 0x20000000L) -and ((($tag -band 0xFFFF0FFFL) -eq 0x9000001AL) -or $tag -eq 0x80000013L -or $tag -eq 0x80000017L)) { return $null }
+        return $tag.ToString('X8')
+    }
+    # The publisher is accepted on the pinned thumbprint when only the certificate chain of the signature cannot be built here (an isolated server: no root, no revocation list). The
+    # signature value, the signed digest of the text, the signer and the timestamp token are checked without the chain; the chain, evaluated at the time of the timestamp, may only report an
+    # untrusted root, a partial chain or an unknown revocation status. The timestamp token must verify, cover the signature value and lie within the validity of the signer certificate, which must also be valid now. A changed
+    # text, a changed signature value, another signer, text outside the signature block, a missing or invalid timestamp or any other chain error is refused.
+    function Test-PcmChainOnlySignature {
+        param([Parameter(Mandatory)]$Signature, [Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Thumbprint)
+        $status = [string]$Signature.Status
+        if (-not [string]::Equals($status, 'UnknownError', [StringComparison]::Ordinal)) { return $false }
+        if ($null -eq $Signature.SignerCertificate -or -not [string]::Equals([string]$Signature.SignerCertificate.Thumbprint, $Thumbprint, [StringComparison]::Ordinal) -or $null -eq $Signature.TimeStamperCertificate) { return $false }
+        $chain = $null
+        try {
+            $source = [IO.File]::OpenRead($Path); try { $copy = New-Object IO.MemoryStream; $source.CopyTo($copy); $bytes = $copy.ToArray() } finally { $source.Dispose() }
+            if ($bytes.Length -lt 3 -or $bytes[0] -ne 0xEF -or $bytes[1] -ne 0xBB -or $bytes[2] -ne 0xBF) { return $false }
+            $text = [Text.Encoding]::UTF8.GetString($bytes)
+            $marker = '# SIG # Begin signature block'
+            $endMarker = '# SIG # End signature block'
+            $begin = $text.LastIndexOf($marker, [StringComparison]::Ordinal)
+            $end = $text.LastIndexOf($endMarker, [StringComparison]::Ordinal)
+            if ($begin -lt 2 -or $end -lt $begin) { return $false }
+            $tail = $text.Substring($end)
+            if (-not ([string]::Equals($tail, $endMarker, [StringComparison]::Ordinal) -or [string]::Equals($tail, $endMarker + "`r`n", [StringComparison]::Ordinal))) { return $false }
+            $head = $text.Substring(0, $begin)
+            $lineEnd = if ($head.EndsWith("`r`n", [StringComparison]::Ordinal)) { 2 } elseif ($head.EndsWith("`n", [StringComparison]::Ordinal)) { 1 } else { return $false }
+            $digest = [Security.Cryptography.SHA256]::HashData([Text.Encoding]::Unicode.GetBytes($head.Substring(0, $head.Length - $lineEnd)))
+            $lines = [string[]]($text.Substring($begin + $marker.Length, $end - $begin - $marker.Length) -split "`r?`n")
+            if ($lines.Count -lt 3 -or $lines[0].Length -ne 0 -or $lines[$lines.Count - 1].Length -ne 0) { return $false }
+            $base64 = [Text.StringBuilder]::new()
+            for ($i = 1; $i -lt $lines.Count - 1; $i++) {
+                if (-not $lines[$i].StartsWith('# ', [StringComparison]::Ordinal) -or -not [regex]::IsMatch($lines[$i].Substring(2), '^[A-Za-z0-9+/=]+$')) { return $false }
+                [void]$base64.Append($lines[$i].Substring(2))
+            }
+            $cms = [Security.Cryptography.Pkcs.SignedCms]::new()
+            $cms.Decode([Convert]::FromBase64String($base64.ToString()))
+            $cms.CheckSignature($true)
+            if ($cms.SignerInfos.Count -ne 1 -or -not [string]::Equals($cms.ContentInfo.ContentType.Value, '1.3.6.1.4.1.311.2.1.4', [StringComparison]::Ordinal)) { return $false }
+            $signer = $cms.SignerInfos[0]
+            if (-not [string]::Equals($signer.DigestAlgorithm.Value, '2.16.840.1.101.3.4.2.1', [StringComparison]::Ordinal) -or -not [string]::Equals([string]$signer.Certificate.Thumbprint, $Thumbprint, [StringComparison]::Ordinal)) { return $false }
+            $content = $cms.ContentInfo.Content
+            if ($content.Length -lt 34 -or $content[$content.Length - 34] -ne 0x04 -or $content[$content.Length - 33] -ne 0x20) { return $false }
+            if (-not [Security.Cryptography.CryptographicOperations]::FixedTimeEquals([byte[]]$digest, [byte[]]$content[($content.Length - 32)..($content.Length - 1)])) { return $false }
+            $signatureValue = [byte[]]$signer.GetSignature()
+            $stamp = $null
+            foreach ($attribute in $signer.UnsignedAttributes) {
+                if ($null -ne $stamp -or -not [string]::Equals($attribute.Oid.Value, '1.3.6.1.4.1.311.3.3.1', [StringComparison]::Ordinal)) { continue }
+                foreach ($value in $attribute.Values) {
+                    $token = [Security.Cryptography.Pkcs.SignedCms]::new()
+                    $token.Decode([byte[]]$value.RawData)
+                    $token.CheckSignature($true)
+                    if (-not [string]::Equals($token.ContentInfo.ContentType.Value, '1.2.840.113549.1.9.16.1.4', [StringComparison]::Ordinal)) { return $false }
+                    $info = [System.Formats.Asn1.AsnReader]::new([byte[]]$token.ContentInfo.Content, [System.Formats.Asn1.AsnEncodingRules]::DER).ReadSequence()
+                    [void]$info.ReadInteger()
+                    [void]$info.ReadObjectIdentifier()
+                    $imprint = $info.ReadSequence()
+                    $imprintAlgorithm = $imprint.ReadSequence().ReadObjectIdentifier()
+                    $imprintHash = [byte[]]$imprint.ReadOctetString()
+                    [void]$info.ReadInteger()
+                    $genTime = $info.ReadGeneralizedTime()
+                    if ([string]::Equals($imprintAlgorithm, '2.16.840.1.101.3.4.2.1', [StringComparison]::Ordinal) -and [Security.Cryptography.CryptographicOperations]::FixedTimeEquals($imprintHash, [byte[]][Security.Cryptography.SHA256]::HashData($signatureValue))) { $stamp = $genTime.UtcDateTime; break }
+                }
+            }
+            if ($null -eq $stamp) {
+                foreach ($counter in $signer.CounterSignerInfos) {
+                    $counter.CheckSignature($true)
+                    $counterHash = $null
+                    if ([string]::Equals($counter.DigestAlgorithm.Value, '2.16.840.1.101.3.4.2.1', [StringComparison]::Ordinal)) { $counterHash = [byte[]][Security.Cryptography.SHA256]::HashData($signatureValue) }
+                    elseif ([string]::Equals($counter.DigestAlgorithm.Value, '1.3.14.3.2.26', [StringComparison]::Ordinal)) { $counterHash = [byte[]][Security.Cryptography.SHA1]::HashData($signatureValue) }
+                    if ($null -eq $counterHash) { continue }
+                    $counterDigest = $null
+                    $counterTime = $null
+                    foreach ($attribute in $counter.SignedAttributes) {
+                        if ([string]::Equals($attribute.Oid.Value, '1.2.840.113549.1.9.4', [StringComparison]::Ordinal)) { $counterDigest = [byte[]][System.Formats.Asn1.AsnReader]::new([byte[]]$attribute.Values[0].RawData, [System.Formats.Asn1.AsnEncodingRules]::DER).ReadOctetString() }
+                        elseif ([string]::Equals($attribute.Oid.Value, '1.2.840.113549.1.9.5', [StringComparison]::Ordinal)) { $counterTime = [Security.Cryptography.Pkcs.Pkcs9SigningTime]::new([byte[]]$attribute.Values[0].RawData).SigningTime.ToUniversalTime() }
+                    }
+                    if ($null -ne $counterDigest -and $null -ne $counterTime -and [Security.Cryptography.CryptographicOperations]::FixedTimeEquals($counterDigest, $counterHash)) { $stamp = $counterTime; break }
+                }
+            }
+            if ($null -eq $stamp) { return $false }
+            $stamp = [DateTime]::SpecifyKind([DateTime]$stamp, [DateTimeKind]::Utc)
+            if ($stamp -lt $signer.Certificate.NotBefore.ToUniversalTime() -or $stamp -gt $signer.Certificate.NotAfter.ToUniversalTime()) { return $false }
+            if ([DateTime]::UtcNow -lt $signer.Certificate.NotBefore.ToUniversalTime() -or [DateTime]::UtcNow -gt $signer.Certificate.NotAfter.ToUniversalTime()) { return $false }
+            $chain = [Security.Cryptography.X509Certificates.X509Chain]::new()
+            $chain.ChainPolicy.RevocationMode = [Security.Cryptography.X509Certificates.X509RevocationMode]::Offline
+            $chain.ChainPolicy.VerificationTime = $stamp
+            $chain.ChainPolicy.ExtraStore.AddRange($cms.Certificates)
+            [void]$chain.Build($signer.Certificate)
+            $allowed = [Security.Cryptography.X509Certificates.X509ChainStatusFlags]::UntrustedRoot -bor [Security.Cryptography.X509Certificates.X509ChainStatusFlags]::PartialChain -bor [Security.Cryptography.X509Certificates.X509ChainStatusFlags]::OfflineRevocation -bor [Security.Cryptography.X509Certificates.X509ChainStatusFlags]::RevocationStatusUnknown
+            foreach ($element in $chain.ChainStatus) { if (([int]$element.Status -band (-bnot [int]$allowed)) -ne 0) { return $false } }
+            return $true
+        }
+        catch { return $false }
+        finally { if ($null -ne $chain) { $chain.Dispose() } }
+    }
     $verifier = [IO.Path]::GetFullPath([IO.Path]::Combine($PackageRoot, 'module', 'Test-PackageIntegrity.ps1'))
     $cursor = $verifier
     while ($cursor) {
         $item = Microsoft.PowerShell.Management\Get-Item -LiteralPath $cursor -Force -ErrorAction Stop
-        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Package integrity: reparse point: $cursor" }
+        $refused = Get-PcmRefusedReparseTag $item
+        if ($refused) { throw "Package integrity: reparse point that is not accepted (tag 0x$refused): $cursor" }
         $cursor = [IO.Path]::GetDirectoryName($cursor)
     }
     $signature = Microsoft.PowerShell.Security\Get-AuthenticodeSignature -LiteralPath $verifier -ErrorAction Stop
     if (-not [string]::Equals([string]$signature.Status, 'Valid', [StringComparison]::Ordinal) -or $null -eq $signature.SignerCertificate -or
         -not [string]::Equals([string]$signature.SignerCertificate.Thumbprint, '0F28E442889F17B5F4D251E8F96E7CC6E2C9C6D6', [StringComparison]::Ordinal) -or
         $null -eq $signature.TimeStamperCertificate) {
-        throw 'Package integrity: verifier must have the trusted, timestamped owner signature.'
+        if (-not (Test-PcmChainOnlySignature -Signature $signature -Path $verifier -Thumbprint '0F28E442889F17B5F4D251E8F96E7CC6E2C9C6D6')) { throw 'Package integrity: verifier must have the trusted, timestamped owner signature.' }
+        if ($null -eq [AppDomain]::CurrentDomain.GetData('PRA.ChainOnlyWarned')) {
+            [AppDomain]::CurrentDomain.SetData('PRA.ChainOnlyWarned', $true)
+            Microsoft.PowerShell.Utility\Write-Warning 'Package integrity: the certificate chain of the publisher cannot be built on this computer (no trusted root certificate or no revocation list, as on an isolated server). The signature is valid, the publisher is the expected one, the file is intact and the signature is timestamped, so the package starts. Install the publisher root certificate on this computer to remove this warning.'
+        }
     }
     & $verifier -Root $PackageRoot
 } ([IO.Path]::GetDirectoryName($PSScriptRoot))
@@ -86,7 +218,7 @@ function Test-PcmGuiDarkMode {
 
 function Initialize-PcmGuiTheme {
     <#
-        Loads WPF and applies the native Fluent theme (.NET 9 and later, PowerShell 7.5+), light or dark as Windows (System) or as chosen (Light, Dark). Returns Dark and the application.
+        Loads WPF and applies the native Fluent theme (.NET 9 and later, PowerShell 7.6+), light or dark as Windows (System) or as chosen (Light, Dark). Returns Dark and the application.
     #>
     param([ValidateSet('System', 'Light', 'Dark')][string]$Theme = 'System')
     Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Xaml
@@ -96,7 +228,7 @@ function Initialize-PcmGuiTheme {
         $app.ShutdownMode = [Windows.ShutdownMode]::OnExplicitShutdown
     }
     $property = [Windows.Application].GetProperty('ThemeMode')
-    if (-not $property) { throw 'The console needs PowerShell 7.5 or later (.NET 9, which brings the Fluent theme of Windows). Open it with pwsh.exe 7.5 or later.' }
+    if (-not $property) { throw 'The console needs PowerShell 7.6 or later (.NET 9, which brings the Fluent theme of Windows). Open it with pwsh.exe 7.5 or later.' }
     $dark = [string]::Equals($Theme, 'Dark', [StringComparison]::OrdinalIgnoreCase)
     if ([string]::Equals($Theme, 'System', [StringComparison]::OrdinalIgnoreCase)) { $dark = Test-PcmGuiDarkMode }
     # Light or Dark, never System: without the setting (Windows Server) WPF would pick dark while the window is light.
@@ -340,6 +472,7 @@ function Invoke-PcmGuiDetection {
         $request.ExchangeServer = [string]$config.Exchange.Server
         $request.Snapshot = Get-PcmGuiSnapshotInfo -State $g.State
         $request.Journal = [pscustomobject]@{ Path = [string]$config.Store.JournalPath; Exists = [bool]$g.State.JournalExists; Batches = @($g.State.Batches).Count; Error = [string]$g.State.JournalError }
+        $request.AcceptedHostTopology = [bool](Get-PcmValue (Get-PcmValue $config 'Security' @{}) 'AcceptedHostTopology' $false)
     }
     if ($Refresh) { $request.Refresh = $true; Stop-PcmGuiProbe }
     $g.Detect = & $g.Probe $request
@@ -432,34 +565,55 @@ function Complete-PcmGuiExchangeCheck {
     Update-PcmGuiView
 }
 
+function Test-PcmGuiProbesOff {
+    <# True when Console.NetworkProbes is Off in the configuration (any letter case). #>
+    $g = $script:Gui
+    if (-not $g -or -not $g.State -or -not $g.State.Config) { return $false }
+    $console = Get-PcmGuiValue $g.State.Config 'Console' @{}
+    return (Test-PcmGuiOrdinal ([string](Get-PcmGuiValue $console 'NetworkProbes' 'Auto')) 'Off')
+}
+
 function Add-PcmGuiProbeLight {
     <# Adds the Microsoft 365 light and the Exchange light, starts their tests, and settles the role. Each light is absent where its test cannot apply (a test passes its own probes). #>
     $g = $script:Gui; $d = $g.Detect
-    if ($d.CanCloudBase -and $g.NetProbe -and -not $g.NetResult -and -not $g.NetJob) { Start-PcmGuiNetworkCheck }
-    if ($d.CanCollect -and $g.ExchProbe -and -not $g.ExchResult -and -not $g.ExchJob) { Start-PcmGuiExchangeCheck }
-    $state = if ($d.CanCloudBase -and $g.NetProbe) { Get-PcmGuiNetworkState } else { '' }
-    $exchangeState = if ($d.CanCollect -and $g.ExchProbe) { Get-PcmGuiExchangeState } else { '' }
+    $probesOff = Test-PcmGuiProbesOff
+    if ($probesOff) {
+        Stop-PcmGuiNetworkCheck
+        Stop-PcmGuiExchangeCheck
+    } else {
+        if ($d.CanCloudBase -and $g.NetProbe -and -not $g.NetResult -and -not $g.NetJob) { Start-PcmGuiNetworkCheck }
+        if ($d.CanCollect -and $g.ExchProbe -and -not $g.ExchResult -and -not $g.ExchJob) { Start-PcmGuiExchangeCheck }
+    }
+    $state = if ($probesOff) { '' } elseif ($d.CanCloudBase -and $g.NetProbe) { Get-PcmGuiNetworkState } else { '' }
+    $exchangeState = if ($probesOff) { '' } elseif ($d.CanCollect -and $g.ExchProbe) { Get-PcmGuiExchangeState } else { '' }
     $items = [Collections.Generic.List[object]]::new()
     foreach ($item in @($d.Lights)) { $items.Add($item) }
     if ($g.NetProbe) {
-        $answers = @(if ($g.NetResult) { $g.NetResult.Answers })
-        if ($d.CanCloudBase) { $shown = Get-PcmGuiNetworkLight -State $state -Answers $answers; $status = $shown.Status; $detail = $shown.Detail }
-        else { $status = 'NA'; $detail = 'Not tested: the lights above must be green first.' }
+        if ($probesOff -and $d.CanCloudBase) {
+            $status = 'Info'; $detail = 'Not tested (Console.NetworkProbes is Off in the configuration). The cloud actions still need this computer to reach Microsoft 365.'
+        } elseif ($d.CanCloudBase) {
+            $answers = @(if ($g.NetResult) { $g.NetResult.Answers })
+            $shown = Get-PcmGuiNetworkLight -State $state -Answers $answers; $status = $shown.Status; $detail = $shown.Detail
+        } else { $status = 'NA'; $detail = 'Not tested: the lights above must be green first.' }
         $items.Insert([Math]::Min(2, $items.Count), [ordered]@{ Name = $script:GuiNetLight; Status = $status; Detail = $detail })
     }
     if ($g.ExchProbe) {
-        $shown = Get-PcmGuiExchangeLight -State $exchangeState -Answer $g.ExchResult -Server ([string]$d.ExchangeServer)
+        if ($probesOff -and $d.ExchangeServer) {
+            $shown = @{ Status = 'Info'; Detail = ('Not tested from this window (Console.NetworkProbes is Off in the configuration). Collect opens a remote session to {0} when it runs.' -f [string]$d.ExchangeServer) }
+        } else {
+            $shown = Get-PcmGuiExchangeLight -State $exchangeState -Answer $g.ExchResult -Server ([string]$d.ExchangeServer)
+        }
         $at = $items.Count
         for ($i = 0; $i -lt $items.Count; $i++) { if (Test-PcmGuiOrdinal $items[$i].Name 'Daily Collect') { $at = $i; break } }
         $items.Insert($at, [ordered]@{ Name = $script:GuiExchangeLight; Status = $shown.Status; Detail = $shown.Detail })
     }
     Add-Member -InputObject $d -NotePropertyName Lights -NotePropertyValue $items.ToArray() -Force
     Add-Member -InputObject $d -NotePropertyName Net -NotePropertyValue $state -Force
-    Add-Member -InputObject $d -NotePropertyName Role -NotePropertyValue (Get-PcmGuiRole -Detect $d -Net $(if ($g.NetProbe) { $state } else { 'Ok' }) -Exchange $exchangeState) -Force
+    Add-Member -InputObject $d -NotePropertyName Role -NotePropertyValue (Get-PcmGuiRole -Detect $d -Net $(if ($g.NetProbe -and -not $probesOff) { $state } else { 'Ok' }) -Exchange $exchangeState) -Force
 }
 
 function Test-PcmGuiCanCollect {
-    <# Can this computer run Collect? Not known to be unable: PowerShell 7.5, Exchange.Server set, and Exchange not known to be unreachable. #>
+    <# Can this computer run Collect? Not known to be unable: PowerShell 7.6, Exchange.Server set, and Exchange not known to be unreachable. #>
     $d = $script:Gui.Detect
     if (-not $d -or -not $d.CanCollect) { return $false }
     return (Get-PcmGuiExchangeState) -ne 'Fail'
@@ -483,7 +637,7 @@ function Get-PcmGuiCollectProblem {
     <# Why this computer cannot run Collect (empty when it can). #>
     $d = $script:Gui.Detect
     if (-not $d) { return '' }
-    if (-not $d.CanCloudEngine) { return 'This computer cannot run Collect: it needs PowerShell 7.5 or later (see Setup).' }
+    if (-not $d.CanCloudEngine) { return 'This computer cannot run Collect: it needs PowerShell 7.6 or later (see Setup).' }
     if (-not $d.ExchangeServer) { return 'This computer cannot run Collect: Exchange.Server is not set in the configuration file. Collect reads Exchange through a remote session to that server.' }
     if ((Get-PcmGuiExchangeState) -eq 'Fail') {
         $light = @($d.Lights | Where-Object { Test-PcmGuiOrdinal $_.Name $script:GuiExchangeLight })
@@ -784,11 +938,12 @@ function Show-PcmGuiError {
 }
 
 function Assert-PcmGuiUnder {
-    <# A path reported by the engine is only opened when it is inside the folder of the configuration meant for it (reports, logs). #>
+    <# A path reported by the engine is only opened when its physical location is inside the folder of the configuration meant for it (reports, logs). #>
     param([string]$Path, [string]$Folder)
     if (-not $Path) { return '' }
     if (-not $Folder) { throw 'The configuration is not valid: nothing is opened.' }
-    $full = [IO.Path]::GetFullPath($Path); $root = [IO.Path]::GetFullPath($Folder).TrimEnd('\') + '\'
+    try { $full = Get-PcmPhysicalPath $Path; $root = (Get-PcmPhysicalPath $Folder).TrimEnd('\') + '\' }
+    catch { throw ('Refused: {0} cannot be resolved to its physical location, so nothing is opened.' -f $Path) }
     if (-not $full.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { throw ('Refused: {0} is not inside {1}.' -f $full, $root.TrimEnd('\')) }
     return $full
 }
@@ -802,7 +957,7 @@ function Open-PcmGuiPath {
     $info = New-Object Diagnostics.ProcessStartInfo
     $info.FileName = $Path; $info.UseShellExecute = $true
     try { $null = [Diagnostics.Process]::Start($info) }
-    catch { if (Test-PcmGuiOrdinal $extension '.psd1') { $null = [Diagnostics.Process]::Start('notepad.exe', ('"{0}"' -f $Path)) } else { throw } }
+    catch { if (Test-PcmGuiOrdinal $extension '.psd1') { $null = [Diagnostics.Process]::Start((Join-Path $env:SystemRoot 'notepad.exe'), ('"{0}"' -f $Path)) } else { throw } }
 }
 
 function Get-PcmGuiHook {
@@ -1118,10 +1273,10 @@ Export-ModuleMember -Function Show-PcmGui, New-PcmGuiWindow, New-PcmGuiRequest, 
     Get-PcmGuiGroupInSnapshot, Start-PcmGuiChildProcess, Get-PcmGuiNetworkLight, Get-PcmGuiExchangeLight, Get-PcmGuiSnapshotInfo, Get-PcmGuiSignInLight
 
 # SIG # Begin signature block
-# MIImKgYJKoZIhvcNAQcCoIImGzCCJhcCAQExDzANBglghkgBZQMEAgEFADB5Bgor
+# MIImKQYJKoZIhvcNAQcCoIImGjCCJhYCAQExDzANBglghkgBZQMEAgEFADB5Bgor
 # BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
-# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCA6eQIOi8mkqgOA
-# tQ3cPMhekDmImb/rx8H7dQtu3wGnE6CCDW8wggZyMIIEWqADAgECAghkM1HTxzif
+# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCDMWPc+EIRb0BF8
+# ZipMmEVgubhELZr6QAPqaLcpRoVlcaCCDW8wggZyMIIEWqADAgECAghkM1HTxzif
 # CDANBgkqhkiG9w0BAQsFADB8MQswCQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMx
 # EDAOBgNVBAcMB0hvdXN0b24xGDAWBgNVBAoMD1NTTCBDb3Jwb3JhdGlvbjExMC8G
 # A1UEAwwoU1NMLmNvbSBSb290IENlcnRpZmljYXRpb24gQXV0aG9yaXR5IFJTQTAe
@@ -1193,28 +1348,28 @@ Export-ModuleMember -Function Show-PcmGui, New-PcmGuiWindow, New-PcmGuiRequest, 
 # ULeH38N0Vr83psiJVuBSxQyt5nRVrpYz7FACq5gtXELkyViq/rGOlJKaRrgQ6WWq
 # eoIXqKhVFAdP/jAEm2M8ezoVYsUgPyKY2OcuecV9coulAcxUIUydx6qYiOfsGj5u
 # Dy7l4aYjvB771wkUMzUQwxzcDYXJtMMTaWRe6n9EemR67jc73u5CJyFg3PfA5WR1
-# wZislcdCZuS6MYIYETCCGA0CAQEwgYwweDELMAkGA1UEBhMCVVMxDjAMBgNVBAgM
+# wZislcdCZuS6MYIYEDCCGAwCAQEwgYwweDELMAkGA1UEBhMCVVMxDjAMBgNVBAgM
 # BVRleGFzMRAwDgYDVQQHDAdIb3VzdG9uMREwDwYDVQQKDAhTU0wgQ29ycDE0MDIG
 # A1UEAwwrU1NMLmNvbSBDb2RlIFNpZ25pbmcgSW50ZXJtZWRpYXRlIENBIFJTQSBS
 # MQIQBof4ljXihJpmCqqt2mhAWzANBglghkgBZQMEAgEFAKCBhDAYBgorBgEEAYI3
 # AgEMMQowCKACgAChAoAAMBkGCSqGSIb3DQEJAzEMBgorBgEEAYI3AgEEMBwGCisG
-# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCDbA82uvfVj
-# JxuKZBOXjMXmCGccUR0yqZP75Lju38J1NjANBgkqhkiG9w0BAQEFAASCAgBd7/5+
-# X61X0olhx5hfLyyEjQZ9B5uK0u6CQ2+uJGGe5zXYz4OcdvvBec1xZlfcEfufas9i
-# lCQSzpkQjqZcYPNkf3aEM8py43b/zLyidulvyYR/Gq31B7nJOHS4Mu03zDYaUrK8
-# P/8H/0C915mnnJ1qGTmG5wApSOsJH7ojX8ALuS0GcNZQ4Wfed7jQDxNB9qDr6ipH
-# ucVEwgzQczFBvJZRv4Ebg5ub/b50mP1J8Jqh5KRSkAJF5MD0Tl7WK+kxkjkaYiac
-# mee5mSmZ9zr6b5TuFbVkOT52e7Pg4fL4VyB1S30IRIcQePWms8RVIohZd2yCr9B1
-# nTZ1tEDgT0D3mRerytVTXDVB1MFr2dytShBbhPeCziSVla6UfEIsNpu8CK3LnKow
-# HnyoKdQyyE22Me5ATtMjAvqmcmk/xiexSmJf8hsp6vLporgOdxWV/3MFP8Wl5veX
-# eaYkY3OgumEmPwB3hJUP+BHg65J20TvniY/FGWB5EIH3puc3IK1eH3EL0Ne5OzYg
-# R5hXuIF4iFt1SNEOrOw884y64nrAHo6OCURXfhPHZa4NsWH2B780ZD2OgCfboAUA
-# MLAcpTZQJ0+LI8zBEi9uvVSjylsEFAhQtcdol+0aGABGPJxWon3kJX2g52WqlLUb
-# OsFOj5U17y2Mpt/+ssx8BgUUcoQ20iVL4OTvk6GCFM4wghTKBgorBgEEAYI3AwMB
-# MYIUujCCFLYGCSqGSIb3DQEHAqCCFKcwghSjAgEDMQ0wCwYJYIZIAWUDBAIBMIGJ
+# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCCFuxvkfPug
+# zmsUut3MxH8ph861SbKtpFQCslnyIiRsxzANBgkqhkiG9w0BAQEFAASCAgCuVwAW
+# cxPquLg+wmwIKBPmDxX+ze1BGTGy2vwwJf4vCtkGvqykkmRaNbiKvp3Vgd6+ZuXC
+# p0HOnEBlJaBiPMiOLv3+ZytVPk7LSwq97ec13s/wfRsDwOsoQsShSHa3cplyWry6
+# TdlT0Y7Gm/TVlEQ6DD+dI2i89J4NV23PG/0PNT5Ub9AP+35xvZ7px3RzSw0LbtVd
+# gzVomsgG7Sfjn1dxBEDpRP9cWPfFxm3HN1/yZQ5uh8XJH59ZPhpzyF7TLcrqpanO
+# xDsdc4NE/5XR9TwFTZUMmjUOGcl21YMpdzMKETMapWEUXl6vk6NloFudMzBeWsSN
+# 2R9HhAsH/DFZ1yYjozFXFlRY1wn5uww5Dun+8KFY1vplVJma3aQh+jN9WyLMy+dL
+# oBgmrP8DdDl/FnEhrC4flpkYnYqwWOHYqx7ne3+2Z2hYZTLX9KwvidKPVI66/fy+
+# mVqdNpAWQ60y9jmXgjmEhTeY1FTWf0EMbgO/zvGVszUqMzN2n4ZHP3vwkhdPsRs4
+# TdXe+PD+54bA3JE/Fr9fAaMd0vs/2Bekv1JkGeQRrLqoH+eMkWeCMjsaYq5Rr5e8
+# T4BKU+ZSSWbiC82G9VYUex3p3GEk9/gsH94pukljUYSkBVtPLccv2ciDCJZY0Yux
+# 19ATGWbFWZsAGUsjWizN4DtfmR2tpTXcdNuguKGCFM0wghTJBgorBgEEAYI3AwMB
+# MYIUuTCCFLUGCSqGSIb3DQEHAqCCFKYwghSiAgEDMQ0wCwYJYIZIAWUDBAIBMIGJ
 # BgsqhkiG9w0BCRABBKB6BHgwdgIBAQYMKwYBBAGCqTABAwYBMDEwDQYJYIZIAWUD
-# BAIBBQAEINX0g3a7U4CfQOALzYgS+izaUSIcOTwfB5d1KHRfHAmfAghKF/dnSSRS
-# KhgPMjAyNjExMTcxODM5MjZaMAMCAQECEGM2WU5Ge9OYPmljG9O7DcmgghGnMIIE
+# BAIBBQAEIHQq8Xbn85Xxzpu5KmgdLi4mPZ39mPc0tkDwKLtJ6B7AAghM2qS5a6TG
+# 2RgPMjAyNjExMjkxNTQ0MTVaMAMCAQECEDWXq3Gh22IDwgaj3pm3CaKgghGnMIIE
 # 8zCCAtugAwIBAgIQVEP4N71a7hgBhHK4XNqO4zANBgkqhkiG9w0BAQsFADByMQsw
 # CQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMxEDAOBgNVBAcMB0hvdXN0b24xETAP
 # BgNVBAoMCFNTTCBDb3JwMS4wLAYDVQQDDCVTU0wuY29tIFRpbWVzdGFtcGluZyBJ
@@ -1309,17 +1464,17 @@ Export-ModuleMember -Function Show-PcmGui, New-PcmGuiWindow, New-PcmGuiRequest, 
 # rDMtXndUg3qhJL4pA3ZUlo7w5lM5ml+A7ijr/3Gk2v4QRoDeE2ShmTXdHgtqo8L/
 # fT119mYcETycE2NYGRXsBl3N0rzDsHRr8P3TrprqhRrX04iS0P7eQ+lDxgS3yhGn
 # 3OzWGhDt9Gf2x1qe0/qdhFAVOkXxzMZz4Uat6xsAfzX0+/m8GEKW5Ojw/HY+kLvV
-# wzSPOzGCAlYwggJSAgEBMIGGMHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhh
+# wzSPOzGCAlUwggJRAgEBMIGGMHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhh
 # czEQMA4GA1UEBwwHSG91c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMM
 # JVNTTC5jb20gVGltZXN0YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4Y
 # AYRyuFzajuMwCwYJYIZIAWUDBAIBoIIBYDAaBgkqhkiG9w0BCQMxDQYLKoZIhvcN
-# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTExNzE4MzkyNlowKAYJKoZIhvcNAQk0
-# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEINxc
-# RtMank9WYHzl2BSAtUGsdUtB/g+2ci9Naw0to0lPMIHIBgsqhkiG9w0BCRACLzGB
+# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTEyOTE1NDQxNVowKAYJKoZIhvcNAQk0
+# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEID0w
+# 2YjoXkU3wU/9a53cERvqkkVzm5bFsGupzEjEywH8MIHIBgsqhkiG9w0BCRACLzGB
 # uDCBtTCBsjCBrwQgV0/qF6r6XnxqK5sIyZixc15FCzhzykTmokygkw5j87AwgYow
 # dqR0MHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhhczEQMA4GA1UEBwwHSG91
 # c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMMJVNTTC5jb20gVGltZXN0
 # YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4YAYRyuFzajuMwCgYIKoZI
-# zj0EAwIERzBFAiEAtzhSXQg80+mci4ehPqoRfiUJWdn9lLetn2adR8ROVFACIHmL
-# r8TikYLddqIE9akM0ddkei0n8o1U8bgiH6MoXCJ7
+# zj0EAwIERjBEAiBFWV8PfKHmF/jsclkzfFBsaeJD6nzBfPYUU0c+K9n0DAIgVzIV
+# GFAv4pKi0+Lqfq8iRHJ6Ngl6VwQJL/GLDZdhSwM=
 # SIG # End signature block

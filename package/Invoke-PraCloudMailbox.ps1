@@ -7,28 +7,28 @@
 .DESCRIPTION
     Five actions:
 
-      Collect   Before the disaster (PowerShell 7.5, from any domain-joined server that reaches Exchange.Server with
+      Collect   Before the disaster (PowerShell 7.6, from any domain-joined server that reaches Exchange.Server with
                 Kerberos). Reads the mailboxes in
                 scope, their addresses and GUIDs, the shared mailbox permissions (FullAccess, SendAs,
                 SendOnBehalf) and optionally the contacts and distribution groups, and stores them as a
                 snapshot in the SQLite database (Store.Path). Run it regularly; copy the database to the
                 cloud admin server.
-      Check     On the cloud admin server (PowerShell 7.5). Read-only: for every object of the last snapshot,
+      Check     On the cloud admin server (PowerShell 7.6). Read-only: for every object of the last snapshot,
                 checks its Entra ID object and its Exchange Online recipient, the licences and the app
                 permissions, and tells whether Convert can run. With -Batch it follows a batch instead:
                 it checks that its objects are in the state the batch was meant to give (-Expect) and waits
                 for them, without changing anything.
 
-      Convert   Disaster (PowerShell 7.5). Users: ExchangeGuid cleared, source of authority to the cloud, Exchange
+      Convert   Disaster (PowerShell 7.6). Users: ExchangeGuid cleared, source of authority to the cloud, Exchange
                 plan (licence group, Kiosk plan or direct licence): the Teams storage becomes the mailbox.
                 Shared mailboxes, in waves (Licensing.Shared.Parallel, never using the Licensing.Shared.KeepFree
                 units): temporary licence, shared, retention tag, licence given back, permissions from the snapshot.
                 Every step is journaled (Store.JournalPath) under a batch ID.
-      Recover   Infrastructure rebuilt (PowerShell 7.5). Users: source of authority back to AD, delta sync, Exchange
+      Recover   Infrastructure rebuilt (PowerShell 7.6). Users: source of authority back to AD, delta sync, Exchange
                 plan removed; the cloud mailbox stays as ComponentShared under the case hold (Retention.HoldPolicy).
                 Shared mailboxes: case hold, scheduler paused, identity deleted (the mailbox becomes inactive),
                 deleted permanently, recreated from AD by a delta sync.
-      Schedule  Before the disaster (PowerShell 7.5, in an elevated window, on the computer that runs Collect). Registers the daily Collect as a Windows scheduled task,
+      Schedule  Before the disaster (PowerShell 7.6, in an elevated window, on the computer that runs Collect). Registers the daily Collect as a Windows scheduled task,
                 after proving that its account can run it: a domain user (not SYSTEM, a computer or a managed service account), accepted by Exchange (a remote session, role
                 group View-Only Organization Management) and, on a domain controller, allowed to log on as a batch job. Preview checks and shows what would be registered;
                 Apply registers it (a task of the same name is replaced).
@@ -124,6 +124,15 @@
     cannot prove the file is the one Collect wrote; a Preview and a Check only warn. A batch also keeps the run and the content of the snapshot it was made from: a snapshot that
     is not that one stops the run too, and this switch accepts it. The journal is written by Convert and Recover themselves and is not covered.
 
+.PARAMETER ExpectedFingerprint
+    Check, Convert and Recover. Content fingerprint of the snapshot recorded off-site after Collect (short 20-character form such as 7F3A-91C2-0B5D-E8A4-6C17, or the full
+    64-character SHA-256 hex value; letter case, spaces and dashes are ignored). When the snapshot being read does not match, the run stops with nothing changed. When it matches,
+    the confirmation is recorded in the output, log and report.
+
+.PARAMETER AdVerified
+    Recover (Apply mode). When Recover.RequireAdVerified is $true in the configuration file, confirms that the rebuilt Active Directory forest has been verified against the
+    pre-Recover checklist, without an interactive prompt for the phrase 'AD VERIFIED'. The confirmation, operator account and UTC timestamp are recorded in the log and journal.
+
 .PARAMETER Credential
     Schedule: the domain user account that runs the daily Collect, with its password (Get-Credential). Without it, a Preview does not test the account and an Apply asks for it,
     which needs a window: with -NonInteractive, give -Credential. Windows stores the password for the task; it is never written to the log, the transcript or the report.
@@ -148,12 +157,12 @@
 
 .PARAMETER Gui
     Opens the window: the state of the configuration, the snapshot and the batches, and every action with its
-    preview, a typed confirmation and the progress. It runs this script for each action in a PowerShell 7.5
+    preview, a typed confirmation and the progress. It runs this script for each action in a PowerShell 7.6
     window of its own, so the window and the command line do exactly the same.
 
 .EXAMPLE
     .\Invoke-PraCloudMailbox.ps1 -Gui
-    Opens the window (PowerShell 7.5 or later).
+    Opens the window (PowerShell 7.6 or later).
 
 .EXAMPLE
     pwsh -File .\Invoke-PraCloudMailbox.ps1 -Action Collect
@@ -165,11 +174,11 @@
 
 .EXAMPLE
     .\Invoke-PraCloudMailbox.ps1 -Action Schedule -Mode Apply
-    Elevated PowerShell 7.5 on the Collect computer: asks for the account and its password, checks them, then registers the daily Collect task.
+    Elevated PowerShell 7.6 on the Collect computer: asks for the account and its password, checks them, then registers the daily Collect task.
 
 .EXAMPLE
     pwsh -File .\Invoke-PraCloudMailbox.ps1 -Action Check
-    PowerShell 7.5 or later on the cloud admin server: readiness of every object of the last snapshot.
+    PowerShell 7.6 or later on the cloud admin server: readiness of every object of the last snapshot.
 
 .EXAMPLE
     pwsh -File .\Invoke-PraCloudMailbox.ps1 -Action Convert -Mode Apply
@@ -201,8 +210,8 @@
 
 .NOTES
     Author     : Nicolas Fabert
-    Version    : 2.1.1
-    Requires   : PowerShell 7.5 or later for every action and for the window.
+    Version    : 2.2.0
+    Requires   : PowerShell 7.6 or later for every action and for the window.
                  Collect: a domain-joined computer that reaches Exchange.Server with Kerberos.
                  Schedule: the same computer, in an elevated window.
                  Check, Convert, Recover: Microsoft.Graph.Authentication 2.41.1 or later, ExchangeOnlineManagement 3.10.1 or later.
@@ -212,7 +221,7 @@
 #Requires -Version 7.5
 [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'High', DefaultParameterSetName = 'Run')]
 param(
-    [Parameter(ParameterSetName = 'Run')][ValidateSet('Collect','Check','Convert','Recover','Schedule')][string]$Action,
+    [Parameter(ParameterSetName = 'Run')][ValidateSet('Collect','Check','Convert','Recover','Schedule','Cleanup')][string]$Action,
     [Parameter(ParameterSetName = 'Run')][ValidateSet('Preview','Apply')][string]$Mode = 'Preview',
     [Parameter(ParameterSetName = 'Run')][string]$Identity,
     [Parameter(ParameterSetName = 'Run')][Alias('IdentityPath')][string]$CsvPath,
@@ -226,6 +235,10 @@ param(
     [Parameter(ParameterSetName = 'Run')][switch]$Once,
 [Parameter(ParameterSetName = 'Run')][switch]$ResolveOnly,
     [Parameter(ParameterSetName = 'Run')][switch]$AcceptUnverifiedSnapshot,
+    [Parameter(ParameterSetName = 'Run')][string]$ExpectedFingerprint,
+    [Parameter(ParameterSetName = 'Run')][switch]$AdVerified,
+    [Parameter(ParameterSetName = 'Run')][switch]$TestRestore,
+    [Parameter(ParameterSetName = 'Run')][switch]$AllowBelowMinimumHistory,
     [Parameter(ParameterSetName = 'Run')][pscredential]$Credential,
     [Parameter(ParameterSetName = 'Run')][string]$At,
     [string]$ConfigPath,
@@ -238,22 +251,172 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [version]'7.6') {
+    $psMsg = 'PowerShell {0} is no longer supported: install PowerShell 7.6 or later (https://aka.ms/powershell) and run the same command again.' -f $PSVersionTable.PSVersion
+    try {
+        $fallbackLogDir = [IO.Path]::Combine($PSScriptRoot, 'logs')
+        if (-not [IO.Directory]::Exists($fallbackLogDir)) { [void][IO.Directory]::CreateDirectory($fallbackLogDir) }
+        $fallbackLog = [IO.Path]::Combine($fallbackLogDir, 'PraCloudMailbox-engine.log')
+        $stamp = [datetime]::UtcNow.ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
+        $line = "{0} [ERROR] {1}`r`n" -f $stamp, $psMsg
+        [IO.File]::AppendAllText($fallbackLog, $line, (New-Object Text.UTF8Encoding($false)))
+    } catch { $null = $_ }
+    try {
+        if ([Diagnostics.EventLog]::SourceExists('PraCloudMailbox')) {
+            [Diagnostics.EventLog]::WriteEntry('PraCloudMailbox', $psMsg, [Diagnostics.EventLogEntryType]::Error, 5400)
+        }
+    } catch { $null = $_ }
+    Write-Error $psMsg -ErrorAction Continue
+    exit 1
+}
 # >>> PRA package integrity bootstrap: identical in every runtime PowerShell file (checked by the tests).
 # It authenticates module\Test-PackageIntegrity.ps1 before running it; there is no unsigned or bypass path.
 & {
     param([Parameter(Mandatory)][string]$PackageRoot)
+    # A reparse point is judged by its tag, not by the attribute. Accepted: the cloud files of OneDrive, data deduplication and WOF (they do not redirect); refused: every tag that
+    # redirects (name-surrogate bit 0x20000000: symbolic links, junctions, mount points), every unknown tag and a tag that cannot be read. The tag is read with FindFirstFileW
+    # (dwReserved0), declared with Reflection.Emit because this runs before the engine exists; a cloud placeholder is not downloaded.
+    function Get-PcmPathReparseTag {
+        param([Parameter(Mandatory)][string]$Path)
+        $api = [AppDomain]::CurrentDomain.GetData('PRA.FindFileApi')
+        if ($null -eq $api) {
+            $module = [Reflection.Emit.AssemblyBuilder]::DefineDynamicAssembly([Reflection.AssemblyName]::new('PraReparseTag'), [Reflection.Emit.AssemblyBuilderAccess]::Run).DefineDynamicModule('PraReparseTag')
+            $native = $module.DefineType('Native', 'Public, Abstract, Sealed')
+            foreach ($call in @(@('FindFirstFileW', [IntPtr], @([string], [IntPtr])), @('FindClose', [bool], @([IntPtr])))) {
+                $method = $native.DefinePInvokeMethod($call[0], 'kernel32.dll', $call[0], 'Public, Static, PinvokeImpl', 'Standard', $call[1], [type[]]$call[2], 'Winapi', 'Unicode')
+                $method.SetImplementationFlags('PreserveSig')
+            }
+            $api = $native.CreateType()
+            [AppDomain]::CurrentDomain.SetData('PRA.FindFileApi', $api)
+        }
+        $full = [IO.Path]::GetFullPath($Path)
+        $full = if ($full.StartsWith('\\?\', [StringComparison]::Ordinal)) { $full } elseif ($full.StartsWith('\\', [StringComparison]::Ordinal)) { '\\?\UNC\' + $full.Substring(2) } else { '\\?\' + $full }
+        $data = [Runtime.InteropServices.Marshal]::AllocHGlobal(592)
+        try {
+            $handle = $api::FindFirstFileW($full, $data)
+            if ($handle -eq [IntPtr]::new(-1)) { throw "the reparse tag cannot be read (Windows error $([Runtime.InteropServices.Marshal]::GetLastSystemError()))" }
+            [void]$api::FindClose($handle)
+            if (([Runtime.InteropServices.Marshal]::ReadInt32($data, 0) -band 0x400) -eq 0) { return $null }
+            return [uint32]([long][Runtime.InteropServices.Marshal]::ReadInt32($data, 36) -band 0xFFFFFFFFL)
+        }
+        finally { [Runtime.InteropServices.Marshal]::FreeHGlobal($data) }
+    }
+    function Get-PcmRefusedReparseTag {
+        param([Parameter(Mandatory)]$Item)
+        if (-not ($Item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $null }
+        try { $tag = [long](Get-PcmPathReparseTag $Item.FullName) } catch { return 'UNREADABLE' }
+        if (-not ($tag -band 0x20000000L) -and ((($tag -band 0xFFFF0FFFL) -eq 0x9000001AL) -or $tag -eq 0x80000013L -or $tag -eq 0x80000017L)) { return $null }
+        return $tag.ToString('X8')
+    }
+    # The publisher is accepted on the pinned thumbprint when only the certificate chain of the signature cannot be built here (an isolated server: no root, no revocation list). The
+    # signature value, the signed digest of the text, the signer and the timestamp token are checked without the chain; the chain, evaluated at the time of the timestamp, may only report an
+    # untrusted root, a partial chain or an unknown revocation status. The timestamp token must verify, cover the signature value and lie within the validity of the signer certificate, which must also be valid now. A changed
+    # text, a changed signature value, another signer, text outside the signature block, a missing or invalid timestamp or any other chain error is refused.
+    function Test-PcmChainOnlySignature {
+        param([Parameter(Mandatory)]$Signature, [Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Thumbprint)
+        $status = [string]$Signature.Status
+        if (-not [string]::Equals($status, 'UnknownError', [StringComparison]::Ordinal)) { return $false }
+        if ($null -eq $Signature.SignerCertificate -or -not [string]::Equals([string]$Signature.SignerCertificate.Thumbprint, $Thumbprint, [StringComparison]::Ordinal) -or $null -eq $Signature.TimeStamperCertificate) { return $false }
+        $chain = $null
+        try {
+            $source = [IO.File]::OpenRead($Path); try { $copy = New-Object IO.MemoryStream; $source.CopyTo($copy); $bytes = $copy.ToArray() } finally { $source.Dispose() }
+            if ($bytes.Length -lt 3 -or $bytes[0] -ne 0xEF -or $bytes[1] -ne 0xBB -or $bytes[2] -ne 0xBF) { return $false }
+            $text = [Text.Encoding]::UTF8.GetString($bytes)
+            $marker = '# SIG # Begin signature block'
+            $endMarker = '# SIG # End signature block'
+            $begin = $text.LastIndexOf($marker, [StringComparison]::Ordinal)
+            $end = $text.LastIndexOf($endMarker, [StringComparison]::Ordinal)
+            if ($begin -lt 2 -or $end -lt $begin) { return $false }
+            $tail = $text.Substring($end)
+            if (-not ([string]::Equals($tail, $endMarker, [StringComparison]::Ordinal) -or [string]::Equals($tail, $endMarker + "`r`n", [StringComparison]::Ordinal))) { return $false }
+            $head = $text.Substring(0, $begin)
+            $lineEnd = if ($head.EndsWith("`r`n", [StringComparison]::Ordinal)) { 2 } elseif ($head.EndsWith("`n", [StringComparison]::Ordinal)) { 1 } else { return $false }
+            $digest = [Security.Cryptography.SHA256]::HashData([Text.Encoding]::Unicode.GetBytes($head.Substring(0, $head.Length - $lineEnd)))
+            $lines = [string[]]($text.Substring($begin + $marker.Length, $end - $begin - $marker.Length) -split "`r?`n")
+            if ($lines.Count -lt 3 -or $lines[0].Length -ne 0 -or $lines[$lines.Count - 1].Length -ne 0) { return $false }
+            $base64 = [Text.StringBuilder]::new()
+            for ($i = 1; $i -lt $lines.Count - 1; $i++) {
+                if (-not $lines[$i].StartsWith('# ', [StringComparison]::Ordinal) -or -not [regex]::IsMatch($lines[$i].Substring(2), '^[A-Za-z0-9+/=]+$')) { return $false }
+                [void]$base64.Append($lines[$i].Substring(2))
+            }
+            $cms = [Security.Cryptography.Pkcs.SignedCms]::new()
+            $cms.Decode([Convert]::FromBase64String($base64.ToString()))
+            $cms.CheckSignature($true)
+            if ($cms.SignerInfos.Count -ne 1 -or -not [string]::Equals($cms.ContentInfo.ContentType.Value, '1.3.6.1.4.1.311.2.1.4', [StringComparison]::Ordinal)) { return $false }
+            $signer = $cms.SignerInfos[0]
+            if (-not [string]::Equals($signer.DigestAlgorithm.Value, '2.16.840.1.101.3.4.2.1', [StringComparison]::Ordinal) -or -not [string]::Equals([string]$signer.Certificate.Thumbprint, $Thumbprint, [StringComparison]::Ordinal)) { return $false }
+            $content = $cms.ContentInfo.Content
+            if ($content.Length -lt 34 -or $content[$content.Length - 34] -ne 0x04 -or $content[$content.Length - 33] -ne 0x20) { return $false }
+            if (-not [Security.Cryptography.CryptographicOperations]::FixedTimeEquals([byte[]]$digest, [byte[]]$content[($content.Length - 32)..($content.Length - 1)])) { return $false }
+            $signatureValue = [byte[]]$signer.GetSignature()
+            $stamp = $null
+            foreach ($attribute in $signer.UnsignedAttributes) {
+                if ($null -ne $stamp -or -not [string]::Equals($attribute.Oid.Value, '1.3.6.1.4.1.311.3.3.1', [StringComparison]::Ordinal)) { continue }
+                foreach ($value in $attribute.Values) {
+                    $token = [Security.Cryptography.Pkcs.SignedCms]::new()
+                    $token.Decode([byte[]]$value.RawData)
+                    $token.CheckSignature($true)
+                    if (-not [string]::Equals($token.ContentInfo.ContentType.Value, '1.2.840.113549.1.9.16.1.4', [StringComparison]::Ordinal)) { return $false }
+                    $info = [System.Formats.Asn1.AsnReader]::new([byte[]]$token.ContentInfo.Content, [System.Formats.Asn1.AsnEncodingRules]::DER).ReadSequence()
+                    [void]$info.ReadInteger()
+                    [void]$info.ReadObjectIdentifier()
+                    $imprint = $info.ReadSequence()
+                    $imprintAlgorithm = $imprint.ReadSequence().ReadObjectIdentifier()
+                    $imprintHash = [byte[]]$imprint.ReadOctetString()
+                    [void]$info.ReadInteger()
+                    $genTime = $info.ReadGeneralizedTime()
+                    if ([string]::Equals($imprintAlgorithm, '2.16.840.1.101.3.4.2.1', [StringComparison]::Ordinal) -and [Security.Cryptography.CryptographicOperations]::FixedTimeEquals($imprintHash, [byte[]][Security.Cryptography.SHA256]::HashData($signatureValue))) { $stamp = $genTime.UtcDateTime; break }
+                }
+            }
+            if ($null -eq $stamp) {
+                foreach ($counter in $signer.CounterSignerInfos) {
+                    $counter.CheckSignature($true)
+                    $counterHash = $null
+                    if ([string]::Equals($counter.DigestAlgorithm.Value, '2.16.840.1.101.3.4.2.1', [StringComparison]::Ordinal)) { $counterHash = [byte[]][Security.Cryptography.SHA256]::HashData($signatureValue) }
+                    elseif ([string]::Equals($counter.DigestAlgorithm.Value, '1.3.14.3.2.26', [StringComparison]::Ordinal)) { $counterHash = [byte[]][Security.Cryptography.SHA1]::HashData($signatureValue) }
+                    if ($null -eq $counterHash) { continue }
+                    $counterDigest = $null
+                    $counterTime = $null
+                    foreach ($attribute in $counter.SignedAttributes) {
+                        if ([string]::Equals($attribute.Oid.Value, '1.2.840.113549.1.9.4', [StringComparison]::Ordinal)) { $counterDigest = [byte[]][System.Formats.Asn1.AsnReader]::new([byte[]]$attribute.Values[0].RawData, [System.Formats.Asn1.AsnEncodingRules]::DER).ReadOctetString() }
+                        elseif ([string]::Equals($attribute.Oid.Value, '1.2.840.113549.1.9.5', [StringComparison]::Ordinal)) { $counterTime = [Security.Cryptography.Pkcs.Pkcs9SigningTime]::new([byte[]]$attribute.Values[0].RawData).SigningTime.ToUniversalTime() }
+                    }
+                    if ($null -ne $counterDigest -and $null -ne $counterTime -and [Security.Cryptography.CryptographicOperations]::FixedTimeEquals($counterDigest, $counterHash)) { $stamp = $counterTime; break }
+                }
+            }
+            if ($null -eq $stamp) { return $false }
+            $stamp = [DateTime]::SpecifyKind([DateTime]$stamp, [DateTimeKind]::Utc)
+            if ($stamp -lt $signer.Certificate.NotBefore.ToUniversalTime() -or $stamp -gt $signer.Certificate.NotAfter.ToUniversalTime()) { return $false }
+            if ([DateTime]::UtcNow -lt $signer.Certificate.NotBefore.ToUniversalTime() -or [DateTime]::UtcNow -gt $signer.Certificate.NotAfter.ToUniversalTime()) { return $false }
+            $chain = [Security.Cryptography.X509Certificates.X509Chain]::new()
+            $chain.ChainPolicy.RevocationMode = [Security.Cryptography.X509Certificates.X509RevocationMode]::Offline
+            $chain.ChainPolicy.VerificationTime = $stamp
+            $chain.ChainPolicy.ExtraStore.AddRange($cms.Certificates)
+            [void]$chain.Build($signer.Certificate)
+            $allowed = [Security.Cryptography.X509Certificates.X509ChainStatusFlags]::UntrustedRoot -bor [Security.Cryptography.X509Certificates.X509ChainStatusFlags]::PartialChain -bor [Security.Cryptography.X509Certificates.X509ChainStatusFlags]::OfflineRevocation -bor [Security.Cryptography.X509Certificates.X509ChainStatusFlags]::RevocationStatusUnknown
+            foreach ($element in $chain.ChainStatus) { if (([int]$element.Status -band (-bnot [int]$allowed)) -ne 0) { return $false } }
+            return $true
+        }
+        catch { return $false }
+        finally { if ($null -ne $chain) { $chain.Dispose() } }
+    }
     $verifier = [IO.Path]::GetFullPath([IO.Path]::Combine($PackageRoot, 'module', 'Test-PackageIntegrity.ps1'))
     $cursor = $verifier
     while ($cursor) {
         $item = Microsoft.PowerShell.Management\Get-Item -LiteralPath $cursor -Force -ErrorAction Stop
-        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Package integrity: reparse point: $cursor" }
+        $refused = Get-PcmRefusedReparseTag $item
+        if ($refused) { throw "Package integrity: reparse point that is not accepted (tag 0x$refused): $cursor" }
         $cursor = [IO.Path]::GetDirectoryName($cursor)
     }
     $signature = Microsoft.PowerShell.Security\Get-AuthenticodeSignature -LiteralPath $verifier -ErrorAction Stop
     if (-not [string]::Equals([string]$signature.Status, 'Valid', [StringComparison]::Ordinal) -or $null -eq $signature.SignerCertificate -or
         -not [string]::Equals([string]$signature.SignerCertificate.Thumbprint, '0F28E442889F17B5F4D251E8F96E7CC6E2C9C6D6', [StringComparison]::Ordinal) -or
         $null -eq $signature.TimeStamperCertificate) {
-        throw 'Package integrity: verifier must have the trusted, timestamped owner signature.'
+        if (-not (Test-PcmChainOnlySignature -Signature $signature -Path $verifier -Thumbprint '0F28E442889F17B5F4D251E8F96E7CC6E2C9C6D6')) { throw 'Package integrity: verifier must have the trusted, timestamped owner signature.' }
+        if ($null -eq [AppDomain]::CurrentDomain.GetData('PRA.ChainOnlyWarned')) {
+            [AppDomain]::CurrentDomain.SetData('PRA.ChainOnlyWarned', $true)
+            Microsoft.PowerShell.Utility\Write-Warning 'Package integrity: the certificate chain of the publisher cannot be built on this computer (no trusted root certificate or no revocation list, as on an isolated server). The signature is valid, the publisher is the expected one, the file is intact and the signature is timestamped, so the package starts. Install the publisher root certificate on this computer to remove this warning.'
+        }
     }
     & $verifier -Root $PackageRoot
 } $PSScriptRoot
@@ -281,12 +444,12 @@ foreach ($parameterInfo in $MyInvocation.MyCommand.Parameters.Values) {
 # -Action is not Mandatory on purpose: PowerShell would ask for it with a prompt, and a scheduled or unattended run (no console, no keyboard) would wait for
 # an answer forever. A missing -Action stops at once, with the usage.
 if (-not $Action -and -not $Gui) {
-    Write-Error -ErrorAction Continue -Message ('-Action is missing: nothing was done. Give the task: -Action Collect, Check, Convert, Recover or Schedule (Preview is the default mode). Example: .\Invoke-PraCloudMailbox.ps1 -Action Check. For the window: -Gui. Help: Get-Help .\Invoke-PraCloudMailbox.ps1 -Full.')
+    Write-Error -ErrorAction Continue -Message ('-Action is missing: nothing was done. Give the task: -Action Collect, Check, Convert, Recover, Schedule or Cleanup (Preview is the default mode). Example: .\Invoke-PraCloudMailbox.ps1 -Action Check. For the window: -Gui. Help: Get-Help .\Invoke-PraCloudMailbox.ps1 -Full.')
     exit 1
 }
 
-if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [version]'7.5') {
-    Write-Error 'PRA Cloud Mailbox runs in PowerShell 7.5 or later (pwsh.exe), for every action and for the window. Windows PowerShell 5.1 is not supported: open PowerShell 7 and run the same command.' -ErrorAction Continue
+if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [version]'7.6') {
+    Write-Error 'PRA Cloud Mailbox runs in PowerShell 7.6 or later (pwsh.exe), for every action and for the window. Windows PowerShell 5.1 and PowerShell 7.6 are not supported: open PowerShell 7.6 or later and run the same command.' -ErrorAction Continue
     exit 1
 }
 
@@ -349,7 +512,9 @@ $context = @{
     BatchId = ''; SnapshotLabel = ''; NextSteps = @(); Journal = $null
     Approval = $null; ConfirmPreference = [string]$ConfirmPreference; FallbackNext = @(); NextOnFailure = $false; NoChangeMade = $false; Cancelled = $false
     SkippedMembers = (New-Object 'Collections.Generic.List[string]'); ObjectsText = ''; ConfigOverrides = @(); GroupTarget = $null; LeftForLater = 0
-    CloudDescription = ''; GlobalReportPath = ''; SnapshotCheck = ''; AcceptUnverifiedSnapshot = [bool]$AcceptUnverifiedSnapshot
+    CloudDescription = ''; GlobalReportPath = ''; SnapshotCheck = ''; SnapshotAuth = ''; AcceptUnverifiedSnapshot = [bool]$AcceptUnverifiedSnapshot
+    ExpectedFingerprint = [string]$ExpectedFingerprint; SnapshotFingerprint = ''; SnapshotFingerprintDisplay = ''; SnapshotFingerprintReport = ''; AdVerified = [bool]$AdVerified
+    RestoreTestStatus = ''
 }
 $context.Approval = New-PcmApprovalCallback $caller $context
 # The next steps proposed when the time limit of the calls to Microsoft 365 has to end the run at once (a call that cannot be interrupted): asked by the time limit, never by the run.
@@ -368,7 +533,9 @@ function Get-PcmPlanTitle {
     switch ($Action) {
         'Collect' { return @('Exchange on-premises connection', 'Mailboxes in scope', 'Shared mailbox permissions', 'Contacts and distribution groups', 'Target groups', 'Saving the snapshot') }
         'Schedule' { return @('Configuration', 'Account', 'Exchange access', 'Batch logon right', 'Scheduled task') }
+        'Cleanup' { return @('Inventory and minimum history', 'Plan and confirmation', 'Cleanup') }
         'Check' {
+            if ([bool](Get-Variable -Name TestRestore -ValueOnly -ErrorAction SilentlyContinue)) { return @('Protected backup restore test') }
             if ($ResolveOnly) { return @('Collect snapshot') }
             if ($Batch) { return @('Batch journal', 'Collect snapshot', 'Microsoft 365 connection', 'Follow-up of the batch') }
             return @('Collect snapshot', 'Microsoft 365 connection', 'Tenant prerequisites', 'Objects')
@@ -520,12 +687,35 @@ function Test-PcmRunOption {
     if ($Action -eq 'Collect') {
         if ($CsvPath -or $SearchBase -or $Group -or $MaxObjects -gt 0) { throw '-CsvPath, -SearchBase, -Group and -MaxObjects are for Check, Convert and Recover. Collect reads the scope of the configuration (Scope.Mode, Collect.TargetGroups), or one object with -Identity.' }
         if ($Expect -or $Once) { throw '-Expect and -Once are for Check with -Batch.' }
+        if ($script:BoundOptions -contains 'ExpectedFingerprint') { throw '-ExpectedFingerprint is for Check, Convert and Recover: it compares the snapshot being read with the content fingerprint recorded after Collect.' }
     }
     if (Test-PcmSameText $Action 'Schedule') {
-        $notUsed = @(@('Identity', 'CsvPath', 'SearchBase', 'Group', 'MaxObjects', 'Scope', 'Snapshot', 'Batch', 'Expect', 'Once', 'ResolveOnly', 'AcceptUnverifiedSnapshot') | Where-Object { $script:BoundOptions -contains $_ })
+        $notUsed = @(@('Identity', 'CsvPath', 'SearchBase', 'Group', 'MaxObjects', 'Scope', 'Snapshot', 'Batch', 'Expect', 'Once', 'ResolveOnly', 'AcceptUnverifiedSnapshot', 'ExpectedFingerprint', 'AdVerified', 'TestRestore', 'AllowBelowMinimumHistory') | Where-Object { $script:BoundOptions -contains $_ })
         if ($notUsed.Count) { throw ('-{0} {1} not used by Schedule, which only registers the daily Collect task. Schedule takes -Mode, -Credential, -At, -ConfigPath and -Force.' -f ($notUsed -join ', -'), $(if ($notUsed.Count -gt 1) { 'are' } else { 'is' })) }
     }
     elseif (($script:BoundOptions -contains 'Credential') -or ($script:BoundOptions -contains 'At')) { throw '-Credential and -At are for Schedule, which registers the daily Collect task.' }
+    if (Test-PcmSameText $Action 'Cleanup') {
+        $notUsed = @(@('Identity', 'CsvPath', 'SearchBase', 'Group', 'MaxObjects', 'Scope', 'Snapshot', 'Batch', 'Expect', 'Once', 'ResolveOnly', 'AcceptUnverifiedSnapshot', 'ExpectedFingerprint', 'AdVerified', 'TestRestore', 'Credential', 'At') | Where-Object { $script:BoundOptions -contains $_ })
+        if ($notUsed.Count) { throw ('-{0} {1} not used by Cleanup. Cleanup takes -Mode, -AllowBelowMinimumHistory and -ConfigPath.' -f ($notUsed -join ', -'), $(if ($notUsed.Count -gt 1) { 'are' } else { 'is' })) }
+    }
+    if (($script:BoundOptions -contains 'AllowBelowMinimumHistory') -and -not (Test-PcmSameText $Action 'Cleanup')) {
+        throw '-AllowBelowMinimumHistory is for Cleanup: it allows a configured Cleanup.MinGenerations or Cleanup.MinDays below the 10-copy / 90-day floor.'
+    }
+    if (($script:BoundOptions -contains 'TestRestore') -and (-not (Test-PcmSameText $Action 'Check') -or $Batch -or $ResolveOnly)) {
+        throw '-TestRestore is for Check (without -Batch or -ResolveOnly): it decrypts the newest .pcmenc backup copy into a private temporary folder and verifies its content fingerprint.'
+    }
+    if (($script:BoundOptions -contains 'AdVerified') -and -not (Test-PcmSameText $Action 'Recover')) {
+        throw '-AdVerified is for Recover: it records your confirmation that the rebuilt Active Directory forest was verified before rollback.'
+    }
+    if ($script:BoundOptions -contains 'ExpectedFingerprint') {
+        $fpText = [string](Get-Variable -Name ExpectedFingerprint -ValueOnly -ErrorAction SilentlyContinue)
+        if ([string]::IsNullOrWhiteSpace($fpText)) { throw '-ExpectedFingerprint is empty: give the 20-character short fingerprint or the full 64-character SHA-256 hex digest, or leave the option out.' }
+        if ($fpText -match '[\x00-\x1f]') { throw '-ExpectedFingerprint holds a control character (a pasted line break is the usual cause): retype it.' }
+        $fpClean = $fpText -replace '[\s-]+', ''
+        if ($fpClean -notmatch '^[0-9a-fA-F]{20}\z|^[0-9a-fA-F]{64}\z') {
+            throw '-ExpectedFingerprint must be the 20-character short fingerprint (for example 7F3A-91C2-0B5D-E8A4-6C17) or the full 64-character SHA-256 hex digest (letter case, spaces and dashes are ignored).'
+        }
+    }
     if ($ResolveOnly -and -not ((Test-PcmSameText $Action 'Check') -and $Group -and -not $Batch)) { throw '-ResolveOnly is for Check with -Group (Check -Group <name> -ResolveOnly): it only says which group is meant and how many members it has.' }
     if (($Expect -or $Once) -and -not ((Test-PcmSameText $Action 'Check') -and $Batch)) { throw '-Expect and -Once are for Check with -Batch: they follow a batch that Convert or Recover started (Check -Batch <id>).' }
 }
@@ -787,6 +977,9 @@ function Get-PcmCommandLine {
         if ($MaxObjects -gt 0) { $parts += "-MaxObjects $MaxObjects" }
         if ($Snapshot -gt 0 -and -not $BatchId -and -not (Test-PcmSameText $ActionName 'Recover')) { $parts += "-Snapshot $Snapshot" }
         if ([bool](Get-PcmValue $context 'AcceptUnverifiedSnapshot' $false) -and -not (Test-PcmSameText $ActionName 'Collect')) { $parts += '-AcceptUnverifiedSnapshot' }
+        $expectedFp = [string](Get-PcmValue $context 'ExpectedFingerprint' '')
+        if ($expectedFp -and -not (Test-PcmSameText $ActionName 'Collect') -and -not (Test-PcmSameText $ActionName 'Schedule')) { $parts += ('-ExpectedFingerprint ' + (ConvertTo-PcmLiteral $expectedFp)) }
+        if ([bool](Get-PcmValue $context 'AdVerified' $false) -and (Test-PcmSameText $ActionName 'Recover')) { $parts += '-AdVerified' }
     }
     # Follow-up of a batch (Check -Batch): the state expected, and the single look when it was asked for.
     if ((Test-PcmSameText $ActionName 'Check') -and $BatchId) {
@@ -797,7 +990,7 @@ function Get-PcmCommandLine {
     # The time of a Schedule, when it was typed.
     if ((Test-PcmSameText $ActionName 'Schedule') -and $At) { $parts += $(if ($At -match '^[0-9]{1,2}:[0-9]{2}$') { "-At $At" } else { '-At ' + (ConvertTo-PcmLiteral $At) }) }
     # On another server (the cloud admin server, after a Collect) the configuration file is that server's own: -ConfigPath is not repeated.
-    if ($script:ConfigPathBound -and -not $OtherServer) { $parts += ('-ConfigPath ' + (ConvertTo-PcmLiteral (Resolve-PcmPath $(if ($BaseConfigPath) { $BaseConfigPath } else { $ConfigPath }) 'ConfigPath' $(if ($root) { $root } else { (Get-Location).Path })))) }
+    if ([bool](Get-Variable -Name ConfigPathBound -Scope Script -ValueOnly -ErrorAction SilentlyContinue) -and -not $OtherServer) { $parts += ('-ConfigPath ' + (ConvertTo-PcmLiteral (Resolve-PcmPath $(if ($BaseConfigPath) { $BaseConfigPath } else { $ConfigPath }) 'ConfigPath' $(if ($root) { $root } else { (Get-Location).Path })))) }
     return ($parts -join ' ')
 }
 
@@ -896,7 +1089,7 @@ function Get-PcmCollectSizeProblem {
     if ([IO.File]::Exists($config.Store.Path)) {
         $connection = $null
         try {
-            $connection = Open-PcmStore -Path $config.Store.Path -Root $context.Root -ReadOnly
+            $connection = Open-PcmStore -Path $config.Store.Path -Root $context.Root -ReadOnly -RefuseForeignObjects ([bool](Get-PcmValue $config.Store 'RefuseForeignObjects' $true))
             $now = $ScopeJson | ConvertFrom-PcmJson
             $oneObject = [bool][string](Get-PcmValue $now 'Identity' '')
             foreach ($row in @(if (-not $oneObject) { Invoke-PcmSql $connection "SELECT id, scope_json, counts_json FROM snapshot WHERE status = 'Complete' ORDER BY id DESC LIMIT 50" -As Rows })) {
@@ -925,6 +1118,74 @@ function Get-PcmCollectSizeProblem {
         }
     }
     return ''
+}
+
+function Get-PcmCollectCoverageWarning {
+    <#
+    Compares the current Collect scope and mailbox counts (total and per kind) with the immediately preceding complete full snapshot.
+    Warns when the scope changed or when counts dropped by more than 10 percent (below Collect.MaxDropPercent), so slow shrinkage or
+    scope drift is recorded in the log, report and collect_issue table without stopping Collect.
+    #>
+    param(
+        [Parameter(Mandatory)][int]$Count,
+        [Parameter(Mandatory)][hashtable]$ByKind,
+        [Parameter(Mandatory)][string]$ScopeJson
+    )
+    $warnings = [System.Collections.Generic.List[string]]::new()
+    $config = $context.Config
+    if (-not [IO.File]::Exists($config.Store.Path)) { return @() }
+    $now = $null
+    try { $now = $ScopeJson | ConvertFrom-PcmJson } catch { return @() }
+    if (-not $now -or [string](Get-PcmValue $now 'Identity' '')) { return @() }
+    $previous = $null
+    $prevKinds = @{}
+    $connection = $null
+    try {
+        $connection = Open-PcmStore -Path $config.Store.Path -Root $context.Root -ReadOnly -RefuseForeignObjects ([bool](Get-PcmValue $config.Store 'RefuseForeignObjects' $true))
+        foreach ($row in @(Invoke-PcmSql $connection "SELECT id, scope_json, counts_json FROM snapshot WHERE status = 'Complete' ORDER BY id DESC LIMIT 50" -As Rows)) {
+            $then = $null; try { $then = [string]$row.scope_json | ConvertFrom-PcmJson } catch { $then = $null }
+            if (-not $then -or [string](Get-PcmValue $then 'Identity' '')) { continue }
+            $previous = [pscustomobject]@{ Id = [long]$row.id; Scope = $then; CountsJson = [string]$row.counts_json }
+            foreach ($kRow in @(Invoke-PcmSql $connection 'SELECT kind, COUNT(*) AS n FROM mailbox WHERE snapshot_id = @id GROUP BY kind' @{ id = [long]$row.id } -As Rows)) {
+                $prevKinds[[string]$kRow.kind] = [int]$kRow.n
+            }
+            break
+        }
+    } catch { return @() }
+    finally { Close-PcmStore $connection }
+    if (-not $previous) { return @() }
+    $changedFields = [System.Collections.Generic.List[string]]::new()
+    foreach ($name in @('Mode', 'SearchBase', 'GroupDN', 'CsvPath', 'Filter', 'IncludeUsers', 'IncludeShared', 'IncludeRoom', 'IncludeEquipment')) {
+        $beforeVal = [string](Get-PcmValue $previous.Scope $name '')
+        $afterVal = [string](Get-PcmValue $now $name '')
+        if (-not (Test-PcmSameText $beforeVal $afterVal)) {
+            [void]$changedFields.Add(('{0}: {1} -> {2}' -f $name, $(if ($beforeVal) { ConvertTo-PcmSafeText $beforeVal 60 } else { '(empty)' }), $(if ($afterVal) { ConvertTo-PcmSafeText $afterVal 60 } else { '(empty)' })))
+        }
+    }
+    if ($changedFields.Count -gt 0) {
+        [void]$warnings.Add(('Collect scope changed since snapshot {0} ({1}): verify that the scope change is intended.' -f $previous.Id, ($changedFields -join '; ')))
+        return $warnings.ToArray()
+    }
+    $prevTotal = 0
+    try { $prevTotal = [int](Get-PcmValue ($previous.CountsJson | ConvertFrom-PcmJson) 'mailbox' 0) } catch { $prevTotal = 0 }
+    $limit = [int](Get-PcmValue $config.Collect 'MaxDropPercent' 50)
+    if ($prevTotal -gt 0 -and $Count -gt 0 -and $Count -lt $prevTotal) {
+        $drop = ($prevTotal - $Count) * 100.0 / $prevTotal
+        if ($drop -gt 10 -and $drop -le $limit) {
+            [void]$warnings.Add(('Collect found {0} mailbox(es), {1:0}% fewer than snapshot {2} ({3} mailbox(es)): below Collect.MaxDropPercent ({4}%) so Collect continues, but review why mailboxes disappeared.' -f $Count, $drop, $previous.Id, $prevTotal, $limit))
+        }
+    }
+    foreach ($kind in @($prevKinds.Keys | Sort-Object)) {
+        $prevKind = [int]$prevKinds[$kind]
+        $nowKind = if ($ByKind.ContainsKey($kind)) { [int]$ByKind[$kind] } else { 0 }
+        if ($prevKind -gt 0 -and $nowKind -lt $prevKind) {
+            $kindDrop = ($prevKind - $nowKind) * 100.0 / $prevKind
+            if ($nowKind -eq 0 -or ($prevKind -ge 10 -and $kindDrop -gt 10)) {
+                [void]$warnings.Add(('Collect found {0} {1} mailbox(es), {2:0}% fewer than snapshot {3} ({4}): verify that this drop is expected.' -f $nowKind, $kind.ToLowerInvariant(), $kindDrop, $previous.Id, $prevKind))
+            }
+        }
+    }
+    return $warnings.ToArray()
 }
 
 function Invoke-PcmCollect {
@@ -1046,6 +1307,11 @@ function Invoke-PcmCollect {
         Identity = $Identity; Filter = $Scope; IncludeUsers = $config.Scope.IncludeUsers; IncludeShared = $config.Scope.IncludeShared
         IncludeRoom = $config.Scope.IncludeRoom; IncludeEquipment = $config.Scope.IncludeEquipment } | ConvertTo-Json -Compress
     $sizeProblem = Get-PcmCollectSizeProblem -Count $records.Count -ScopeJson $scopeJson
+    $kindCounts = @{}
+    foreach ($group in @($byKind)) { $kindCounts[[string]$group.Name] = [int]$group.Count }
+    foreach ($coverageWarning in @(Get-PcmCollectCoverageWarning -Count $records.Count -ByKind $kindCounts -ScopeJson $scopeJson)) {
+        Write-PcmLog -Context $context -Message $coverageWarning -Level Warning
+    }
     if ($context.Mode -ne 'Apply') {
         if ($sizeProblem) { Write-PcmLog -Context $context -Message ('In Apply mode this Collect would be refused: {0}' -f $sizeProblem) -Level Warning }
         Skip-PcmStep -Title 'Saving the snapshot' -Reason 'Preview: not written (add -Mode Apply).' -Icon Backup
@@ -1068,15 +1334,44 @@ function Invoke-PcmCollect {
         Write-PcmLog -Context $context -Message 'Snapshot of ONE object (-Identity): Check and Convert use the last complete snapshot, so a full Collect must follow.' -Level Warning
     }
     $context.CurrentOperation = 'Write-Snapshot'
-    # The hash file of the snapshot that is there now stays until the new one is written; when this Collect fails after it touched the database, the hash file is written again for
-    # the database as it is (the last complete snapshot is intact) provided that it matched the file before.
-    $hashedBefore = [IO.File]::Exists($config.Store.Path) -and (Test-PcmSameText (Test-PcmSnapshotHash -Path $config.Store.Path).State 'Verified')
-    $connection = Open-PcmStore -Path $config.Store.Path -Root $context.Root
+    $refuseForeign = [bool](Get-PcmValue $config.Store 'RefuseForeignObjects' $true)
+    # Inspect the existing database before opening it for writing: report a changed or missing .sha256, and refuse foreign SQLite objects before any write.
+    $beforeHash = if ([IO.File]::Exists($config.Store.Path)) { Test-PcmSnapshotHash -Path $config.Store.Path -BackupFolder $config.Store.BackupFolder } else { $null }
+    $hashedBefore = $null -ne $beforeHash -and (Test-PcmSameText $beforeHash.State 'Verified')
+    if ($null -ne $beforeHash -and -not $hashedBefore) {
+        if (Test-PcmSameText $beforeHash.State 'Changed') {
+            Write-PcmLog -Context $context -Message ('The existing database {0} did not match its .sha256 before this Collect ({1}): it was altered or damaged since the last run. Collect still writes the new snapshot; inspect the file and compare it with your off-site backup.' -f $config.Store.Path, $beforeHash.Message) -Level Warning
+            Write-PcmWindowsEvent -Context $context -Id 5300 -Type Warning -Message ("PraCloudMailbox Collect detected a changed database before writing.`nRun=$($context.RunId)`nAction=Collect`nMode=Apply`nVersion=$($context.Version)")
+        } else {
+            Write-PcmLog -Context $context -Message ('The existing database {0} had no .sha256 file before this Collect: its previous state could not be verified. Collect writes the new snapshot and a new .sha256 file.' -f $config.Store.Path) -Level Warning
+        }
+    }
+    if ([IO.File]::Exists($config.Store.Path)) {
+        $preFindings = @()
+        $preConnection = $null
+        try {
+            $preConnection = Open-PcmStore -Path $config.Store.Path -Root $context.Root -ReadOnly -RefuseForeignObjects $refuseForeign -Findings ([ref]$preFindings) -QuickCheck
+        } catch {
+            $context.NoChangeMade = $true
+            throw
+        } finally { Close-PcmStore $preConnection }
+        foreach ($finding in @($preFindings | Where-Object { $null -ne $_ })) {
+            Write-PcmLog -Context $context -Message ('Database check ({0}): {1}' -f [IO.Path]::GetFileName($config.Store.Path), $finding.Message) -Level Warning
+        }
+    }
+    $domainIdentity = Get-PcmDomainIdentity -Context $context
+    if ($domainIdentity.Sid) { Write-PcmLog -Context $context -Message ('Domain identity recorded in the snapshot: {0} {1} {2}' -f $domainIdentity.DnsRoot, [char]0x00B7, $domainIdentity.Sid) -Level Detail }
+    else { Write-PcmLog -Context $context -Message ('The domain SID and DNS root could not be read ({0}): the snapshot is written without them, so a later run cannot compare the domain. Check that this host reaches a domain controller (set Exchange.DomainController to name one), then run Collect again.' -f $domainIdentity.Problem) -Level Warning }
+    $connection = Open-PcmStore -Path $config.Store.Path -Root $context.Root -RefuseForeignObjects $refuseForeign
     $backup = ''
     $finished = $false
     try {
+        if (-not [bool](Get-PcmValue $context 'SqliteVersionLogged' $false)) {
+            $context.SqliteVersionLogged = $true
+            try { Write-PcmLog -Context $context -Message ('SQLite engine: {0}' -f [System.Data.SQLite.SQLiteConnection]::SQLiteVersion) -Level Detail } catch { $null = $_ }
+        }
         $id = New-PcmSnapshot $connection @{ RunId = $context.RunId; Environment = $config.Environment; Account = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-            ToolVersion = $toolVersion; ExchangeServer = $context.Server; ScopeJson = $scopeJson }
+            ToolVersion = $toolVersion; ExchangeServer = $context.Server; ScopeJson = $scopeJson; DomainSid = $domainIdentity.Sid; DomainDnsRoot = $domainIdentity.DnsRoot }
         try {
             $null = Add-PcmRow $connection mailbox $id $records.ToArray()
             $null = Add-PcmRow $connection permission $id $permissions.ToArray()
@@ -1095,7 +1390,16 @@ function Invoke-PcmCollect {
         }
         $context.SnapshotLabel = '{0} {1} {2}' -f $id, $dot, (Get-Date).ToString('yyyy-MM-dd HH:mm', [Globalization.CultureInfo]::InvariantCulture)
         Write-PcmItem -Context $context -Status Ok -Icon Batch -Text ('Snapshot {0} written to {1}' -f $id, $config.Store.Path)
-        $inUse = Get-PcmSnapshotInUse -JournalPath $config.Store.JournalPath -Root $context.Root
+        $snapRow = Get-PcmSnapshot $connection -Id $id
+        $snapFinishedUtc = [string](Get-PcmValue $snapRow 'finished_utc' '')
+        $fingerprint = Get-PcmSnapshotFingerprint -Connection $connection -SnapshotId $id
+        $fingerprintShort = Format-PcmFingerprint -Fingerprint $fingerprint
+        $context.SnapshotFingerprint = $fingerprint
+        $context.SnapshotFingerprintDisplay = $fingerprintShort
+        $context.SnapshotFingerprintReport = '{0} ({1})' -f $fingerprintShort, $fingerprint
+        Write-PcmLog -Context $context -Message ('Snapshot {0} content fingerprint: {1} (full SHA-256: {2})' -f $id, $fingerprintShort, $fingerprint) -Level Detail
+        Write-PcmItem -Context $context -Status Ok -Icon Key -Text ('Content fingerprint: {0} (record this value off-site with run {1})' -f $fingerprintShort, $context.RunId)
+        $inUse = Get-PcmSnapshotInUse -JournalPath $config.Store.JournalPath -Root $context.Root -RefuseForeignObjects $refuseForeign
         $pruned = 0
         if ($inUse.Readable) {
             $kept = @()
@@ -1117,6 +1421,8 @@ function Invoke-PcmCollect {
         }
     }
     $context.CurrentOperation = 'Write-SnapshotHash'
+    $snapAuthCfg = Get-PcmValue $config 'Snapshot' @{}
+    $writeAuth = [bool](Get-PcmValue $snapAuthCfg 'Authenticate' $false)
     foreach ($hashed in @($backup, $config.Store.Path) | Where-Object { $_ }) {
         try {
             $null = Write-PcmHashFile -Path $hashed
@@ -1125,9 +1431,48 @@ function Invoke-PcmCollect {
             try { Remove-PcmHashFile -Path $hashed } catch { $null = $_ }
             Write-PcmLog -Context $context -Message ('The SHA-256 file of {0} could not be written ({1}): the check and the next steps cannot prove that this snapshot file is unchanged.' -f $hashed, $_.Exception.Message) -Level Warning
         }
+        if ($writeAuth) {
+            try {
+                $authInfo = Write-PcmAuthFile -Path $hashed -KeyFile ([string]$snapAuthCfg.KeyFile) -Environment ([string]$config.Environment) -RunId ([string]$context.RunId) -FinishedUtc $snapFinishedUtc -ContentDigest $fingerprint
+                $context.SnapshotAuth = 'written, key {0}' -f $authInfo.KeyId
+                Write-PcmItem -Context $context -Status Ok -Icon Key -Text ('Authenticity file written: {0}.auth (key {1})' -f $hashed, $authInfo.KeyId)
+            } catch {
+                try { if ([IO.File]::Exists($hashed + '.auth')) { [IO.File]::Delete($hashed + '.auth') } } catch { $null = $_ }
+                Write-PcmLog -Context $context -Message ('The .auth file of {0} could not be written ({1}): Snapshot.RequireAuthentication on the cloud host will not verify this snapshot.' -f $hashed, $_.Exception.Message) -Level Warning
+            }
+        }
+    }
+    $storageCfg = Get-PcmValue $config 'Storage' @{}
+    $protectMode = [string](Get-PcmValue $storageCfg 'Protect' 'Off')
+    if ($backup -and $protectMode -and -not (Test-PcmSameText $protectMode 'Off')) {
+        $context.CurrentOperation = 'Protect-BackupCopy'
+        $encPath = $backup + '.pcmenc'
+        try {
+            $encInfo = Protect-PcmBackupCopy -Path $backup -DestinationPath $encPath -Mode $protectMode `
+                -KeyFile ([string](Get-PcmValue $storageCfg 'KeyFile' '')) `
+                -RecoveryKeyFile ([string](Get-PcmValue $storageCfg 'RecoveryKeyFile' '')) `
+                -CertificateThumbprint ([string](Get-PcmValue $storageCfg 'CertificateThumbprint' '')) `
+                -RecoveryCertificateThumbprint ([string](Get-PcmValue $storageCfg 'RecoveryCertificateThumbprint' ''))
+            [void]$context.BackupFiles.Add($encInfo.Path)
+            Write-PcmItem -Context $context -Status Ok -Icon Key -Text ('Protected backup copy written: {0} (primary {1}, recovery {2}; clear copy kept)' -f $encInfo.Path, $encInfo.PrimaryId, $encInfo.RecoveryId)
+            try {
+                $null = Write-PcmHashFile -Path $encInfo.Path
+                Write-PcmItem -Context $context -Status Ok -Icon Backup -Text ('SHA-256 file written: {0}.sha256' -f $encInfo.Path)
+            } catch {
+                Write-PcmLog -Context $context -Message ('The SHA-256 file of {0} could not be written ({1}).' -f $encInfo.Path, $_.Exception.Message) -Level Warning
+            }
+        } catch {
+            try { if ([IO.File]::Exists($encPath)) { [IO.File]::Delete($encPath) } } catch { $null = $_ }
+            Write-PcmLog -Context $context -Message ('The protected backup copy of {0} could not be written ({1}): the clear snapshot and clear backup copy are untouched.' -f $backup, $_.Exception.Message) -Level Warning
+        }
     }
     foreach ($row in $context.Rows) { $row.FinalStatus = 'Success' }
-    $context.NextSteps = @("Copy $($config.Store.Path) to the cloud admin server (or let the backup folder be replicated), then, in the folder of the tool there:", (Get-PcmCommandLine -ActionName 'Check' -OtherServer))
+    $fpHint = if ([string](Get-PcmValue $context 'SnapshotFingerprintDisplay' '')) { ' -ExpectedFingerprint ' + [string]$context.SnapshotFingerprintDisplay } else { '' }
+    $context.NextSteps = @(
+        ('Record the content fingerprint {0} (run {1}) off-site, out of reach of this domain.' -f [string](Get-PcmValue $context 'SnapshotFingerprintDisplay' ''), $context.RunId),
+        "Copy $($config.Store.Path) to the cloud admin server (or let the backup folder be replicated), then, in the folder of the tool there:",
+        ((Get-PcmCommandLine -ActionName 'Check' -OtherServer) + $fpHint)
+    )
 }
 
 # =================================================================================================
@@ -1163,6 +1508,8 @@ function Invoke-PcmSchedule {
     if ($window.Elevated) { Write-PcmItem -Context $context -Status Ok -Text 'This window is elevated: a scheduled task can be registered.' }
     elseif ($apply) { throw 'Registering a scheduled task needs an elevated window. Close this window, open PowerShell 7 with "Run as administrator", and run the same command again. Nothing was changed.' }
     else { Write-PcmItem -Context $context -Status Warn -Text 'This window is not elevated. The Preview goes on, but -Mode Apply needs an elevated window (PowerShell 7, "Run as administrator").' }
+    $psLoggingWarning = Get-PcmPowerShellLoggingWarning
+    if ($psLoggingWarning) { Write-PcmLog -Context $context -Message $psLoggingWarning -Level Warning }
 
     Write-PcmStep -Context $context -Title 'Account' -Icon People
     $context.CurrentOperation = 'Check-Account'
@@ -1225,9 +1572,19 @@ function Invoke-PcmSchedule {
     Write-PcmItem -Context $context -Status Info -Icon Write -Text ('Command: "{0}" {1}' -f $setting.Execute, $setting.Argument)
     $replaceText = ''
     if ($existing) {
-        $replaceText = 'account {0}, daily at {1}, command {2}' -f $existing.Account, $(if ($existing.At) { $existing.At } else { 'unknown time' }), $existing.Command
+        $engineNote = if (Get-PcmValue $existing 'EngineVersion' $null) { '; engine PowerShell {0}' -f $existing.EngineVersion } else { '' }
+        $lastNote = if (Get-PcmValue $existing 'LastRunTime' '') { '; last run {0} (result {1})' -f $existing.LastRunTime, (Get-PcmValue $existing 'LastTaskResult' 0) } else { '' }
+        $replaceText = 'account {0}, daily at {1}, command {2}{3}{4}' -f $existing.Account, $(if ($existing.At) { $existing.At } else { 'unknown time' }), $existing.Command, $engineNote, $lastNote
         Set-PcmScheduleRow -Key 'Replaces' -Icon 'Info' -Value $replaceText
         Write-PcmItem -Context $context -Status Info -Text ('A task named "{0}" exists and will be replaced. It is now: {1}' -f $existing.Name, $replaceText)
+        $existingVer = Get-PcmValue $existing 'EngineVersion' $null
+        if ($existingVer -and ([version]$existingVer -lt [version]'7.6')) {
+            Write-PcmLog -Context $context -Message ('Existing scheduled task "{0}" runs {1} (PowerShell {2}), which is below 7.6: replace it with -Action Schedule -Mode Apply on PowerShell 7.6+ or upgrade that pwsh.exe in place.' -f $existing.Name, (Get-PcmValue $existing 'Execute' $existing.Command), $existingVer) -Level Warning
+        }
+        $existingCode = Get-PcmValue $existing 'LastTaskResult' $null
+        if ($null -ne $existingCode -and [int]$existingCode -ne 0) {
+            Write-PcmLog -Context $context -Message ('Existing scheduled task "{0}" ended its last run with numeric result code {1}: inspect logs and Task Scheduler history.' -f $existing.Name, $existingCode) -Level Warning
+        }
     }
     $row = New-PcmRow ([pscustomobject]@{ user_principal_name = ''; primary_smtp_address = [string]$setting.TaskName; kind = 'ScheduledTask'; object_guid = ''; exchange_guid = '' })
     $row.Detail = 'every day at {0} {1} {2}{3}' -f $setting.At, $dot, $who, $(if ($existing) { ' ' + $dot + ' replaces the task that exists' } else { '' })
@@ -1243,6 +1600,16 @@ function Invoke-PcmSchedule {
     $context.CurrentOperation = 'Register-Task'
     $context.NoChangeMade = $false
     Register-PcmCollectTask -Setting $setting -UserName ([string]$account.Name) -Credential $credential
+    if (-not (Test-PcmSameText ([string](Get-PcmValue (Get-PcmValue $config 'Logging' @{}) 'WindowsEvents' 'Off')) 'Off')) {
+        try {
+            if (-not [Diagnostics.EventLog]::SourceExists('PraCloudMailbox')) {
+                [Diagnostics.EventLog]::CreateEventSource('PraCloudMailbox', 'Application')
+                Write-PcmItem -Context $context -Status Ok -Text 'Windows event source PraCloudMailbox registered in the Application log.'
+            }
+        } catch {
+            Write-PcmLog -Context $context -Message ('Windows event source PraCloudMailbox could not be registered ({0}): scheduled runs will continue without Windows events.' -f $_.Exception.Message) -Level Warning
+        }
+    }
     $context.CurrentOperation = 'Read-Task'
     $registered = Get-PcmScheduledCollectTask -Setting $setting
     if (-not $registered) { throw ('The task "{0}" was registered, but Windows does not list it. Open the Task Scheduler and look for it.' -f $setting.TaskName) }
@@ -1256,6 +1623,93 @@ function Invoke-PcmSchedule {
 # =================================================================================================
 # Snapshot of the Collect (Check, Convert, Recover).
 # =================================================================================================
+function Write-PcmStoreFinding {
+    <# Logs schema inspection and quick_check warnings returned by Open-PcmStore. #>
+    param([Parameter(Mandatory)][string]$Path, [AllowEmptyCollection()][object[]]$Findings = @())
+    foreach ($finding in @($Findings | Where-Object { $null -ne $_ })) {
+        Write-PcmLog -Context $context -Message ('Database check ({0}): {1}' -f [IO.Path]::GetFileName($Path), $finding.Message) -Level Warning
+    }
+}
+
+function Open-PcmJournalRead {
+    <# The journal opened read-only, or $null when there is none yet: nothing is created and no schema statement runs. #>
+    $path = [string]$context.Config.Store.JournalPath
+    $context.JournalReadOnly = $true
+    if (-not [IO.File]::Exists($path)) { return $null }
+    $findings = @()
+    $cn = Open-PcmStore -Path $path -Root $context.Root -Kind Journal -ReadOnly -RefuseForeignObjects ([bool](Get-PcmValue $context.Config.Store 'RefuseForeignObjects' $true)) -Findings ([ref]$findings)
+    Write-PcmStoreFinding -Path $path -Findings $findings
+    return $cn
+}
+
+function Open-PcmJournalWrite {
+    <# The journal opened for writing, where the run first writes to it: the file and its folder are created here when they are missing, an older journal is brought up to date. #>
+    if ($context.Journal) { Close-PcmStore $context.Journal; $context.Journal = $null }
+    $path = [string]$context.Config.Store.JournalPath
+    $findings = @()
+    $context.Journal = Open-PcmStore -Path $path -Root $context.Root -Kind Journal -RefuseForeignObjects ([bool](Get-PcmValue $context.Config.Store 'RefuseForeignObjects' $true)) -Findings ([ref]$findings)
+    Write-PcmStoreFinding -Path $path -Findings $findings
+    $context.JournalReadOnly = $false
+    if (Get-PcmValue $context 'PendingSeen' $null) { Write-PcmSeenSnapshot -Snapshot $context.PendingSeen -Quiet }
+}
+
+function Write-PcmSeenSnapshot {
+    <#
+    Notes the snapshot that this run read in the first-seen ledger beside the journal, and warns when the ledger knows it differently: the same Collect run with another content, or a Collect run
+    that this host never read (a long time after the last one, or for another Environment). The ledger is written in a Preview too; where the journal folder does not exist yet nothing is created and
+    the note is made when the first Apply creates it. A ledger that cannot be read or written never stops the run.
+    #>
+    param([Parameter(Mandatory)][object]$Snapshot, [switch]$Quiet)
+    $config = $context.Config
+    $ledger = Get-PcmSeenLedgerPath -JournalPath $config.Store.JournalPath
+    $seen = Update-PcmSeenLedger -Path $ledger -RunId ([string]$Snapshot.run_id) -Digest ([string]$context.SnapshotHash) -Environment ([string](Get-PcmValue $Snapshot 'environment' '')) -SnapshotId ([long]$Snapshot.id) `
+        -FileName ([IO.Path]::GetFileName([string]$config.Store.Path)) -Account ([Security.Principal.WindowsIdentity]::GetCurrent().Name)
+    if ($seen.Skipped) { $context.PendingSeen = $Snapshot; return }
+    $context.PendingSeen = $null
+    if ($Quiet) { return }
+    if ($seen.Problem) { Write-PcmLog -Context $context -Message ('The first-seen ledger {0} could not be fully read or written ({1}): this run goes on, and the tool cannot tell whether this snapshot was read here before. Check that the folder is writable by this account, or delete the file to start the ledger again.' -f $ledger, $seen.Problem) -Level Warning }
+    foreach ($finding in @($seen.Findings)) {
+        if ($finding.Code -eq 'SNAPSHOT_REPLAYED_DIFFERENT') {
+            Write-PcmLog -Context $context -Message ('Snapshot run {0} was read on this host on {1} UTC with another content (digest {2}, now {3}): the file in front of you is not the one this host saw. Compare it with the copy in Store.BackupFolder ({4}) and with your off-site copy before you go on; if you replaced the database on purpose, carry on.' -f $finding.RunId, $finding.FirstSeen.ToString('yyyy-MM-dd HH:mm', [Globalization.CultureInfo]::InvariantCulture), $finding.OldDigest, $finding.NewDigest, $config.Store.BackupFolder) -Level Warning
+        } else {
+            Write-PcmLog -Context $context -Message ('Snapshot run {0} is read on this host for the first time; the last one it read was run {1} on {2} UTC (Environment {3}). If this is the Collect you expect, there is nothing to do; if not, find where this database came from before you go on.' -f $finding.RunId, $finding.LastRunId, $finding.LastSeen.ToString('yyyy-MM-dd HH:mm', [Globalization.CultureInfo]::InvariantCulture), $finding.LastEnvironment) -Level Warning
+        }
+    }
+}
+
+function Get-PcmBatchRecorded {
+    <# One value that Convert wrote in the scope of a batch, as text; $null when the batch does not hold it (a batch of an earlier version). #>
+    param([AllowNull()][object]$Row, [Parameter(Mandatory)][string]$Name)
+    $text = [string](Get-PcmValue $Row 'scope_json' '')
+    if (-not $text) { return $null }
+    try { $scope = $text | ConvertFrom-PcmJson } catch { return $null }
+    $value = Get-PcmValue $scope $Name $null
+    if ($null -eq $value) { return $null }
+    return [string]$value
+}
+
+function Test-PcmDomainIdentity {
+    <# The domain that Collect recorded in the snapshot, compared with the snapshot before it and with the domain that Convert recorded in the batch. A snapshot without it, and any difference, are warnings. #>
+    param([Parameter(Mandatory)][object]$Snapshot, [AllowNull()][object]$Previous = $null, [AllowNull()][object]$Batch = $null)
+    $sid = [string](Get-PcmValue $Snapshot 'domain_sid' ''); $root = [string](Get-PcmValue $Snapshot 'domain_dns_root' '')
+    if (-not $sid -and -not $root) {
+        Write-PcmLog -Context $context -Message ('Snapshot {0} holds no domain identity (it was written by a version that did not record it, or Collect could not read it): the domain of this snapshot is not compared. The next Collect records it.' -f $Snapshot.id) -Level Warning
+        return
+    }
+    $label = { param($rootText, $sidText) ('{0} ({1})' -f $(if ($rootText) { $rootText } else { 'domain name not recorded' }), $(if ($sidText) { $sidText } else { 'SID not recorded' })) }
+    $differs = { param($otherSid, $otherRoot) (($sid -and $otherSid -and -not (Test-PcmSameText $sid $otherSid)) -or ($root -and $otherRoot -and -not (Test-PcmSameText $root $otherRoot))) }
+    $previousSid = [string](Get-PcmValue $Previous 'domain_sid' ''); $previousRoot = [string](Get-PcmValue $Previous 'domain_dns_root' '')
+    if ($Previous -and (& $differs $previousSid $previousRoot)) {
+        Write-PcmLog -Context $context -Message ('Snapshot {0} was collected in the domain {1} and the snapshot before it ({2}) in {3}: this database holds snapshots of two domains. Find where the files came from; compare with the copies in Store.BackupFolder ({4}) before you go on.' -f $Snapshot.id, (& $label $root $sid), $Previous.id, (& $label $previousRoot $previousSid), $context.Config.Store.BackupFolder) -Level Warning
+    }
+    if ($Batch) {
+        $batchSid = Get-PcmBatchRecorded $Batch 'DomainSid'; $batchRoot = Get-PcmBatchRecorded $Batch 'DomainDnsRoot'
+        if ((& $differs ([string]$batchSid) ([string]$batchRoot))) {
+            Write-PcmLog -Context $context -Message ('Batch {0} was made for the domain {1} and snapshot {2} says {3}: this is not the snapshot that Convert read. Restore the right database from Store.BackupFolder ({4}).' -f (Get-PcmValue $Batch 'id' ''), (& $label $batchRoot $batchSid), $Snapshot.id, (& $label $root $sid), $context.Config.Store.BackupFolder) -Level Warning
+        }
+    }
+}
+
 function Confirm-PcmSnapshotHash {
     <#
     Before the snapshot file is read: compares it with the .sha256 that Collect wrote beside it. A file changed after its Collect stops the run with nothing changed (unless
@@ -1320,16 +1774,40 @@ function Read-PcmSnapshotData {
     (or keeps -ObjectGuid only), prints the step. -Known gives the reason why an object of the batch is not left to do; -SkipConverted (a new Convert) leaves out the
     objects that an earlier batch converted.
     #>
-    param([long]$Id = 0, [string]$Verb = 'check', [switch]$All, [AllowEmptyCollection()][string[]]$ObjectGuid, [switch]$NoCount, [string]$Where = '', [hashtable]$Known = @{}, [switch]$SkipConverted, [AllowNull()][object]$Batch = $null)
+    param([long]$Id = 0, [string]$Verb = 'check', [switch]$All, [AllowEmptyCollection()][string[]]$ObjectGuid, [switch]$NoCount, [string]$Where = '', [hashtable]$Known = @{}, [switch]$SkipConverted, [AllowNull()][object]$Batch = $null, [switch]$WithPrevious)
     $config = $context.Config
     $dot = [char]0x00B7
     Write-PcmStep -Context $context -Title 'Collect snapshot' -Icon Batch
     $context.CurrentOperation = 'Read-Snapshot'
     Confirm-PcmSnapshotHash
+    $hashBeforeOpen = if ([IO.File]::Exists($config.Store.Path)) { Get-PcmFileHash -Path $config.Store.Path } else { '' }
     $batchRun = [string](Get-PcmValue $Batch 'snapshot_run_id' '')
     $batchHash = [string](Get-PcmValue $Batch 'snapshot_hash' '')
-    $connection = Open-PcmStore -Path $config.Store.Path -Root $context.Root -ReadOnly
+    $storeFindings = @()
+    $decryptFolder = ''
+    $openPath = $config.Store.Path
+    if ($openPath.EndsWith('.pcmenc', [StringComparison]::OrdinalIgnoreCase)) {
+        $storageCfg = Get-PcmValue $config 'Storage' @{}
+        $decryptFolder = Join-Path ([IO.Path]::GetTempPath()) ('PCM-dec-' + [guid]::NewGuid().ToString('N').Substring(0, 12))
+        Initialize-PcmPrivateFolder -Path $decryptFolder
+        $openPath = Join-Path $decryptFolder 'snapshot.db'
+        $decInfo = Unprotect-PcmBackupCopy -Path $config.Store.Path -DestinationPath $openPath `
+            -KeyFile ([string](Get-PcmValue $storageCfg 'KeyFile' '')) `
+            -RecoveryKeyFile ([string](Get-PcmValue $storageCfg 'RecoveryKeyFile' '')) `
+            -CertificateThumbprint ([string](Get-PcmValue $storageCfg 'CertificateThumbprint' '')) `
+            -RecoveryCertificateThumbprint ([string](Get-PcmValue $storageCfg 'RecoveryCertificateThumbprint' ''))
+        Write-PcmItem -Context $context -Status Ok -Icon Key -Text ('Protected snapshot decrypted into a private temporary folder using {0} wrapper ({1}).' -f $decInfo.WrapperRole, $decInfo.WrapperId)
+    }
+    $connection = $null
     try {
+        $connection = Open-PcmStore -Path $openPath -Root $context.Root -ReadOnly -RefuseForeignObjects ([bool](Get-PcmValue $config.Store 'RefuseForeignObjects' $true)) -Findings ([ref]$storeFindings) -QuickCheck
+        if (-not [bool](Get-PcmValue $context 'SqliteVersionLogged' $false)) {
+            $context.SqliteVersionLogged = $true
+            try { Write-PcmLog -Context $context -Message ('SQLite engine: {0}' -f [System.Data.SQLite.SQLiteConnection]::SQLiteVersion) -Level Detail } catch { $null = $_ }
+        }
+        foreach ($finding in @($storeFindings | Where-Object { $null -ne $_ })) {
+            Write-PcmLog -Context $context -Message ('Database check ({0}): {1}' -f [IO.Path]::GetFileName($config.Store.Path), $finding.Message) -Level Warning
+        }
         $snap = if ($batchRun) { Get-PcmSnapshot $connection -RunId $batchRun } else { Get-PcmSnapshot $connection $Id }
         if (-not $snap) {
             $context.NoChangeMade = $true; $context.CurrentIdentity = ''
@@ -1343,6 +1821,10 @@ function Read-PcmSnapshotData {
         $records = @(Read-PcmTable $connection mailbox $snap.id)
         $permissions = @(Read-PcmTable $connection permission $snap.id)
         $members = @(Read-PcmTable $connection group_member $snap.id)
+        $snapshotFingerprint = Get-PcmSnapshotFingerprint -Connection $connection -SnapshotId ([long]$snap.id)
+        $previousSnap = Get-PcmPreviousSnapshot $connection ([long]$snap.id)
+        $previousData = $null
+        if ($WithPrevious -and $previousSnap) { $previousData = @{ Records = @(Read-PcmTable $connection mailbox $previousSnap.id); Permissions = @(Read-PcmTable $connection permission $previousSnap.id) } }
         $found = $null; $capturedMembers = @()
         if ($Group) {
             $found = Find-PcmTargetGroup $connection $snap.id $Group
@@ -1350,10 +1832,62 @@ function Read-PcmSnapshotData {
                 $capturedMembers = @(Invoke-PcmSql $connection 'SELECT * FROM target_member WHERE snapshot_id = @id AND group_guid = @g COLLATE NOCASE ORDER BY rowid' @{ id = $snap.id; g = [string]$found.Groups[0].group_guid } -As Rows)
             }
         }
-    } finally { Close-PcmStore $connection }
+    } finally {
+        Close-PcmStore $connection
+        if ($decryptFolder -and (Test-Path -LiteralPath $decryptFolder)) {
+            try { Remove-Item -LiteralPath $decryptFolder -Recurse -Force -ErrorAction SilentlyContinue } catch { $null = $_ }
+        }
+    }
+    if ($hashBeforeOpen -and [IO.File]::Exists($config.Store.Path)) {
+        $hashAfterRead = Get-PcmFileHash -Path $config.Store.Path
+        if (-not (Test-PcmSameText $hashBeforeOpen $hashAfterRead)) {
+            $context.NoChangeMade = $true; $context.CurrentIdentity = ''
+            throw "The snapshot file $($config.Store.Path) changed on disk between verification and read (possible concurrent modification or file swap). Nothing was changed."
+        }
+    }
     $context.SnapshotId = [string]$snap.id
     $context.SnapshotRunId = [string]$snap.run_id
     $context.SnapshotHash = Get-PcmSnapshotDigest -Mailbox $records -Permission $permissions -Member $members
+    $shortFp = Format-PcmFingerprint -Fingerprint $snapshotFingerprint
+    $context.SnapshotFingerprint = $snapshotFingerprint
+    Write-PcmLog -Context $context -Message ('Snapshot {0} content fingerprint: {1} (full SHA-256: {2})' -f $snap.id, $shortFp, $snapshotFingerprint) -Level Detail
+    $snapAuthCfg = Get-PcmValue $config 'Snapshot' @{}
+    $authRelevant = [bool](Get-PcmValue $snapAuthCfg 'Authenticate' $false) -or [bool](Get-PcmValue $snapAuthCfg 'RequireAuthentication' $false) -or [bool](Get-PcmValue $snapAuthCfg 'KeyFile' '') -or [IO.File]::Exists($config.Store.Path + '.auth')
+    if ($authRelevant) {
+        $authResult = Test-PcmAuthFile -Path $config.Store.Path -KeyFile ([string](Get-PcmValue $snapAuthCfg 'KeyFile' '')) -Environment ([string](Get-PcmValue $snap 'environment' $config.Environment)) -RunId ([string]$snap.run_id) -FinishedUtc ([string](Get-PcmValue $snap 'finished_utc' '')) -ContentDigest $snapshotFingerprint
+        $requireAuth = [bool](Get-PcmValue $snapAuthCfg 'RequireAuthentication' $false)
+        $accept = [bool](Get-PcmValue $context 'AcceptUnverifiedSnapshot' $false)
+        if (Test-PcmSameText $authResult.State 'Verified') {
+            $context.SnapshotAuth = 'verified, key {0}' -f $authResult.KeyId
+            Write-PcmItem -Context $context -Status Ok -Icon Key -Text ('Authenticity: verified, key {0}' -f $authResult.KeyId)
+        } else {
+            $context.SnapshotAuth = '{0}: {1}' -f $authResult.State.ToLowerInvariant(), $authResult.Message
+            if ($requireAuth -and -not $accept -and (Test-PcmSameText $context.Mode 'Apply') -and ((Test-PcmSameText $context.Action 'Convert') -or (Test-PcmSameText $context.Action 'Recover'))) {
+                $context.NoChangeMade = $true; $context.CurrentIdentity = ''
+                throw ($authResult.Message + ' Snapshot.RequireAuthentication is $true: nothing was changed. Restore a valid snapshot and .auth sidecar, or pass -AcceptUnverifiedSnapshot if you accept this file.')
+            }
+            Write-PcmLog -Context $context -Message ($authResult.Message + $(if ($requireAuth -and $accept) { ' (-AcceptUnverifiedSnapshot: the run goes on.)' } else { '' })) -Level Warning
+        }
+    }
+    $expectedFp = [string](Get-PcmValue $context 'ExpectedFingerprint' '')
+    if ($expectedFp) {
+        if (-not (Test-PcmFingerprintMatch -Expected $expectedFp -Actual $snapshotFingerprint)) {
+            $context.NoChangeMade = $true; $context.CurrentIdentity = ''
+            throw ("Snapshot {0} content fingerprint {1} (full {2}) does not match -ExpectedFingerprint '{3}'. Nothing was changed. Restore the expected snapshot from your off-site backup and check your fingerprint record before running again." -f $snap.id, $shortFp, $snapshotFingerprint, (ConvertTo-PcmSafeText $expectedFp 80))
+        }
+        $context.SnapshotFingerprintDisplay = '{0} (fingerprint confirmed by the operator)' -f $shortFp
+        $context.SnapshotFingerprintReport = '{0} ({1}) {2} fingerprint confirmed by the operator' -f $shortFp, $snapshotFingerprint, $dot
+        Write-PcmItem -Context $context -Status Ok -Icon Key -Text ('Fingerprint: {0} (fingerprint confirmed by the operator)' -f $shortFp)
+        Write-PcmLog -Context $context -Message ('Snapshot {0} fingerprint confirmed by the operator: {1}' -f $snap.id, $shortFp) -Level Detail
+    } else {
+        $context.SnapshotFingerprintDisplay = $shortFp
+        $context.SnapshotFingerprintReport = '{0} ({1})' -f $shortFp, $snapshotFingerprint
+        Write-PcmItem -Context $context -Status Info -Icon Key -Text ('Fingerprint: {0}' -f $shortFp)
+        $snapVersion = [version]$null
+        if ([version]::TryParse([string](Get-PcmValue $snap 'tool_version' ''), [ref]$snapVersion) -and $snapVersion -lt [version]'2.2.0') {
+            Write-PcmLog -Context $context -Message ('Snapshot {0} was written by version {1}, before Collect printed content fingerprints: no off-site fingerprint record could be compared.' -f $snap.id, $snapVersion) -Level Warning
+        }
+    }
     if ($Batch -and $batchHash -and -not (Test-PcmSameText $batchHash $context.SnapshotHash)) {
         if (-not [bool](Get-PcmValue $context 'AcceptUnverifiedSnapshot' $false)) {
             $context.NoChangeMade = $true; $context.CurrentIdentity = ''
@@ -1363,6 +1897,8 @@ function Read-PcmSnapshotData {
     } elseif ($Batch -and -not $batchHash) {
         Write-PcmLog -Context $context -Message ('Batch {0} was made before batches kept the content of their snapshot: the tool cannot prove that snapshot {1} is the one it was made from.' -f (Get-PcmValue $Batch 'id' ''), $snap.id) -Level Warning
     }
+    Write-PcmSeenSnapshot -Snapshot $snap
+    Test-PcmDomainIdentity -Snapshot $snap -Previous $previousSnap -Batch $Batch
     $taken = [datetime]::Parse([string]$snap.finished_utc, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind)
     $age = (Get-Date).ToUniversalTime() - $taken.ToUniversalTime()
     $context.SnapshotLabel = '{0} {1} {2} UTC {1} {3}' -f $snap.id, $dot, $taken.ToUniversalTime().ToString('yyyy-MM-dd HH:mm', [Globalization.CultureInfo]::InvariantCulture), $snap.exchange_server
@@ -1390,14 +1926,107 @@ function Read-PcmSnapshotData {
     }
     $users = @($records | Where-Object { $_.kind -eq 'User' }).Count
     if (-not $NoCount) { Write-PcmItem -Context $context -Status Info -Icon Target -Text ('{0} object(s) to {3}: {1} user(s), {2} shared/room/equipment' -f $records.Count, $users, ($records.Count - $users), $Verb) }
-    return @{ Snapshot = $snap; Records = $records; Permissions = $permissions; Members = $members; Users = $users }
+    return @{ Snapshot = $snap; Records = $records; Permissions = $permissions; Members = $members; Users = $users; AllRecords = $allRecords; PreviousSnapshot = $previousSnap; Previous = $previousData }
 }
 
 # =================================================================================================
 # Check - cloud admin server, read-only (PowerShell 7).
 # =================================================================================================
+function Invoke-PcmCheckTestRestore {
+    <# Decrypts the newest .pcmenc backup copy in Store.BackupFolder into a private temp folder, verifies its fingerprint and records the test timestamp. #>
+    $config = $context.Config
+    $storageCfg = Get-PcmValue $config 'Storage' @{}
+    Write-PcmStep -Context $context -Title 'Protected backup restore test' -Icon Backup
+    $context.CurrentOperation = 'Test-Restore'
+    if (-not (Test-Path -LiteralPath $config.Store.BackupFolder -PathType Container)) {
+        throw "Store.BackupFolder does not exist: $($config.Store.BackupFolder). Run Collect with Storage.Protect enabled first."
+    }
+    $encFiles = @(Get-ChildItem -LiteralPath $config.Store.BackupFolder -Filter '*.pcmenc' -File -ErrorAction Stop | Sort-Object LastWriteTimeUtc -Descending)
+    if (-not $encFiles.Count) {
+        throw "No .pcmenc protected backup copy found in $($config.Store.BackupFolder). Enable Storage.Protect and run Collect -Mode Apply first."
+    }
+    $target = $encFiles[0]
+    Write-PcmItem -Context $context -Status Info -Icon Backup -Text ('Testing newest protected backup copy: {0}' -f $target.FullName)
+    $tempDir = Join-Path ([IO.Path]::GetTempPath()) ('PCM-restore-' + [guid]::NewGuid().ToString('N').Substring(0, 12))
+    Initialize-PcmPrivateFolder -Path $tempDir
+    $plainPath = Join-Path $tempDir 'restored.db'
+    $conn = $null
+    try {
+        $dec = Unprotect-PcmBackupCopy -Path $target.FullName -DestinationPath $plainPath `
+            -KeyFile ([string](Get-PcmValue $storageCfg 'KeyFile' '')) `
+            -RecoveryKeyFile ([string](Get-PcmValue $storageCfg 'RecoveryKeyFile' '')) `
+            -CertificateThumbprint ([string](Get-PcmValue $storageCfg 'CertificateThumbprint' '')) `
+            -RecoveryCertificateThumbprint ([string](Get-PcmValue $storageCfg 'RecoveryCertificateThumbprint' ''))
+        Write-PcmItem -Context $context -Status Ok -Icon Key -Text ('Decrypted with {0} wrapper ({1}) into a private temporary folder.' -f $dec.WrapperRole, $dec.WrapperId)
+        $refuseForeign = [bool](Get-PcmValue $config.Store 'RefuseForeignObjects' $true)
+        $conn = Open-PcmStore -Path $plainPath -Root $context.Root -ReadOnly -RefuseForeignObjects $refuseForeign -QuickCheck
+        $snap = Get-PcmSnapshot $conn
+        if (-not $snap) { throw "The decrypted copy $($target.Name) contains no Complete snapshot." }
+        $records = @(Read-PcmTable $conn mailbox $snap.id)
+        $permissions = @(Read-PcmTable $conn permission $snap.id)
+        $members = @(Read-PcmTable $conn group_member $snap.id)
+        $digest = Get-PcmSnapshotDigest -Mailbox $records -Permission $permissions -Member $members
+        $fp = Get-PcmSnapshotFingerprint -Connection $conn -SnapshotId ([long]$snap.id)
+        $shortFp = Format-PcmFingerprint -Fingerprint $fp
+        $context.SnapshotFingerprint = $fp
+        $context.SnapshotFingerprintDisplay = $shortFp
+        $context.SnapshotFingerprintReport = '{0} ({1})' -f $shortFp, $fp
+        Write-PcmItem -Context $context -Status Ok -Icon Key -Text ('Restored snapshot {0}: fingerprint {1} ({2} mailbox(es))' -f $snap.id, $shortFp, $records.Count)
+        if ($ExpectedFingerprint) {
+            if (-not (Test-PcmFingerprintMatch -Expected $ExpectedFingerprint -Actual $fp)) {
+                throw ("Restored snapshot fingerprint {0} does not match -ExpectedFingerprint {1}." -f $shortFp, (Format-PcmFingerprint $ExpectedFingerprint))
+            }
+            Write-PcmItem -Context $context -Status Ok -Icon Key -Text 'Restored content fingerprint matches -ExpectedFingerprint.'
+        }
+        $clearSibling = $target.FullName -replace '\.pcmenc\z', ''
+        if ($clearSibling -ne $target.FullName -and [IO.File]::Exists($clearSibling)) {
+            $clearConn = $null
+            try {
+                $clearConn = Open-PcmStore -Path $clearSibling -Root $context.Root -ReadOnly -RefuseForeignObjects $refuseForeign
+                $clearSnap = Get-PcmSnapshot $clearConn
+                if ($clearSnap) {
+                    $clearFp = Get-PcmSnapshotFingerprint -Connection $clearConn -SnapshotId ([long]$clearSnap.id)
+                    $clearDigest = Get-PcmSnapshotDigest -Mailbox @(Read-PcmTable $clearConn mailbox $clearSnap.id) -Permission @(Read-PcmTable $clearConn permission $clearSnap.id) -Member @(Read-PcmTable $clearConn group_member $clearSnap.id)
+                    if (-not (Test-PcmSameText $fp $clearFp) -or -not (Test-PcmSameText $digest $clearDigest)) {
+                        throw "Restored copy differs from clear sibling $([IO.Path]::GetFileName($clearSibling)) (fingerprint or digest mismatch)."
+                    }
+                    Write-PcmItem -Context $context -Status Ok -Icon Backup -Text ('Matches clear sibling {0} (fingerprint and content digest identical).' -f [IO.Path]::GetFileName($clearSibling))
+                }
+            } finally { Close-PcmStore $clearConn }
+        }
+        $markerPath = Get-PcmRestoreTestMarkerPath -JournalPath $config.Store.JournalPath
+        $marker = Write-PcmRestoreTestMarker -Path $markerPath -FileName $target.Name -WrapperRole $dec.WrapperRole -Fingerprint $fp
+        $context.RestoreTestStatus = 'verified {0} UTC ({1}, {2} wrapper)' -f $marker.TestedUtc.ToString('yyyy-MM-dd HH:mm', [Globalization.CultureInfo]::InvariantCulture), $target.Name, $dec.WrapperRole
+        Write-PcmItem -Context $context -Status Ok -Icon Backup -Text ('Restore test recorded: {0}' -f $markerPath)
+        $context.NextSteps = @(
+            'Keep the recovery key or certificate offline with a second person and repeat -Action Check -TestRestore at least every 30 days.'
+        )
+    } finally {
+        Close-PcmStore $conn
+        if (Test-Path -LiteralPath $tempDir) {
+            try { Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue } catch { $null = $_ }
+        }
+    }
+}
+
 function Invoke-PcmCheck {
     $config = $context.Config
+    $storageCfg = Get-PcmValue $config 'Storage' @{}
+    $protectMode = [string](Get-PcmValue $storageCfg 'Protect' 'Off')
+    if ($protectMode -and -not (Test-PcmSameText $protectMode 'Off')) {
+        $markerPath = Get-PcmRestoreTestMarkerPath -JournalPath $config.Store.JournalPath
+        $marker = Read-PcmRestoreTestMarker -Path $markerPath
+        if (-not $marker) {
+            $context.RestoreTestStatus = 'never tested'
+            Write-PcmLog -Context $context -Message 'Storage.Protect is enabled, but no restore test has been recorded yet: run -Action Check -TestRestore to prove that the protected backup copy can be decrypted.' -Level Warning
+        } else {
+            $daysAgo = ([datetime]::UtcNow - $marker.TestedUtc).TotalDays
+            $context.RestoreTestStatus = '{0:0} day(s) ago ({1} UTC, {2})' -f [Math]::Max(0, [Math]::Floor($daysAgo)), $marker.TestedUtc.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture), $marker.FileName
+            if ($daysAgo -gt 30) {
+                Write-PcmLog -Context $context -Message ('Last protected backup restore test was {0:0} day(s) ago ({1} UTC): run -Action Check -TestRestore at least every 30 days.' -f $daysAgo, $marker.TestedUtc.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)) -Level Warning
+            }
+        }
+    }
 
     $data = Read-PcmSnapshotData -Id $Snapshot -Verb 'check'
     $records = @($data.Records); $permissions = @($data.Permissions); $members = @($data.Members)
@@ -1519,7 +2148,9 @@ function Invoke-PcmCheckBatch {
     $dot = [char]0x00B7
     Write-PcmStep -Context $context -Title 'Batch journal' -Icon Batch
     $context.CurrentOperation = 'Read-Batch'
-    $context.Journal = Open-PcmStore -Path $config.Store.JournalPath -Root $context.Root -Kind Journal -ReadOnly
+    $journalFindings = @()
+    $context.Journal = Open-PcmStore -Path $config.Store.JournalPath -Root $context.Root -Kind Journal -ReadOnly -RefuseForeignObjects ([bool](Get-PcmValue $config.Store 'RefuseForeignObjects' $true)) -Findings ([ref]$journalFindings)
+    Write-PcmStoreFinding -Path $config.Store.JournalPath -Findings $journalFindings
     $given = Get-PcmBatch $context.Journal -Id $Batch
     if (-not $given) { throw "Batch $Batch not found in $($config.Store.JournalPath)." }
     Assert-PcmBatchOwner -Row $given
@@ -1727,7 +2358,8 @@ function Write-PcmJournal {
     <# One event of the batch (journal + log) and, optionally, the new state of the object. #>
     param([string]$ObjectGuid = '', [Parameter(Mandatory)][string]$Step, [ValidateSet('Ok','Fail','Info')][string]$Outcome = 'Ok', [string]$Detail = '', [hashtable]$Item)
     if ($context.Journal -and $context.BatchId) {
-        Add-PcmBatchEvent $context.Journal $context.BatchId -ObjectGuid $ObjectGuid -Step $Step -Outcome $Outcome -Detail $Detail
+        $chainEvents = [bool](Get-PcmValue (Get-PcmValue $context.Config 'Journal' @{}) 'ChainEvents' $false)
+        Add-PcmBatchEvent $context.Journal $context.BatchId -ObjectGuid $ObjectGuid -Step $Step -Outcome $Outcome -Detail $Detail -Chain:$chainEvents
         # A resumed object that ends Done must not keep the error message of an earlier run.
         if ($Item -and $Item['status'] -eq 'Done' -and -not $Item.ContainsKey('message')) { $Item['message'] = '' }
         if ($Item -and $ObjectGuid) { Set-PcmBatchItem $context.Journal $context.BatchId $ObjectGuid $Item }
@@ -2416,12 +3048,99 @@ function Invoke-PcmConvertResourceWave {
     $context.CurrentIdentity = ''
 }
 
+function Format-PcmTrusteeList {
+    <# The trustees that Convert will grant on one shared mailbox, by right, as the operator sees them in Exchange (UPN or SMTP address as stored, a group member with its group). Short is capped at Limit names per right, Full is not. #>
+    param([AllowEmptyCollection()][object[]]$Grant = @(), [int]$Limit = 5)
+    $short = [System.Collections.Generic.List[string]]::new(); $full = [System.Collections.Generic.List[string]]::new()
+    foreach ($right in @('FullAccess', 'SendAs', 'SendOnBehalf')) {
+        $names = @($Grant | Where-Object { [string]$_.Right -eq $right } | ForEach-Object {
+                $label = ConvertTo-PcmSafeText ([string]$_.Trustee) 100
+                if (([string]$_.Source).StartsWith('group ', [StringComparison]::OrdinalIgnoreCase)) { '{0} ({1})' -f $label, (ConvertTo-PcmSafeText ([string]$_.Source) 80) } else { $label }
+            })
+        $shown = @($names | Select-Object -First $Limit)
+        $short.Add(('{0} {1}{2}' -f $right, $names.Count, $(if ($names.Count) { ' (' + ($shown -join ', ') + $(if ($names.Count -gt $shown.Count) { ', +{0} more' -f ($names.Count - $shown.Count) } else { '' }) + ')' } else { '' })))
+        $full.Add(('{0}: {1}' -f $right, $(if ($names.Count) { $names -join ', ' } else { 'none' })))
+    }
+    return [pscustomobject]@{ Short = ($short -join '; '); Full = ($full -join ' | ') }
+}
+
+function Write-PcmConvertPlanDetail {
+    <#
+    The lines of the Convert plan that show what the snapshot would give to the cloud: for each shared mailbox its trustees by right (names as stored, capped on the console, whole in the report row),
+    and what changed since the snapshot before it: objects whose kind changed (a user that became a shared mailbox first), new and gone objects, trustees added and removed. Output only.
+    Returns the summary of the changes for the confirmation question ('' when there is nothing to say).
+    #>
+    param([Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Plan, [Parameter(Mandatory)][hashtable]$Data, [Parameter(Mandatory)][object]$PermissionIndex)
+    $dot = [char]0x00B7
+    $detail = @{}
+    foreach ($entry in $Plan) {
+        $line = 'Planned: {0} ({1})' -f (ConvertTo-PcmSafeText ([string]$entry.Row.Identity) 200), $entry.Record.kind
+        if ($entry.Record.kind -ne 'User' -and -not (Get-PcmValue $entry.State 'NativeResource' $false)) {
+            $subset = Get-PcmPermissionSubset -Index $PermissionIndex -MailboxGuid ([string]$entry.Record.object_guid)
+            $list = Format-PcmTrusteeList -Grant @(Get-PcmSharedGrant -Record $entry.Record -Permissions $subset.Permissions -Members $subset.Members)
+            $line += ' ' + $dot + ' ' + $list.Short
+            $entry.Row.Permissions = $list.Full
+        }
+        Write-PcmLog -Context $context -Message $line -Level Sub
+    }
+    $previous = Get-PcmValue $Data 'PreviousSnapshot' $null
+    if (-not $previous) {
+        Write-PcmItem -Context $context -Status Info -Text 'No previous snapshot in this database to compare with: what changed since the last Collect cannot be shown.'
+        return ''
+    }
+    $before = Get-PcmValue $Data 'Previous' $null
+    $beforeRecords = if ($before -is [System.Collections.IDictionary] -and $before.Contains('Records')) { @($before['Records']) } else { @() }
+    $beforePermissions = if ($before -is [System.Collections.IDictionary] -and $before.Contains('Permissions')) { @($before['Permissions']) } else { @() }
+    $change = Get-PcmSnapshotChange -Record @($Data.AllRecords) -Permission @($Data.Permissions) -PreviousRecord $beforeRecords -PreviousPermission $beforePermissions
+    $inPlan = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($entry in $Plan) { [void]$inPlan.Add([string]$entry.Record.object_guid) }
+    $when = ''
+    try { $when = ([datetime]::Parse([string]$previous.finished_utc, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind)).ToUniversalTime().ToString('yyyy-MM-dd HH:mm', [Globalization.CultureInfo]::InvariantCulture) + ' UTC' } catch { $when = 'date unknown' }
+    $counts = '{0} object(s) changed kind, {1} new, {2} gone, {3} trustee(s) added, {4} removed' -f $change.KindChanged.Count, $change.Added.Count, $change.Removed.Count, $change.TrusteeAdded.Count, $change.TrusteeRemoved.Count
+    $nothing = -not ($change.KindChanged.Count + $change.Added.Count + $change.Removed.Count + $change.TrusteeAdded.Count + $change.TrusteeRemoved.Count)
+    if ($nothing) {
+        Write-PcmItem -Context $context -Status Ok -Text ('No change since snapshot {0} ({1}): same objects, same kinds, same trustees.' -f $previous.id, $when)
+        return ''
+    }
+    Write-PcmItem -Context $context -Status Info -Text ('Changes since snapshot {0} ({1}): {2}; {3} object(s) unchanged. Look at them before the Apply: a forged or damaged snapshot shows here first.' -f $previous.id, $when, $counts, $change.Unchanged)
+    $note = { param($guid, $text) if (-not $detail.ContainsKey($guid)) { $detail[$guid] = [System.Collections.Generic.List[string]]::new() }; $detail[$guid].Add($text) }
+    $cap = 20; $count = @{ Shown = 0; Hidden = 0 }
+    $report = {
+        param([string]$Status, [string]$Text)
+        if ($count.Shown -lt $cap) { Write-PcmItem -Context $context -Status $Status -Text $Text; $count.Shown++ } else { Write-PcmLog -Context $context -Message $Text -Level Detail; $count.Hidden++ }
+    }
+    foreach ($item in @($change.KindChanged | Sort-Object { if ($_.From -eq 'User' -and $_.To -ne 'User') { 0 } else { 1 } })) {
+        $text = '{0}: was {1}, now {2} in this snapshot. If this mailbox should not be converted as a {2}, leave it out (-Identity, -CsvPath or -Group) before the Apply.' -f (ConvertTo-PcmSafeText $item.Identity 200), $item.From, $item.To
+        if ($inPlan.Contains($item.ObjectGuid)) { & $report 'Warn' $text; & $note $item.ObjectGuid ('kind changed from {0} to {1} since snapshot {2}' -f $item.From, $item.To, $previous.id) }
+        else { Write-PcmLog -Context $context -Message $text -Level Detail }
+    }
+    foreach ($item in @($change.Added | Where-Object { $inPlan.Contains($_.ObjectGuid) -and $_.Kind -ne 'User' })) {
+        & $report 'Info' ('{0}: new {1} mailbox since snapshot {2}.' -f (ConvertTo-PcmSafeText $item.Identity 200), $item.Kind.ToLowerInvariant(), $previous.id)
+        & $note $item.ObjectGuid ('new in snapshot, not in snapshot {0}' -f $previous.id)
+    }
+    foreach ($item in @($change.TrusteeAdded | Where-Object { $inPlan.Contains($_.ObjectGuid) })) {
+        & $report 'Info' ('{0}: trustee added since snapshot {1}: {2} {3}' -f (ConvertTo-PcmSafeText $item.Identity 200), $previous.id, $item.Right, (ConvertTo-PcmSafeText $item.Trustee 120))
+        & $note $item.ObjectGuid ('trustee added: {0} {1}' -f $item.Right, (ConvertTo-PcmSafeText $item.Trustee 120))
+    }
+    foreach ($item in @($change.TrusteeRemoved | Where-Object { $inPlan.Contains($_.ObjectGuid) })) {
+        & $report 'Info' ('{0}: trustee removed since snapshot {1}: {2} {3}' -f (ConvertTo-PcmSafeText $item.Identity 200), $previous.id, $item.Right, (ConvertTo-PcmSafeText $item.Trustee 120))
+        & $note $item.ObjectGuid ('trustee removed: {0} {1}' -f $item.Right, (ConvertTo-PcmSafeText $item.Trustee 120))
+    }
+    if ($count.Hidden) { Write-PcmItem -Context $context -Status Info -Text ('{0} more change(s) are not listed here: they are all in the log and in the Detail of the report.' -f $count.Hidden) }
+    foreach ($entry in $Plan) {
+        $guid = [string]$entry.Record.object_guid
+        if ($detail.ContainsKey($guid)) { $entry.Row.Detail = 'since snapshot {0}: {1}' -f $previous.id, ($detail[$guid] -join '; ') }
+    }
+    return ('Changes since snapshot {0}: {1}.' -f $previous.id, $counts)
+}
+
 function Find-PcmConvertedBatch {
     <#
     The Convert batch that converted an object and that no Recover batch rolled back for it yet, or $null. The journal is read once per run (one query for every object, the latest
     batch of each object kept) and the answers come from that index.
     #>
     param([Parameter(Mandatory)][string]$ObjectGuid)
+    if (-not $context.Journal) { return $null }
     if ($null -eq (Get-PcmValue $context 'ConvertedIndex' $null)) {
         $index = [System.Collections.Generic.Dictionary[string, object]]::new([StringComparer]::OrdinalIgnoreCase)
         foreach ($row in @(Invoke-PcmSql $context.Journal @"
@@ -2455,12 +3174,12 @@ function Assert-PcmNotAlreadyConverted {
 function Invoke-PcmConvert {
     $config = $context.Config
     $dot = [char]0x00B7
-    $context.Journal = Open-PcmStore -Path $config.Store.JournalPath -Root $context.Root -Kind Journal
+    $context.Journal = Open-PcmJournalRead
     $resume = $null; $snapshotId = $Snapshot; $resumeItems = @{}
-    $read = @{ Verb = 'convert' }
+    $read = @{ Verb = 'convert'; WithPrevious = $true }
     if ($Batch) {
         $context.CurrentOperation = 'Read-Batch'
-        $resume = Get-PcmBatch $context.Journal -Id $Batch
+        $resume = if ($context.Journal) { Get-PcmBatch $context.Journal -Id $Batch } else { $null }
         if (-not $resume -or $resume.action -ne 'Convert') { throw "Convert batch $Batch not found in $($config.Store.JournalPath)." }
         Assert-PcmBatchOwner -Row $resume
         $rollbacks = @(Invoke-PcmSql $context.Journal "SELECT id, status FROM batch WHERE action = 'Recover' AND convert_batch = @c COLLATE NOCASE ORDER BY created_utc" @{ c = [string]$resume.id } -As Rows)
@@ -2481,6 +3200,7 @@ function Invoke-PcmConvert {
     } else { $read.SkipConverted = $true }
     $data = Read-PcmSnapshotData -Id $snapshotId @read
     $records = @($data.Records); $permissions = @($data.Permissions); $members = @($data.Members)
+    if (-not $context.Journal) { Write-PcmItem -Context $context -Status Info -Icon Batch -Text ('No journal yet ({0}): no batch was made on this host. Nothing is created now; the first Convert Apply creates it.' -f $config.Store.JournalPath) }
     if (-not $resume -and @(Get-PcmIdentityList).Count) { Assert-PcmNotAlreadyConverted -Records $records }
     $context.ResourceJournal = $resumeItems
     $context.RoomListIntents = @{}
@@ -2498,7 +3218,10 @@ function Invoke-PcmConvert {
             $intent = Get-PcmResourceIntent -Item $resumeItems[[string]$_.object_guid]
             -not ((Test-PcmNativeResource -Config $config -Record $_) -or $intent) -or (Get-PcmResourceProtectionMode $intent) -ne 'None'
         }).Count -eq 0
-    if ($resume) { Write-PcmItem -Context $context -Status Info -Icon Batch -Text ('Resuming batch {0}: {1} object(s) not finished' -f $resume.id, $records.Count) }
+    if ($resume) {
+        Write-PcmItem -Context $context -Status Info -Icon Batch -Text ('Resuming batch {0}: {1} object(s) not finished' -f $resume.id, $records.Count)
+        Write-PcmBatchConfigFinding -Batch $resume -Operation Convert
+    }
 
     Write-PcmStep -Context $context -Title 'Microsoft 365 connection' -Icon Cloud
     $context.CurrentOperation = 'Connect-Cloud'
@@ -2557,6 +3280,7 @@ function Invoke-PcmConvert {
     Write-PcmItem -Context $context -Status Info -Icon Target -Text ('{0} object(s) ready: {1} user(s), {2} shared, {5} native resources {3} {4} blocked' -f $plan.Count, $planUsers.Count, $planShared.Count, $dot, ($records.Count - $plan.Count), $planResources.Count)
 
     Write-PcmStep -Context $context -Title 'Plan and confirmation' -Icon Plan
+    Write-PcmSteeringSummary -ActionName 'Convert'
     $userSkuName = Get-PcmSkuSpelling -Name ([string]$config.Licensing.Users.SkuPartNumber) -Tenant $tenant
     $sharedSkuName = Get-PcmSkuSpelling -Name ([string]$config.Licensing.Shared.SkuPartNumber) -Tenant $tenant
     $modeText = @{ Group = "licence group $($config.Licensing.Users.GroupId)"; Kiosk = 'Exchange Kiosk plan of the user licence'; Direct = "$userSkuName (Exchange only)" }[$config.Licensing.Users.Mode]
@@ -2569,7 +3293,8 @@ function Invoke-PcmConvert {
     foreach ($list in $roomLists) { Write-PcmItem -Context $context -Status Info -Text "RoomList $($list.PrimarySmtpAddress): create if missing, or reuse verified cloud-only list; before its rooms, then add only selected room members." }
     $convertEstimate = Get-PcmDurationEstimate -UserWaves ([Math]::Ceiling($planUsers.Count / [Math]::Max(1, [int](Get-PcmValue $context 'UserWaveSize' 500)))) -SharedRounds ([Math]::Ceiling($planShared.Count / [Math]::Max(1, [int]$config.Licensing.Shared.Parallel)))
     if ($convertEstimate.Text) { Write-PcmItem -Context $context -Status Info -Icon Clock -Text ('Rough estimate: about {0} (typical tenant; a slow Microsoft 365 evening can take much longer)' -f $convertEstimate.Text) }
-    foreach ($entry in $plan) { $entry.Row.FinalStatus = 'Planned'; Write-PcmLog -Context $context -Message ('Planned: {0} ({1})' -f $entry.Row.Identity, $entry.Record.kind) -Level Sub }
+    foreach ($entry in $plan) { $entry.Row.FinalStatus = 'Planned' }
+    $changeText = Write-PcmConvertPlanDetail -Plan @($plan) -Data $data -PermissionIndex $permissionIndex
     if ($context.Mode -ne 'Apply') {
         Skip-PcmStep -Title 'Users: source of authority and Exchange plan' -Reason 'Preview: not run.' -Icon Write
         Skip-PcmStep -Title 'Users: cloud mailboxes' -Reason 'Preview: not run.' -Icon Clock
@@ -2578,10 +3303,13 @@ function Invoke-PcmConvert {
         return
     }
     if (-not $plan.Count) { throw 'No object can be converted (see the reasons above).' }
-    Confirm-PcmApply ('Convert {0} object(s) to Exchange Online ({1} user(s), {2} shared, {3} native resources)?' -f $plan.Count, $planUsers.Count, $planShared.Count, $planResources.Count)
+    Confirm-PcmApply (('Convert {0} object(s) to Exchange Online ({1} user(s), {2} shared, {3} native resources)?' -f $plan.Count, $planUsers.Count, $planShared.Count, $planResources.Count) + $(if ($changeText) { ' ' + $changeText + ' See the plan above.' } else { '' }))
+    Open-PcmJournalWrite
     if (-not $resume) {
-        $context.BatchId = New-PcmBatch $context.Journal Convert @{ SnapshotId = [long]$data.Snapshot.id; SnapshotRunId = [string]$data.Snapshot.run_id; SnapshotHash = [string]$context.SnapshotHash; Environment = $config.Environment; TenantId = [string]$config.Cloud.TenantId; Account = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-            ToolVersion = $toolVersion; ScopeJson = (@{ Identity = $Identity; CsvPath = $CsvPath; SearchBase = $SearchBase; Group = $Group; MaxObjects = $MaxObjects; Identities = @(Get-PcmIdentityList).Count; Scope = $Scope; UsersMode = $config.Licensing.Users.Mode } | ConvertTo-Json -Compress) }
+        $context.BatchId = New-PcmBatch $context.Journal Convert @{ SnapshotId = [long]$data.Snapshot.id; SnapshotRunId = [string]$data.Snapshot.run_id; SnapshotHash = [string]$context.SnapshotHash; Environment = $config.Environment; TenantId = [string]$config.Cloud.TenantId; Account = (Get-PcmOperatorIdentity)
+            ToolVersion = $toolVersion; ScopeJson = (@{ Identity = $Identity; CsvPath = $CsvPath; SearchBase = $SearchBase; Group = $Group; MaxObjects = $MaxObjects; Identities = @(Get-PcmIdentityList).Count; Scope = $Scope; UsersMode = $config.Licensing.Users.Mode
+                LicensingGroupId = $(if ($config.Licensing.Users.Mode -eq 'Group') { [string]$config.Licensing.Users.GroupId } else { '' }); TagAttribute = [string]$config.Retention.TagAttribute; TagValue = [string]$config.Retention.TagValue; HoldPolicy = [string]$config.Retention.HoldPolicy
+                DomainSid = [string](Get-PcmValue $data.Snapshot 'domain_sid' ''); DomainDnsRoot = [string](Get-PcmValue $data.Snapshot 'domain_dns_root' '') } | ConvertTo-Json -Compress) }
         foreach ($entry in $plan) {
             if ($entry -in $planResources) {
                 $token = [guid]::NewGuid().ToString('N')
@@ -2598,6 +3326,15 @@ function Invoke-PcmConvert {
                 licences = @(Get-PcmDirectLicence $entry.State.User) }
             Set-PcmBatchItem $context.Journal $context.BatchId ([string]$entry.Record.object_guid) @{ kind = [string]$entry.Record.kind; identity = $entry.Row.Identity
                 entra_id = $entry.EntraId; status = 'Planned'; original_json = ($original | ConvertTo-Json -Compress -Depth 6) }
+            $matchedBy = [string](Get-PcmValue $entry.State 'MatchedBy' '')
+            if ($matchedBy) {
+                $chainEvents = [bool](Get-PcmValue (Get-PcmValue $config 'Journal' @{}) 'ChainEvents' $false)
+                Add-PcmBatchEvent $context.Journal $context.BatchId -ObjectGuid ([string]$entry.Record.object_guid) -Step 'EntraMatched' -Outcome Info -Detail $matchedBy -Chain:$chainEvents
+            }
+        }
+        if ([bool](Get-PcmValue (Get-PcmValue $config 'Journal' @{}) 'Seal' $false)) {
+            $sealInfo = Set-PcmBatchSeal -Connection $context.Journal -BatchId $context.BatchId -KeyFile ([string]$config.Journal.KeyFile)
+            Write-PcmItem -Context $context -Status Ok -Icon Key -Text ('Journal batch {0} sealed (key {1}).' -f $context.BatchId, $sealInfo.KeyId)
         }
     }
     $originals = @{}; foreach ($item in @(Get-PcmBatchItem $context.Journal $context.BatchId)) { $originals[[string]$item.object_guid] = @(Get-PcmOriginalLicence $item) }
@@ -2711,6 +3448,9 @@ function Invoke-PcmConvert {
     $counts.roomListsDone = @($context.RoomListIntents.Values | Where-Object status -eq 'Done').Count
     $counts.roomListsPending = $pendingLists
     Set-PcmBatch $context.Journal $context.BatchId $(if ($counts.done -eq $items.Count -and -not $pendingLists) { 'Complete' } else { 'Partial' }) $counts
+    if ([bool](Get-PcmValue (Get-PcmValue $config 'Journal' @{}) 'Seal' $false)) {
+        $null = Set-PcmBatchSeal -Connection $context.Journal -BatchId $context.BatchId -KeyFile ([string]$config.Journal.KeyFile)
+    }
     $context.NextOnFailure = $true
     $next = [System.Collections.Generic.List[string]]::new()
     if ($counts.done -ne $items.Count -or $pendingLists) {
@@ -2724,6 +3464,131 @@ function Invoke-PcmConvert {
     $next.Add('When AD, Exchange and Entra Connect are rebuilt, roll this batch back (Preview first, then -Mode Apply):')
     $next.Add((Get-PcmCommandLine -ActionName 'Recover' -BatchId $context.BatchId))
     $context.NextSteps = $next.ToArray()
+}
+
+function Write-PcmPostSyncFinding {
+    <# Compares a returned or recreated cloud MailUser against the snapshot record and records any POST_SYNC_DIFF warning. #>
+    param([Parameter(Mandatory)][object]$Entry, [AllowNull()][object]$State)
+    if ($null -eq $State -or -not (Get-Command Get-PcmPostSyncDifference -ErrorAction SilentlyContinue)) { return }
+    $diffs = @(Get-PcmPostSyncDifference -Record $Entry.Record -State $State)
+    foreach ($diff in $diffs) {
+        $Entry.Row.Warnings = (@($Entry.Row.Warnings, $diff.Message) | Where-Object { $_ }) -join ' | '
+        $context.CurrentIdentity = [string]$Entry.Row.Identity
+        Write-PcmLog -Context $context -Message ('{0}: {1}' -f $Entry.Row.Identity, $diff.Message) -Level Warning
+        $context.CurrentIdentity = ''
+        Write-PcmJournal -ObjectGuid ([string]$Entry.Item.object_guid) -Step 'PostSyncDiff' -Outcome Info -Detail $diff.Message
+    }
+}
+
+function Write-PcmSteeringSummary {
+    <# Prints the configuration values that steer privileged Convert or Recover actions so the operator can inspect them before confirming Apply. #>
+    param([Parameter(Mandatory)][ValidateSet('Convert','Recover')][string]$ActionName)
+    $config = $context.Config
+    $safe = { param([string]$Text) if (Get-Command ConvertTo-PcmSafeText -ErrorAction SilentlyContinue) { ConvertTo-PcmSafeText $Text } else { $Text } }
+    $parts = [System.Collections.Generic.List[string]]::new()
+    if ($ActionName -eq 'Convert') {
+        $licTarget = switch ($config.Licensing.Users.Mode) {
+            'Group' { 'Group=' + (& $safe ([string]$config.Licensing.Users.GroupId)) }
+            'Direct' { 'Sku=' + (& $safe ([string]$config.Licensing.Users.SkuPartNumber)) }
+            default { 'Kiosk' }
+        }
+        [void]$parts.Add(('Licensing.Users={0} ({1})' -f $config.Licensing.Users.Mode, $licTarget))
+        [void]$parts.Add(('Retention.Tag={0}={1}' -f (& $safe ([string]$config.Retention.TagAttribute)), (& $safe ([string]$config.Retention.TagValue))))
+        if ($config.Retention.HoldPolicy) { [void]$parts.Add(('Retention.HoldPolicy={0}' -f (& $safe ([string]$config.Retention.HoldPolicy)))) }
+        if ($config.Scope.ConvertRooms) { [void]$parts.Add(('Scope.ResourceMode={0}' -f $config.Scope.ResourceMode)) }
+    } else {
+        $ecDetail = [string]$config.EntraConnect.Mode
+        if ($config.EntraConnect.Server) { $ecDetail += ' (' + (& $safe ([string]$config.EntraConnect.Server)) + ')' }
+        if ($config.EntraConnect.ScriptPath) { $ecDetail += ' [' + (& $safe ([string]$config.EntraConnect.ScriptPath)) + ']' }
+        [void]$parts.Add(('EntraConnect={0}' -f $ecDetail))
+        [void]$parts.Add(('Retention.HoldPolicy={0}' -f (& $safe $(if ($config.Retention.HoldPolicy) { [string]$config.Retention.HoldPolicy } else { '(not set)' }))))
+        [void]$parts.Add(('Recover.RequireAnchors={0}' -f [bool]$config.Recover.RequireAnchors))
+        [void]$parts.Add(('Recover.RequireAdVerified={0}' -f [bool]$config.Recover.RequireAdVerified))
+        [void]$parts.Add(('Resources.OnPremisesReady={0}' -f [bool](Get-PcmValue $config.Resources 'OnPremisesReady' $false)))
+        [void]$parts.Add(('Resources.AllowUnprotectedDeletion={0}' -f [bool](Get-PcmValue $config.Resources 'AllowUnprotectedDeletion' $false)))
+    }
+    Write-PcmItem -Context $context -Status Info -Icon Config -Text ('Steering settings: {0}' -f ($parts -join '; '))
+}
+
+function Confirm-PcmTypedConsent {
+    <# Opt-in typed phrase or reason gate (Security.TypedConsents): -Force does not bypass it, and the operator's confirmation or reason is recorded in RunOverrides. #>
+    param(
+        [Parameter(Mandatory)][string]$Label,
+        [string]$ExpectedPhrase = '',
+        [switch]$RequireReason
+    )
+    if (-not [bool](Get-PcmValue (Get-PcmValue $context.Config 'Security' @{}) 'TypedConsents' $false)) { return }
+    if (-not (Test-PcmSameText $context.Mode 'Apply')) { return }
+    if (Test-PcmNonInteractiveProcess) {
+        $context.NoChangeMade = $true
+        throw ("Security.TypedConsents is `$true and this PowerShell process was started with -NonInteractive, so it cannot prompt for {0}. Nothing was changed." -f $Label)
+    }
+    $who = Get-PcmOperatorIdentity
+    $when = [datetime]::UtcNow.ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
+    $prompt = if ($RequireReason) {
+        "Security.TypedConsents is enabled. Enter the reason for $Label (at least 5 characters)"
+    } else {
+        "Security.TypedConsents is enabled. Type '$ExpectedPhrase' to confirm $Label (any letter case; -Force does not bypass this)"
+    }
+    $typed = ''
+    try { Write-Host ''; $typed = Read-Host $prompt } catch {
+        $context.ConfirmationUnavailable = $true; $context.NoChangeMade = $true
+        throw ("Security.TypedConsents is `$true and this console cannot prompt for {0} ({1}). Nothing was changed." -f $Label, $_.Exception.Message)
+    }
+    $clean = ([string]$typed).Trim()
+    if ($clean -match '[\x00-\x1f\u200B-\u200F\uFEFF]') {
+        $context.Cancelled = $true; $context.NoChangeMade = $true
+        throw ("Invalid control or invisible character entered for {0}: nothing was changed." -f $Label)
+    }
+    if ($RequireReason) {
+        if ($clean.Length -lt 5) {
+            $context.Cancelled = $true; $context.NoChangeMade = $true
+            throw ("A reason of at least 5 characters is required for {0} when Security.TypedConsents is enabled: nothing was changed." -f $Label)
+        }
+        $note = '{0} reason by {1} at {2} UTC: {3}' -f $Label, $who, $when, (ConvertTo-PcmSafeText $clean)
+    } else {
+        if (-not (Test-PcmSameText $clean $ExpectedPhrase)) {
+            $context.Cancelled = $true; $context.NoChangeMade = $true
+            throw ("{0} was not confirmed ('{1}' not entered): nothing was changed." -f $Label, $ExpectedPhrase)
+        }
+        $note = '{0} confirmed by {1} at {2} UTC (typed {3})' -f $Label, $who, $when, $ExpectedPhrase
+    }
+    $existing = @(@(Get-PcmValue $context 'RunOverrides' @()) | ForEach-Object { [string]$_ } | Where-Object { $_ })
+    $context.RunOverrides = @($existing + @($note))
+    Write-PcmItem -Context $context -Status Ok -Icon Key -Text $note
+}
+
+function Confirm-PcmAdVerified {
+    <# Opt-in Recover gate (Recover.RequireAdVerified): requires -AdVerified or typing 'AD VERIFIED' before Apply writes anything, and records who confirmed and when. #>
+    if (-not [bool](Get-PcmValue (Get-PcmValue $context.Config 'Recover' @{}) 'RequireAdVerified' $false)) { return }
+    $who = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+    $when = [datetime]::UtcNow.ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
+    $existing = @(@(Get-PcmValue $context 'RunOverrides' @()) | ForEach-Object { [string]$_ } | Where-Object { $_ })
+    if ([bool](Get-PcmValue $context 'AdVerified' $false)) {
+        $note = 'Recover.RequireAdVerified = true: AD verified confirmed by {0} at {1} UTC (-AdVerified)' -f $who, $when
+        $context.RunOverrides = @($existing + @($note))
+        Write-PcmItem -Context $context -Status Ok -Icon Key -Text ('Rebuilt Active Directory verification confirmed by {0} at {1} UTC (-AdVerified).' -f $who, $when)
+        return
+    }
+    if (Test-PcmNonInteractiveProcess) {
+        $context.NoChangeMade = $true
+        throw "Recover.RequireAdVerified is `$true and this PowerShell process was started with -NonInteractive, so it cannot prompt for 'AD VERIFIED'. Nothing was changed. Complete the rebuilt-AD checklist and pass -AdVerified, or run interactively and type AD VERIFIED."
+    }
+    $typed = ''
+    try {
+        Write-Host ''
+        $typed = Read-Host "Recover.RequireAdVerified is enabled. Type 'AD VERIFIED' to confirm the rebuilt Active Directory forest has been verified (any letter case)"
+    } catch {
+        $context.ConfirmationUnavailable = $true; $context.NoChangeMade = $true
+        throw ("Recover.RequireAdVerified is `$true and this console cannot prompt for 'AD VERIFIED' ({0}). Nothing was changed. Complete the rebuilt-AD checklist and pass -AdVerified." -f $_.Exception.Message)
+    }
+    if (-not (Test-PcmSameText ([string]$typed).Trim() 'AD VERIFIED')) {
+        $context.Cancelled = $true; $context.NoChangeMade = $true
+        throw "Rebuilt Active Directory verification was not confirmed ('AD VERIFIED' not entered): nothing was changed."
+    }
+    $note = 'Recover.RequireAdVerified = true: AD verified confirmed by {0} at {1} UTC (typed AD VERIFIED)' -f $who, $when
+    $context.RunOverrides = @($existing + @($note))
+    Write-PcmItem -Context $context -Status Ok -Icon Key -Text ('Rebuilt Active Directory verification confirmed by {0} at {1} UTC.' -f $who, $when)
 }
 
 function Stop-PcmRecoverEntry {
@@ -2847,7 +3712,8 @@ function Invoke-PcmRecoverUserWave {
     foreach ($entry in $users) { Write-PcmJournal -ObjectGuid ([string]$entry.Item.object_guid) -Step 'PlanRemoved' -Detail "Exchange plan removed: $($removedText[$entry.EntraId])" -Item @{ step = 'PlanRemoved' } }
     # 6. One wait for all: MailUser with the on-premises GUID.
     $late = @(Wait-PcmExoStateSet -Phase 'Waiting for the on-premises mailboxes of the users' -Entries $users.ToArray() -TimeoutSeconds (Get-PcmWaitSeconds 'MailboxTimeoutMinutes') -Test { param($state, $entry) $state.Type -eq 'MailUser' -and $state.ExchangeGuid -eq [string]$entry.Record.exchange_guid } -OnReady {
-            Write-PcmJournal -ObjectGuid ([string]$args[0].Item.object_guid) -Step 'MailUser' -Detail "MailUser with the on-premises GUID after $($args[2]) s" -Item @{ step = 'MailUser' } })
+            Write-PcmJournal -ObjectGuid ([string]$args[0].Item.object_guid) -Step 'MailUser' -Detail "MailUser with the on-premises GUID after $($args[2]) s" -Item @{ step = 'MailUser' }
+            Write-PcmPostSyncFinding -Entry $args[0] -State $args[1] })
     $nowAt = if ($late.Count) { Get-PcmExoStateSet -Id (& $ids $late) -TagAttribute $config.Retention.TagAttribute } else { @{} }
     foreach ($entry in $late) {
         $shows = $nowAt[$entry.EntraId]
@@ -3034,6 +3900,7 @@ function Invoke-PcmRecoverSharedWave {
             $newId = $found[$entry.EntraId]; $s = $states[$newId]
             if ($s -and $s.Type -eq 'MailUser' -and $s.ExchangeGuid -eq [string]$entry.Record.exchange_guid) {
                 Write-PcmJournal -ObjectGuid ([string]$entry.Item.object_guid) -Step 'Recreated' -Detail ("new object {0} from AD, MailUser with the on-premises GUID" -f $newId) -Item @{ step = 'Recreated'; status = 'Done'; entra_id = $newId }
+                Write-PcmPostSyncFinding -Entry $entry -State $s
                 Set-PcmRowResult -Row $entry.Row -Status Success -Detail ('recreated from AD ({0}); the cloud mailbox {1} is inactive under the case hold' -f $newId, $entry.CloudGuid) -Field 'ExchangeOnline' -Value 'MailUser'
                 [void]$waiting.Remove($entry)
             }
@@ -3247,6 +4114,110 @@ function Invoke-PcmRecoverResourceWave {
     $context.CurrentIdentity = ''
 }
 
+function Write-PcmBatchConfigFinding {
+    <#
+    Compares what Convert recorded in a batch (the licence group it filled and switched to the cloud, the tag it wrote, the case hold policy, the licence group of the native resources) with the configuration
+    of this run, and says each difference once as a warning: the run goes on with the configuration, so the operator must know that it is not the one of the batch. A value that the batch did not record is not compared.
+    #>
+    param([Parameter(Mandatory)][object]$Batch, [Parameter(Mandatory)][ValidateSet('Convert', 'Recover')][string]$Operation, [AllowEmptyCollection()][object[]]$Target = @())
+    $config = $context.Config
+    $id = [string](Get-PcmValue $Batch 'id' '')
+    $warn = { param($Text) Write-PcmLog -Context $context -Message $Text -Level Warning }
+    $groupMode = Test-PcmSameText $config.Licensing.Users.Mode 'Group'
+    $recordedGroup = Get-PcmBatchRecorded $Batch 'LicensingGroupId'
+    if ($recordedGroup -and $groupMode -and -not (Test-PcmSameText $recordedGroup $config.Licensing.Users.GroupId)) {
+        & $warn ('Convert batch {0} put its users in the licence group {1} and Licensing.Users.GroupId is now {2}: {3} uses the group of the configuration. Put {1} back in the configuration file before the Apply.' -f $id, $recordedGroup, $config.Licensing.Users.GroupId, $Operation)
+    }
+    if ($Operation -eq 'Recover' -and $context.Journal) {
+        $soa = @(Get-PcmTenantChange $context.Journal ([string]$Batch.id) | Where-Object { $_.kind -eq 'GroupSoa' -and -not $_.restored })
+        foreach ($change in $soa) {
+            if ($groupMode -and $config.Licensing.Users.GroupId -and -not (Test-PcmSameText ([string]$change.target_id) $config.Licensing.Users.GroupId)) {
+                & $warn ('Convert batch {0} switched the licence group {1} to the cloud and Licensing.Users.GroupId is now {2}: Recover gives back to AD the group that the batch switched ({1}), and removes the users from the group of the configuration. Put {1} back in the configuration file before the Apply.' -f $id, $change.target_id, $config.Licensing.Users.GroupId)
+            }
+        }
+    }
+    foreach ($setting in @(@('TagAttribute', 'the tag attribute', $config.Retention.TagAttribute, 'Retention.TagAttribute'), @('TagValue', 'the tag value', $config.Retention.TagValue, 'Retention.TagValue'))) {
+        $recorded = Get-PcmBatchRecorded $Batch $setting[0]
+        if ($null -ne $recorded -and $recorded -and -not (Test-PcmSameText $recorded $setting[2])) {
+            & $warn ('Convert batch {0} wrote {1} {2} on its shared mailboxes and {3} is now {4}: {5} looks for the tag of the configuration. Put {2} back in the configuration file before the Apply.' -f $id, $setting[1], (ConvertTo-PcmSafeText $recorded 64), $setting[3], (ConvertTo-PcmSafeText ([string]$setting[2]) 64), $Operation)
+        }
+    }
+    if ($Operation -eq 'Recover') {
+        $recordedHold = Get-PcmBatchRecorded $Batch 'HoldPolicy'
+        if ($recordedHold -and -not (Test-PcmSameText $recordedHold $config.Retention.HoldPolicy)) {
+            & $warn ('Convert batch {0} was made with the case hold policy {1} and Retention.HoldPolicy is now {2}: Recover holds the mailboxes in the policy of the configuration. If this is not on purpose, put {1} back in the configuration file before the Apply.' -f $id, (ConvertTo-PcmSafeText $recordedHold 100), (ConvertTo-PcmSafeText ([string]$config.Retention.HoldPolicy) 100))
+        }
+        $configured = [string](Get-PcmValue (Get-PcmValue $config 'Resources' @{}) 'LicensingGroupId' '')
+        foreach ($item in $Target) {
+            $intent = Get-PcmResourceIntent -Item $item
+            $intentGroup = [string](Get-PcmValue $intent 'licensingGroupId' '')
+            if ($intent -and $intentGroup -and $configured -and -not (Test-PcmSameText $intentGroup $configured)) {
+                & $warn ('Convert batch {0} licensed the native resource {1} through the group {2} and Resources.LicensingGroupId is now {3}: Recover follows the journal for this object. Check the setting before the Apply.' -f $id, (ConvertTo-PcmSafeText ([string]$item.identity) 120), $intentGroup, $configured)
+            }
+        }
+    }
+}
+
+function Get-PcmConvertMatch {
+    <# How Convert found the Entra object of each object of a batch: object GUID -> immutableId or UPN, from the Info event that Convert wrote. A batch of an earlier version records none. #>
+    param([Parameter(Mandatory)][string]$ConvertBatchId)
+    $found = [System.Collections.Generic.Dictionary[string, string]]::new([StringComparer]::OrdinalIgnoreCase)
+    if (-not $context.Journal) { return $found }
+    foreach ($row in @(Invoke-PcmSql $context.Journal "SELECT object_guid, detail FROM batch_event WHERE batch_id = @b COLLATE NOCASE AND step = 'EntraMatched' ORDER BY rowid" @{ b = $ConvertBatchId } -As Rows)) {
+        $kind = if (Test-PcmSameText $row.detail 'immutableId') { 'immutableId' } elseif (Test-PcmSameText $row.detail 'UPN') { 'UPN' } else { '' }
+        if ($row.object_guid) { $found[[string]$row.object_guid] = $kind }
+    }
+    return $found
+}
+
+function Invoke-PcmRecoverAnchor {
+    <#
+    Before the first change on an object, Recover compares the object with data that the journal writer cannot change: the identity id is a GUID, the Entra object carries the immutable id of the snapshot row, and a
+    shared mailbox carries the tag of the tool. An object that no genuine run can have produced is taken out of the plan with its reason (it is left untouched and the rest of the batch goes on), unless
+    Recover.RequireAnchors is $false: the same findings are then warnings. A row that Convert matched by UPN, a row of a batch that records no match kind, and an object that cannot be read give warnings only.
+    Returns the entries taken out of the plan.
+    #>
+    param([Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.List[object]]$Plan, [Parameter(Mandatory)][object]$Convert)
+    $config = $context.Config
+    $refused = [System.Collections.Generic.List[object]]::new()
+    $entries = @($Plan | Where-Object { $_.Path -in @('User', 'Back', 'Shared', 'SharedDeleted') })
+    if (-not $entries.Count) { return @() }
+    $require = [bool](Get-PcmValue (Get-PcmValue $config 'Recover' @{}) 'RequireAnchors' $true)
+    $context.CurrentOperation = 'Check-Anchors'
+    $match = Get-PcmConvertMatch -ConvertBatchId ([string]$Convert.id)
+    $cloud = Get-PcmAnchorUserSet -Id ([string[]]@($entries | Where-Object { $_.Path -ne 'SharedDeleted' } | ForEach-Object { [string]$_.EntraId }))
+    $tagAttribute = [string]$config.Retention.TagAttribute; $tagValue = [string]$config.Retention.TagValue
+    $recordedAttribute = Get-PcmBatchRecorded $Convert 'TagAttribute'; $recordedValue = Get-PcmBatchRecorded $Convert 'TagValue'
+    if ($recordedAttribute) { $tagAttribute = $recordedAttribute }
+    if ($recordedValue) { $tagValue = $recordedValue }
+    $tags = @{}
+    $sharedIds = [string[]]@($entries | Where-Object { $_.Path -eq 'Shared' -and (Test-PcmEntraGuid ([string]$_.EntraId)) } | ForEach-Object { [string]$_.EntraId })
+    if ($sharedIds.Count -and -not (Test-PcmSameText $tagAttribute $config.Retention.TagAttribute)) { $tags = Get-PcmExoStateSet -Id $sharedIds -TagAttribute $tagAttribute }
+    foreach ($entry in $entries) {
+        $guid = [string]$entry.Item.object_guid
+        $state = if ($tags.ContainsKey([string]$entry.EntraId)) { $tags[[string]$entry.EntraId] } else { $entry.Exo }
+        $found = @(Get-PcmAnchorFinding -Item $entry.Item -Record $entry.Record -Path $entry.Path -MatchedBy $(if ($match.ContainsKey($guid)) { $match[$guid] } else { '' }) `
+                -Cloud $(if ($cloud.ContainsKey([string]$entry.EntraId)) { $cloud[[string]$entry.EntraId] } else { $null }) -Tag $(if ($state) { [string](Get-PcmValue $state 'Tag' '') } else { '' }) -TagAttribute $tagAttribute -TagValue $tagValue)
+        $stop = @($found | Where-Object { $_.Level -eq 'Refuse' })
+        if ($stop.Count -and $require) {
+            $text = ($stop | ForEach-Object { '{0}: {1}' -f $_.Code, $_.Message }) -join ' | '
+            $entry | Add-Member -NotePropertyName AnchorText -NotePropertyValue $text -Force
+            Set-PcmRowResult -Row $entry.Row -Status Error -Detail ('not rolled back, nothing was changed on this object: ' + $text)
+            [void]$refused.Add($entry)
+            continue
+        }
+        foreach ($finding in $found) {
+            $line = '{0}: {1}{2}' -f $finding.Code, $finding.Message, $(if ($finding.Level -eq 'Refuse') { ' (Recover.RequireAnchors = $false: the object goes on)' } else { '' })
+            $entry.Row.Warnings = (@($entry.Row.Warnings, $line) | Where-Object { $_ }) -join ' | '
+            $context.CurrentIdentity = [string]$entry.Row.Identity
+            Write-PcmLog -Context $context -Message ('{0}: {1}' -f $entry.Row.Identity, $line) -Level Warning
+            $context.CurrentIdentity = ''
+        }
+    }
+    foreach ($entry in $refused) { [void]$Plan.Remove($entry) }
+    return $refused.ToArray()
+}
+
 function Get-PcmBatchUsersMode {
     <# Licensing.Users.Mode that Convert recorded in a batch ('' when the batch did not record it). #>
     param([AllowNull()][object]$Row)
@@ -3284,9 +4255,9 @@ function Test-PcmEntraConnectAvailable {
 function Invoke-PcmRecover {
     $config = $context.Config
     if (-not $Batch) { throw '-Batch is required: the ID of the Convert batch to roll back (printed at the end of Convert).' }
-    $context.Journal = Open-PcmStore -Path $config.Store.JournalPath -Root $context.Root -Kind Journal
+    $context.Journal = Open-PcmJournalRead
     $context.CurrentOperation = 'Read-Batch'
-    $convert = Get-PcmBatch $context.Journal -Id $Batch
+    $convert = if ($context.Journal) { Get-PcmBatch $context.Journal -Id $Batch } else { $null }
     if ($convert -and $convert.action -eq 'Recover' -and $convert.convert_batch) {
         $given = $convert
         Assert-PcmBatchOwner -Row $given
@@ -3295,6 +4266,27 @@ function Invoke-PcmRecover {
     }
     if (-not $convert -or $convert.action -ne 'Convert') { throw "Convert batch $Batch not found in $($config.Store.JournalPath)." }
     Assert-PcmBatchOwner -Row $convert
+    $journalCfg = Get-PcmValue $config 'Journal' @{}
+    $sealResult = Test-PcmBatchSeal -Connection $context.Journal -BatchId ([string]$convert.id) -KeyFile ([string](Get-PcmValue $journalCfg 'KeyFile' ''))
+    $requireSeal = [bool](Get-PcmValue $journalCfg 'RequireSeal' $false)
+    if (Test-PcmSameText $sealResult.State 'Verified') {
+        Write-PcmItem -Context $context -Status Ok -Icon Key -Text $sealResult.Message
+    } elseif ($requireSeal -or -not (Test-PcmSameText $sealResult.State 'Missing')) {
+        $accept = [bool](Get-PcmValue $context 'AcceptUnverifiedSnapshot' $false)
+        if ($requireSeal -and -not $accept -and (Test-PcmSameText $context.Mode 'Apply')) {
+            $context.NoChangeMade = $true; $context.CurrentIdentity = ''
+            throw ($sealResult.Message + ' Journal.RequireSeal is $true: nothing was changed.')
+        }
+        Write-PcmLog -Context $context -Message $sealResult.Message -Level Warning
+    } else {
+        Write-PcmLog -Context $context -Message $sealResult.Message -Level Detail
+    }
+    $chainResult = Test-PcmBatchEventChain -Connection $context.Journal -BatchId ([string]$convert.id)
+    if ($chainResult.State -in @('Partial', 'Broken')) {
+        Write-PcmLog -Context $context -Message $chainResult.Message -Level Warning
+    } elseif (Test-PcmSameText $chainResult.State 'Verified') {
+        Write-PcmLog -Context $context -Message $chainResult.Message -Level Detail
+    }
     $existing = @(Invoke-PcmSql $context.Journal "SELECT * FROM batch WHERE action = 'Recover' AND convert_batch = @c COLLATE NOCASE ORDER BY created_utc DESC" @{ c = $convert.id } -As Rows)
     $resume = $existing | Where-Object { $_.status -in @('Running','Partial') } | Select-Object -First 1
     $context.ConvertBatchId = [string]$convert.id
@@ -3330,6 +4322,7 @@ function Invoke-PcmRecover {
         }).Count -gt 0
     if ($requiresHold -and -not $config.Retention.HoldPolicy) { throw 'Retention.HoldPolicy is empty: protected/user/shared Recover requires that eDiscovery case hold.' }
     Write-PcmItem -Context $context -Status Info -Icon Batch -Text ('Convert batch {0} of {1}: {2} object(s) to roll back{3}' -f $convert.id, (Format-PcmUtcText $convert.created_utc), $targets.Count, $(if ($resume) { " (resuming Recover $($resume.id))" } else { '' }))
+    Write-PcmBatchConfigFinding -Batch $convert -Operation Recover -Target $targets
 
     Write-PcmStep -Context $context -Title 'Microsoft 365 connection' -Icon Cloud
     $context.CurrentOperation = 'Connect-Cloud'
@@ -3355,7 +4348,9 @@ function Invoke-PcmRecover {
     $resourceBlocked = [System.Collections.Generic.List[object]]::new()
     if (Test-PcmStop) { throw 'Stopped by the operator before reading the state of the objects: nothing was changed.' }
     $clock = [Diagnostics.Stopwatch]::StartNew()
-    $exoStates = Get-PcmExoStateSet -Id ([string[]]@($targets | Where-Object { -not (Get-PcmResourceIntent -Item $_) } | ForEach-Object { [string]$_.entra_id })) -TagAttribute $config.Retention.TagAttribute
+    $requireAnchors = [bool](Get-PcmValue (Get-PcmValue $config 'Recover' @{}) 'RequireAnchors' $true)
+    $shapeRefused = [System.Collections.Generic.List[object]]::new()
+    $exoStates = Get-PcmExoStateSet -Id ([string[]]@($targets | Where-Object { -not (Get-PcmResourceIntent -Item $_) -and (-not $requireAnchors -or (Test-PcmEntraGuid ([string]$_.entra_id))) } | ForEach-Object { [string]$_.entra_id })) -TagAttribute $config.Retention.TagAttribute
     if ($targets.Count) { Write-PcmItem -Context $context -Status Info -Text ('Exchange Online state of {0} object(s) read in {1}' -f $targets.Count, (Format-PcmDuration $clock.Elapsed.TotalSeconds)) }
     foreach ($item in $targets) {
         $guid = [string]$item.object_guid
@@ -3409,6 +4404,13 @@ function Invoke-PcmRecover {
             continue
         }
         $entry = [pscustomobject]@{ Item = $item; Record = $record; Row = $row; EntraId = [string]$item.entra_id; Exo = $null; Path = ''; CloudGuid = ''; AwaitInactive = $false; Original = @(Get-PcmOriginalLicence $item); TargetedSync = ''; TargetedSyncDetail = '' }
+        $shape = @(Get-PcmAnchorFinding -Item $item -Record $record -Path 'SharedDeleted' | Where-Object { $_.Level -eq 'Refuse' })
+        if ($shape.Count -and $requireAnchors) {
+            $entry | Add-Member -NotePropertyName AnchorText -NotePropertyValue (($shape | ForEach-Object { '{0}: {1}' -f $_.Code, $_.Message }) -join ' | ') -Force
+            Set-PcmRowResult -Row $row -Status Error -Detail ('not rolled back, nothing was changed on this object: ' + $entry.AnchorText)
+            [void]$shapeRefused.Add($entry)
+            continue
+        }
         $exo = $exoStates[$entry.EntraId]
         if (-not $exo) { $exo = Get-PcmExoState -Identity $entry.EntraId -TagAttribute $config.Retention.TagAttribute }
         $entry.Exo = $exo
@@ -3432,6 +4434,7 @@ function Invoke-PcmRecover {
         $entry.Path = 'User'
         [void]$plan.Add($entry)
     }
+    $anchorRefused = @($shapeRefused) + @(Invoke-PcmRecoverAnchor -Plan $plan -Convert $convert)
     $planUsers = @($plan | Where-Object { $_.Path -eq 'User' })
     $planBack = @($plan | Where-Object { $_.Path -eq 'Back' })
     $planShared = @($plan | Where-Object { $_.Path -in @('Shared', 'SharedDeleted') })
@@ -3443,12 +4446,16 @@ function Invoke-PcmRecover {
         $(if ($planBack.Count) { "; $($planBack.Count) already back on-premises (case hold only)" } else { '' }), $(if ($partial.Count) { "; $($partial.Count) shared mailbox(es) not fully converted, rolled back like users" } else { '' }))
 
     Write-PcmStep -Context $context -Title 'Plan and confirmation' -Icon Plan
+    Write-PcmSteeringSummary -ActionName 'Recover'
     Write-PcmItem -Context $context -Status Info -Text ('Users, in waves of {0}: source of authority back to AD, delta sync, Exchange plan removed (licences as before Convert), MailUser with the on-premises GUID, cloud mailbox kept as ComponentShared under the case hold' -f [Math]::Max(1, [int](Get-PcmValue $context 'UserWaveSize' 500)))
     if ($planShared.Count) { Write-PcmItem -Context $context -Status Info -Text ('Shared mailboxes, in waves of {0} (Recover.WaveSize, or Licensing.Shared.Parallel when it is not set): case hold, Entra Connect scheduler paused, identities deleted (mailboxes inactive), deleted permanently, scheduler resumed, recreated from AD by a delta sync' -f (Get-PcmRecoverWaveSize $config)) }
     $recoverEstimate = Get-PcmDurationEstimate -UserWaves ([Math]::Ceiling(@($planUsers + $planBack).Count / [Math]::Max(1, [int](Get-PcmValue $context 'UserWaveSize' 500)))) -SharedRounds ([Math]::Ceiling($planShared.Count / (Get-PcmRecoverWaveSize $config)))
     if ($recoverEstimate.Text) { Write-PcmItem -Context $context -Status Info -Icon Clock -Text ('Rough estimate: about {0} (typical tenant; a slow Microsoft 365 evening can take much longer)' -f $recoverEstimate.Text) }
     foreach ($entry in $plan) { $entry.Row.FinalStatus = 'Planned'; Write-PcmLog -Context $context -Message ('Planned: {0} ({1})' -f $entry.Row.Identity, $entry.Path) -Level Sub }
     if ($planUsers.Count -or $planShared.Count) { Test-PcmEntraConnectAvailable }
+    if ([bool](Get-PcmValue (Get-PcmValue $config 'Recover' @{}) 'RequireAdVerified' $false) -and $context.Mode -ne 'Apply') {
+        Write-PcmItem -Context $context -Status Info -Icon Key -Text "Recover.RequireAdVerified = `$true: Apply will require -AdVerified or typing 'AD VERIFIED' before any change."
+    }
     if ($context.Mode -ne 'Apply') {
         foreach ($title in @('Users: back on-premises', 'Shared mailboxes', 'Licence group')) { Skip-PcmStep -Title $title -Reason 'Preview: not run.' -Icon Write }
         $probeFailure = [string](Get-PcmValue $context 'EntraProbeFailure' '')
@@ -3457,17 +4464,31 @@ function Invoke-PcmRecover {
         return
     }
     if (-not $plan.Count) { throw 'Nothing to roll back (see above).' }
+    Confirm-PcmAdVerified
+    if (@($planResources).Count) {
+        if ([bool](Get-PcmValue $config.Resources 'OnPremisesReady' $false)) {
+            Confirm-PcmTypedConsent -Label 'Resources.OnPremisesReady' -ExpectedPhrase 'ON-PREMISES READY'
+        }
+        if ([bool](Get-PcmValue $config.Resources 'AllowUnprotectedDeletion' $false)) {
+            Confirm-PcmTypedConsent -Label 'Resources.AllowUnprotectedDeletion' -ExpectedPhrase 'ALLOW UNPROTECTED DELETION'
+        }
+    }
     $lossWarning = if (@($planResources | Where-Object { (Get-PcmResourceProtectionMode $_.Intent) -eq 'None' }).Count) { ' UNPROTECTED native resources: NO hold, NO inactive copy; cloud-created reservations/messages are NOT preserved or merged. Deletion may destroy them. Acknowledge after export/reconciliation.' } else { '' }
     Confirm-PcmApply (('Roll back {0} object(s) of Convert batch {1}?' -f $plan.Count, $convert.id) + $lossWarning)
+    Open-PcmJournalWrite
     if ($resume) { $context.BatchId = [string]$resume.id }
     else {
         $context.BatchId = New-PcmBatch $context.Journal Recover @{ ConvertBatch = $convert.id; SnapshotId = [long]$convert.snapshot_id; SnapshotRunId = [string]$context.SnapshotRunId; SnapshotHash = [string]$context.SnapshotHash; Environment = $config.Environment; TenantId = [string]$config.Cloud.TenantId
-            Account = [Security.Principal.WindowsIdentity]::GetCurrent().Name; ToolVersion = $toolVersion; ScopeJson = (@{ Identity = $Identity; CsvPath = $CsvPath; SearchBase = $SearchBase; Group = $Group; MaxObjects = $MaxObjects; Identities = @(Get-PcmIdentityList).Count; Scope = $Scope } | ConvertTo-Json -Compress) }
+            Account = (Get-PcmOperatorIdentity); ToolVersion = $toolVersion; ScopeJson = (@{ Identity = $Identity; CsvPath = $CsvPath; SearchBase = $SearchBase; Group = $Group; MaxObjects = $MaxObjects; Identities = @(Get-PcmIdentityList).Count; Scope = $Scope } | ConvertTo-Json -Compress) }
     }
     foreach ($entry in $plan) {
         $values = @{ kind = [string]$entry.Item.kind; identity = $entry.Row.Identity; entra_id = $entry.EntraId; status = 'Running' }
         if ($entry.Path -eq 'CloudResource') { $values.original_json = ($entry.Intent | ConvertTo-Json -Depth 15 -Compress) }
         Set-PcmBatchItem $context.Journal $context.BatchId ([string]$entry.Item.object_guid) $values
+    }
+    foreach ($entry in $anchorRefused) {
+        Write-PcmJournal -ObjectGuid ([string]$entry.Item.object_guid) -Step 'AnchorRefused' -Outcome Fail -Detail ([string]$entry.AnchorText) -Item @{
+            kind = [string]$entry.Item.kind; identity = $entry.Row.Identity; entra_id = [string]$entry.EntraId; status = 'Failed'; step = 'AnchorRefused'; message = [string]$entry.AnchorText }
     }
     foreach ($entry in $resourceBlocked) {
         Write-PcmJournal -ObjectGuid ([string]$entry.Item.object_guid) -Step 'ResourcePreconditionFailed' -Outcome Fail -Detail $entry.Row.Detail -Item @{
@@ -3576,10 +4597,11 @@ function Write-PcmBatchRecord {
     if (-not $batchId -or -not $context.Journal) { return }
     $isFollowUp = Test-PcmSameText $Action 'Check'
     if (-not $isFollowUp -and -not (Test-PcmSameText $effectiveMode 'Apply')) { return }
+    if (-not $isFollowUp -and [bool](Get-PcmValue $context 'JournalReadOnly' $false)) { return }
     $outcome = Get-PcmOutcome $context
     if (-not $isFollowUp) {
         Add-PcmBatchRun $context.Journal $batchId @{ RunId = [string]$context.RunId; Action = $Action; Mode = [string]$effectiveMode; Started = $context.StartTime.ToUniversalTime()
-            Account = [Security.Principal.WindowsIdentity]::GetCurrent().Name; ToolVersion = $toolVersion; Source = (Get-PcmSourceText); Overrides = (@($context.ConfigOverrides) -join ' | ')
+            Account = (Get-PcmOperatorIdentity); ToolVersion = $toolVersion; Source = (Get-PcmSourceText); Overrides = (@(@($context.ConfigOverrides) + @(@(Get-PcmValue $context 'RunOverrides' @()) | ForEach-Object { $_ })) -join ' | ')
             Status = [string]$outcome.Status; ExitCode = [int]$outcome.ExitCode; Done = [int]$outcome.Counts.Success; Pending = [int]$outcome.Counts.Pending; Errors = [int]$outcome.Counts.Error
             Skipped = [int]$outcome.Counts.Skipped; LogFile = [string]$context.LogFile }
     }
@@ -3604,6 +4626,224 @@ function Write-PcmBatchRecord {
         $context.NextSteps = @(@($context.NextSteps) + $lines)
         $context.FallbackNext = @(@($context.FallbackNext) + $lines)
     }
+}
+
+function Invoke-PcmCleanup {
+    <#
+    Lists (Preview) or deletes (Apply, after typing CLEANUP) old backup copies, logs and reports while enforcing the minimum history floor
+    (at least 10 backup generations and 90 days unless -AllowBelowMinimumHistory is passed explicitly). Never deletes journal batches, never
+    deletes a snapshot needed by an active Convert batch, never deletes the last verified copy, and never deletes the last clear generation
+    when Storage.Protect is enabled.
+    #>
+    $config = $context.Config
+    $apply = Test-PcmSameText $context.Mode 'Apply'
+    $cleanupCfg = Get-PcmValue $config 'Cleanup' @{}
+    $configuredGen = [int](Get-PcmValue $cleanupCfg 'MinGenerations' 10)
+    $configuredDays = [int](Get-PcmValue $cleanupCfg 'MinDays' 90)
+    $floorGen = 10
+    $floorDays = 90
+    if ($AllowBelowMinimumHistory) {
+        $minGen = [Math]::Max(1, $configuredGen)
+        $minDays = [Math]::Max(0, $configuredDays)
+        $existingOverrides = @(@(Get-PcmValue $context 'RunOverrides' @()) | ForEach-Object { [string]$_ } | Where-Object { $_ })
+        $note = 'Cleanup.AllowBelowMinimumHistory = true: using MinGenerations = {0}, MinDays = {1} (floor is {2} generations / {3} days)' -f $minGen, $minDays, $floorGen, $floorDays
+        $context.RunOverrides = @($existingOverrides + @($note))
+    } else {
+        $minGen = [Math]::Max($floorGen, $configuredGen)
+        $minDays = [Math]::Max($floorDays, $configuredDays)
+        if ($configuredGen -lt $floorGen -or $configuredDays -lt $floorDays) {
+            Write-PcmLog -Context $context -Message ('Cleanup floor enforced: keeping at least {0} generation(s) and {1} day(s) (configured: {2} / {3}). Pass -AllowBelowMinimumHistory to override explicitly.' -f $minGen, $minDays, $configuredGen, $configuredDays) -Level Warning
+        }
+    }
+
+    Write-PcmStep -Context $context -Title 'Inventory and minimum history' -Icon Folder
+    $context.CurrentOperation = 'Inventory-Cleanup'
+    $nowUtc = [datetime]::UtcNow
+    $cutoffUtc = $nowUtc.AddDays(-$minDays)
+    $protectOn = -not (Test-PcmSameText ([string](Get-PcmValue (Get-PcmValue $config 'Storage' @{}) 'Protect' 'Off')) 'Off')
+    $refuseForeign = [bool](Get-PcmValue $config.Store 'RefuseForeignObjects' $true)
+    $inUse = Get-PcmSnapshotInUse -JournalPath $config.Store.JournalPath -Root $context.Root -RefuseForeignObjects $refuseForeign
+    if (-not $inUse.Readable) {
+        Write-PcmLog -Context $context -Message ('The journal {0} could not be read ({1}): no backup copy will be deleted in this run.' -f $config.Store.JournalPath, $inUse.Message) -Level Warning
+    }
+    $neededIds = @{}
+    foreach ($entry in @($inUse.Items | Where-Object { $null -ne $_ })) {
+        $sid = [long](Get-PcmValue $entry 'SnapshotId' 0)
+        if ($sid -gt 0) { $neededIds[$sid] = [string](Get-PcmValue $entry 'Batch' '') }
+    }
+
+    $candidates = [System.Collections.Generic.List[object]]::new()
+    $keptList = [System.Collections.Generic.List[object]]::new()
+
+    $addRow = {
+        param([string]$Category, [string]$Path, [string]$ActionName, [string]$Reason)
+        $row = [ordered]@{
+            Identity = [IO.Path]::GetFileName($Path); Kind = $Category; PrimarySmtpAddress = $Path; ObjectGuid = ''; ExchangeGuid = ''
+            Action = $ActionName; Entra = ''; ExchangeOnline = ''; TeamsStorage = ''; Licence = ''; Holds = ''; Permissions = ''
+            FinalStatus = $(if ($ActionName -eq 'Keep') { 'Skipped' } else { 'Planned' }); Detail = $Reason; Warnings = ''
+        }
+        [void]$context.Rows.Add($row)
+        return $row
+    }
+
+    if (Test-Path -LiteralPath $config.Store.BackupFolder -PathType Container) {
+        $dbFiles = @(Get-ChildItem -LiteralPath $config.Store.BackupFolder -Filter '*.db' -File -ErrorAction Stop | Sort-Object LastWriteTimeUtc -Descending)
+        $lastVerified = ''
+        foreach ($db in $dbFiles) {
+            if ([IO.File]::Exists($db.FullName + '.sha256')) {
+                $check = Test-PcmSnapshotHash -Path $db.FullName
+                if ($check -and (Test-PcmSameText ([string]$check.State) 'Verified')) {
+                    $lastVerified = $db.FullName
+                    break
+                }
+            }
+        }
+        $lastClear = if ($dbFiles.Count) { $dbFiles[0].FullName } else { '' }
+        for ($idx = 0; $idx -lt $dbFiles.Count; $idx++) {
+            $db = $dbFiles[$idx]
+            $rank = $idx + 1
+            $reasons = [System.Collections.Generic.List[string]]::new()
+            if (-not $inUse.Readable) { [void]$reasons.Add('kept: journal unreadable (safe default)') }
+            if ($db.Name -match '_snapshot(\d+)_') {
+                $snapNum = [long]$Matches[1]
+                if ($neededIds.ContainsKey($snapNum)) { [void]$reasons.Add(('kept: needed by batch {0}' -f $neededIds[$snapNum])) }
+            }
+            if ($lastVerified -and (Test-PcmSameText $db.FullName $lastVerified)) { [void]$reasons.Add('kept: last verified copy') }
+            if ($protectOn -and $lastClear -and (Test-PcmSameText $db.FullName $lastClear)) { [void]$reasons.Add('kept: last clear generation (protection on)') }
+            if ($rank -le $minGen) { [void]$reasons.Add(('kept: among the newest {0}' -f $minGen)) }
+            if ($db.LastWriteTimeUtc -gt $cutoffUtc) { [void]$reasons.Add(('kept: younger than {0} days' -f $minDays)) }
+
+            $related = [System.Collections.Generic.List[string]]::new()
+            [void]$related.Add($db.FullName)
+            foreach ($ext in @('.sha256', '.auth', '.pcmenc', '.pcmenc.sha256')) {
+                if ([IO.File]::Exists($db.FullName + $ext)) { [void]$related.Add($db.FullName + $ext) }
+            }
+            if ($reasons.Count) {
+                $why = $reasons -join '; '
+                [void]$keptList.Add([pscustomobject]@{ Category = 'Backup'; Path = $db.FullName; Reason = $why })
+                $null = & $addRow 'Backup' $db.FullName 'Keep' $why
+            } else {
+                $ageDays = [int][Math]::Floor(($nowUtc - $db.LastWriteTimeUtc).TotalDays)
+                $why = 'candidate: older than {0} days ({1} d) and beyond newest {2} generations' -f $minDays, $ageDays, $minGen
+                foreach ($f in $related) {
+                    $row = & $addRow 'Backup' $f 'Delete' $why
+                    [void]$candidates.Add([pscustomobject]@{ Category = 'Backup'; Path = $f; Reason = $why; Row = $row })
+                }
+            }
+        }
+    }
+
+    $activeFiles = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($activePath in @([string]$context.LogFile, [string]$context.TranscriptPath) | Where-Object { $_ }) {
+        try { [void]$activeFiles.Add([IO.Path]::GetFullPath($activePath)) } catch { $null = $_ }
+    }
+    foreach ($folderSpec in @(
+            @{ Category = 'Log'; Folder = $config.Logging.Folder; Patterns = @('*.log', '*.txt') }
+            @{ Category = 'Report'; Folder = $config.Report.Folder; Patterns = @('*.html', '*.csv', '*.json') }
+        )) {
+        if (-not (Test-Path -LiteralPath $folderSpec.Folder -PathType Container)) { continue }
+        $files = @(@(foreach ($pat in $folderSpec.Patterns) { Get-ChildItem -LiteralPath $folderSpec.Folder -Filter $pat -File -ErrorAction SilentlyContinue }) |
+                Sort-Object LastWriteTimeUtc -Descending)
+        for ($idx = 0; $idx -lt $files.Count; $idx++) {
+            $f = $files[$idx]
+            $rank = $idx + 1
+            $reasons = [System.Collections.Generic.List[string]]::new()
+            if ($activeFiles.Contains($f.FullName)) { [void]$reasons.Add('kept: current run file') }
+            if ($rank -le $minGen) { [void]$reasons.Add(('kept: among the newest {0}' -f $minGen)) }
+            if ($f.LastWriteTimeUtc -gt $cutoffUtc) { [void]$reasons.Add(('kept: younger than {0} days' -f $minDays)) }
+            if ($reasons.Count) {
+                $why = $reasons -join '; '
+                [void]$keptList.Add([pscustomobject]@{ Category = $folderSpec.Category; Path = $f.FullName; Reason = $why })
+                $null = & $addRow $folderSpec.Category $f.FullName 'Keep' $why
+            } else {
+                $ageDays = [int][Math]::Floor(($nowUtc - $f.LastWriteTimeUtc).TotalDays)
+                $why = 'candidate: older than {0} days ({1} d) and beyond newest {2}' -f $minDays, $ageDays, $minGen
+                $row = & $addRow $folderSpec.Category $f.FullName 'Delete' $why
+                [void]$candidates.Add([pscustomobject]@{ Category = $folderSpec.Category; Path = $f.FullName; Reason = $why; Row = $row })
+            }
+        }
+    }
+
+    $journalBatches = @()
+    if ([IO.File]::Exists($config.Store.JournalPath)) {
+        $jConn = $null
+        try {
+            $jConn = Open-PcmStore -Path $config.Store.JournalPath -Kind Journal -Root $context.Root -ReadOnly -RefuseForeignObjects $refuseForeign
+            $journalBatches = @(Invoke-PcmSql $jConn "SELECT id, action, status, created_utc FROM batch ORDER BY created_utc DESC" -As Rows)
+        } catch { $journalBatches = @() }
+        finally { Close-PcmStore $jConn }
+    }
+    foreach ($jb in $journalBatches) {
+        Write-PcmItem -Context $context -Status Info -Icon Batch -Text ('Journal batch {0} ({1}, {2}, {3}): kept (journal batches are never deleted automatically)' -f $jb.id, $jb.action, $jb.status, $jb.created_utc)
+    }
+
+    Write-PcmItem -Context $context -Status Info -Icon Folder -Text ('Minimum history: at least {0} generation(s) and {1} day(s). Kept: {2} item(s). Candidates for deletion: {3} file(s).' -f $minGen, $minDays, $keptList.Count, $candidates.Count)
+    foreach ($k in $keptList) {
+        Write-PcmItem -Context $context -Status Skip -Text ('{0} [{1}] - {2}' -f $k.Path, $k.Category, $k.Reason)
+    }
+    foreach ($c in $candidates) {
+        Write-PcmItem -Context $context -Status Warn -Text ('{0} [{1}] - {2}' -f $c.Path, $c.Category, $c.Reason)
+    }
+
+    Write-PcmStep -Context $context -Title 'Plan and confirmation' -Icon Plan
+    $context.CurrentOperation = 'Confirm-Cleanup'
+    if (-not $candidates.Count) {
+        $context.NoChangeMade = $true
+        Write-PcmItem -Context $context -Status Ok -Text 'Nothing eligible for deletion under the minimum history rules.'
+        Skip-PcmStep -Title 'Cleanup' -Reason 'No candidate file to delete.'
+        return
+    }
+    if (-not $apply) {
+        $context.NoChangeMade = $true
+        Write-PcmItem -Context $context -Status Info -Text ('Preview only: {0} file(s) would be deleted. Nothing was changed.' -f $candidates.Count)
+        Skip-PcmStep -Title 'Cleanup' -Reason 'Preview mode: nothing deleted.'
+        $context.NextSteps = @(
+            'Review the candidate list above (remember that deleting old copies can remove the last pre-intrusion generation). To delete them interactively, run:',
+            (Get-PcmCommandLine -ActionName 'Cleanup' -ModeName 'Apply')
+        )
+        return
+    }
+    if (Test-PcmNonInteractiveProcess) {
+        $context.NoChangeMade = $true
+        throw "Cleanup -Mode Apply is never automatic and cannot run with -NonInteractive (even with -Force). Run interactively and type 'CLEANUP' to confirm deletion of $($candidates.Count) file(s)."
+    }
+    $typed = ''
+    try {
+        Write-Host ''
+        $typed = Read-Host ("Cleanup will permanently delete {0} file(s). Type 'CLEANUP' to confirm (any letter case; -Force does not bypass this)" -f $candidates.Count)
+    } catch {
+        $context.ConfirmationUnavailable = $true; $context.NoChangeMade = $true
+        throw ("Cleanup -Mode Apply cannot prompt for 'CLEANUP' in this console ({0}). Nothing was deleted." -f $_.Exception.Message)
+    }
+    $typedStr = [string]$typed
+    if ($typedStr -match '[\x00-\x1f\u200B-\u200F\uFEFF]' -or -not (Test-PcmSameText $typedStr.Trim() 'CLEANUP')) {
+        $context.Cancelled = $true; $context.NoChangeMade = $true
+        throw "Cleanup was not confirmed ('CLEANUP' not entered): nothing was deleted."
+    }
+
+    Write-PcmStep -Context $context -Title 'Cleanup' -Icon Write
+    $context.CurrentOperation = 'Invoke-Cleanup'
+    $deletedCount = 0
+    foreach ($c in $candidates) {
+        try {
+            if ([IO.File]::Exists($c.Path)) {
+                [IO.File]::Delete($c.Path)
+                $deletedCount++
+                $c.Row.FinalStatus = 'Success'
+                $c.Row.Detail = 'deleted'
+                Write-PcmLog -Context $context -Message ('Deleted: {0}' -f $c.Path) -Level Detail
+                Write-PcmItem -Context $context -Status Ok -Text ('Deleted: {0}' -f $c.Path)
+            } else {
+                $c.Row.FinalStatus = 'Skipped'
+                $c.Row.Detail = 'already absent'
+            }
+        } catch {
+            $c.Row.FinalStatus = 'Error'
+            $c.Row.Detail = $_.Exception.Message
+            Write-PcmLog -Context $context -Message ('Could not delete {0}: {1}' -f $c.Path, $_.Exception.Message) -Level Warning
+        }
+    }
+    Write-PcmItem -Context $context -Status Ok -Text ('Cleanup finished: {0} file(s) deleted, {1} item(s) kept.' -f $deletedCount, $keptList.Count)
 }
 
 # =================================================================================================
@@ -3638,30 +4878,81 @@ try {
         $taskConfig = if ($script:ConfigPathBound) { Resolve-PcmPath $(if ($BaseConfigPath) { $BaseConfigPath } else { $ConfigPath }) 'ConfigPath' $PSScriptRoot } else { '' }
         $context['ScheduleSetting'] = Get-PcmScheduleSetting -Config $config -At $At -ScriptPath (Join-Path $PSScriptRoot 'Invoke-PraCloudMailbox.ps1') -ConfigPath $taskConfig
     }
-    $modeText = if ($Action -eq 'Check') { 'Read-only' } elseif ($effectiveMode -eq 'Apply') { $(if ($Action -eq 'Collect') { 'Apply (the snapshot is written)' } elseif ($Action -eq 'Schedule') { 'Apply (the task is registered)' } else { 'Apply (changes are made)' }) } else { 'Preview (nothing is changed)' }
+    $modeText = if ($Action -eq 'Check') { 'Read-only' } elseif ($effectiveMode -eq 'Apply') { $(if ($Action -eq 'Collect') { 'Apply (the snapshot is written)' } elseif ($Action -eq 'Schedule') { 'Apply (the task is registered)' } elseif ($Action -eq 'Cleanup') { 'Apply (files deleted after typing CLEANUP)' } else { 'Apply (changes are made)' }) } else { 'Preview (nothing is changed)' }
     $banner = [ordered]@{ 'Action' = @('Mode', $Action); 'Mode' = @($(if ($effectiveMode -eq 'Apply') { 'Write' } else { 'Plan' }), $modeText) }
     $objects = if ($CsvPath) { "list $(Split-Path $CsvPath -Leaf) ($(@($context.Identities).Count) object(s))" } elseif ($Identity) { "one object: $Identity" } elseif ($SearchBase) { "OU $SearchBase" } elseif ($Group) { "group $Group" } else { '' }
     if ($MaxObjects -gt 0 -and $objects) { $objects += " $dot first $MaxObjects" } elseif ($MaxObjects -gt 0) { $objects = "first $MaxObjects objects" }
     if ($Action -eq 'Schedule') { $banner['Task'] = @('Target', ('{0} {1} every day at {2}' -f $context.ScheduleSetting.TaskName, $dot, $context.ScheduleSetting.At)) }
-    else { $banner['Scope'] = @('Target', $(if ($Action -eq 'Collect') { Get-PcmScopeText $config } elseif ($Batch) { "batch $Batch" + $(if ($objects) { " $dot $objects" } else { '' }) } else { $(if ($objects) { $objects } else { "snapshot $(if ($Snapshot) { $Snapshot } else { 'last complete' })" + $(if ($Scope -ne 'All') { " $dot $Scope" } else { '' }) }) })) }
-    if ($Action -notin @('Collect', 'Schedule') -and $config.Cloud.Organization) { $banner['Tenant'] = @('Cloud', $config.Cloud.Organization) }
-    if ($Action -ne 'Schedule') { $banner['Database'] = @('Folder', $config.Store.Path) }
-    $skipSnapshotCheck = $AcceptUnverifiedSnapshot -and -not (Test-PcmSameText $Action 'Collect')
+    elseif ($Action -eq 'Cleanup') { $banner['Scope'] = @('Folder', ('backup, logs and reports (min {0} gen / {1} d)' -f [Math]::Max($(if ($AllowBelowMinimumHistory) { 1 } else { 10 }), [int]$config.Cleanup.MinGenerations), [Math]::Max($(if ($AllowBelowMinimumHistory) { 0 } else { 90 }), [int]$config.Cleanup.MinDays))) }
+    else { $banner['Scope'] = @('Target', $(if ($Action -eq 'Collect') { Get-PcmScopeText $config } elseif ($TestRestore) { 'newest protected backup copy (.pcmenc)' } elseif ($Batch) { "batch $Batch" + $(if ($objects) { " $dot $objects" } else { '' }) } else { $(if ($objects) { $objects } else { "snapshot $(if ($Snapshot) { $Snapshot } else { 'last complete' })" + $(if ($Scope -ne 'All') { " $dot $Scope" } else { '' }) }) })) }
+    if ($Action -notin @('Collect', 'Schedule', 'Cleanup') -and -not $TestRestore -and $config.Cloud.Organization) { $banner['Tenant'] = @('Cloud', $config.Cloud.Organization) }
+    if ($Action -notin @('Schedule', 'Cleanup')) { $banner['Database'] = @('Folder', $config.Store.Path) }
+    if ($ExpectedFingerprint -and $Action -notin @('Collect', 'Schedule', 'Cleanup')) {
+        $banner['Fingerprint'] = @('Key', ('expected {0} (checked when the snapshot is read)' -f (Format-PcmFingerprint $ExpectedFingerprint)))
+    }
+    $skipSnapshotCheck = $AcceptUnverifiedSnapshot -and -not (Test-PcmSameText $Action 'Collect') -and -not (Test-PcmSameText $Action 'Cleanup')
     if ($skipSnapshotCheck) {
         $context.SnapshotCheck = 'skipped on request (-AcceptUnverifiedSnapshot)'
         $withoutHash = [IO.File]::Exists($config.Store.Path) -and -not [IO.File]::Exists($config.Store.Path + '.sha256')
         $banner['Integrity'] = @('Key', $(if ($withoutHash) { 'Skipped on request (-AcceptUnverifiedSnapshot): this snapshot cannot be verified because it has no .sha256 file; this run goes on because -AcceptUnverifiedSnapshot was given' } else { 'Skipped on request (-AcceptUnverifiedSnapshot): a snapshot file changed after its Collect does not stop this run' }))
     }
     $banner['Config'] = @('Config', ('{0} {1} Environment {2}' -f (Split-Path $config._Path -Leaf), $dot, $config.Environment))
+    $runOverrides = [System.Collections.Generic.List[string]]::new()
+    $bannerOverrides = [System.Collections.Generic.List[string]]::new()
+    if ((Test-PcmSameText $Action 'Recover') -and -not [bool]$config.Recover.RequireAnchors) {
+        [void]$runOverrides.Add('Recover.RequireAnchors = false: an identity id that is not a GUID, an Entra object with another immutable id and a shared mailbox without the tag of the tool are warnings, not refusals')
+        [void]$bannerOverrides.Add('Recover.RequireAnchors = $false in the configuration file: the checks of the cloud objects against the snapshot and the journal only warn in this run')
+    }
+    if (-not (Test-PcmSameText $Action 'Schedule') -and -not [bool]$config.Store.RefuseForeignObjects) {
+        [void]$runOverrides.Add('Store.RefuseForeignObjects = false: unexpected SQLite objects (triggers, views or virtual tables) are warned instead of refused')
+        [void]$bannerOverrides.Add('Store.RefuseForeignObjects = $false in the configuration file: unexpected SQLite triggers, views or virtual tables only warn in this run')
+    }
+    if ($runOverrides.Count -gt 0) {
+        $context.RunOverrides = $runOverrides.ToArray()
+        $banner['Override'] = @('Key', ($bannerOverrides -join '; '))
+    }
     if (@($context.ConfigOverrides).Count) { $banner['Settings'] = @('Key', ('{0} setting(s) differ from {1}: {2}{3}' -f @($context.ConfigOverrides).Count, (Split-Path $BaseConfigPath -Leaf), ((@($context.ConfigOverrides) | Select-Object -First 3) -join '; '), $(if (@($context.ConfigOverrides).Count -gt 3) { '; ...' } else { '' }))) }
     $banner['Log'] = @('Log', $context.LogFile)
     Write-PcmBanner -Context $context -Title 'PRA Cloud Mailbox' -Subtitle "Exchange DR $dot scenario 2 $dot on-premises lost $([char]0x2192) Exchange Online" -Details $banner
     foreach ($difference in @($context.ConfigOverrides)) { Write-PcmLog -Context $context -Message ('Run setting changed from the configuration file: {0}' -f $difference) -Level Detail }
-    if ($skipSnapshotCheck) { Write-PcmLog -Context $context -Message 'Snapshot check: skipped on request (-AcceptUnverifiedSnapshot).' -Level Detail }
+    foreach ($override in @(@(Get-PcmValue $context 'RunOverrides' @()) | ForEach-Object { $_ })) { Write-PcmLog -Context $context -Message ('Override in this run: {0}' -f $override) -Level Warning }
+    if (-not (Test-PcmSameText $Action 'Schedule')) {
+        foreach ($envFinding in @(Get-PcmSqliteEnvironmentWarning)) { Write-PcmLog -Context $context -Message $envFinding.Message -Level Warning }
+    }
+    foreach ($configWarning in @(Get-PcmConfigurationWarning -Config $config -Action $Action)) { Write-PcmLog -Context $context -Message $configWarning -Level Warning }
+    $engineReport = Get-PcmEngineReport -IncludeCloudModules:$false
+    if ($engineReport.PatchWarning) { Write-PcmLog -Context $context -Message $engineReport.PatchWarning -Level Warning }
+    if ($Action -in @('Check', 'Convert', 'Recover') -and -not $TestRestore) {
+        $topologyWarning = Get-PcmHostTopologyWarning -Config $config
+        if ($topologyWarning) { Write-PcmLog -Context $context -Message $topologyWarning -Level Warning }
+    }
+    if (-not $ResolveOnly) {
+        $baseFiles = if ($BaseConfigPath) { @($BaseConfigPath) } else { @() }
+        $folderExposure = Get-PcmFolderExposure -Root $PSScriptRoot -Config $config -BaseFile $baseFiles
+        Write-PcmFolderExposure -Context $context -Result $folderExposure
+        if ($effectiveMode -eq 'Apply' -and [bool](Get-PcmValue (Get-PcmValue $config 'Security' @{}) 'RequireProtectedFolders' $false) -and @($folderExposure.Blocking).Count -gt 0) {
+            $context.NoChangeMade = $true
+            throw (Format-PcmExposureRefusal -Result $folderExposure)
+        }
+    }
+    if ($skipSnapshotCheck) {
+        Write-PcmLog -Context $context -Message 'Snapshot check: skipped on request (-AcceptUnverifiedSnapshot).' -Level Detail
+        Confirm-PcmTypedConsent -Label '-AcceptUnverifiedSnapshot' -RequireReason
+    }
+    if ($effectiveMode -eq 'Apply') {
+        Initialize-PcmWindowsEvent -Context $context
+        if ((Test-PcmSameText $Action 'Recover') -and -not [bool]$config.Recover.RequireAnchors) { Add-PcmOverride -Context $context -Id 'RequireAnchorsOff' -Text 'Recover.RequireAnchors = $false' -Origin 'file' }
+        if (-not (Test-PcmSameText $Action 'Schedule') -and -not [bool]$config.Store.RefuseForeignObjects) { Add-PcmOverride -Context $context -Id 'RefuseForeignObjectsOff' -Text 'Store.RefuseForeignObjects = $false' -Origin 'file' }
+        if ($skipSnapshotCheck) { Add-PcmOverride -Context $context -Id 'AcceptUnverifiedSnapshot' -Text '-AcceptUnverifiedSnapshot' -Origin 'command line' }
+        if ($Force) { Add-PcmOverride -Context $context -Id 'Force' -Text '-Force' -Origin 'command line' }
+        if ($AllowBelowMinimumHistory) { Add-PcmOverride -Context $context -Id 'AllowBelowMinimumHistory' -Text '-AllowBelowMinimumHistory' -Origin 'command line' }
+        if ([bool](Get-PcmValue (Get-PcmValue $config 'Resources' @{}) 'AllowUnprotectedDeletion' $false)) { Add-PcmOverride -Context $context -Id 'AllowUnprotectedDeletion' -Text 'Resources.AllowUnprotectedDeletion = $true' -Origin 'file' }
+        Write-PcmApplyStarted -Context $context
+    }
 
     Write-PcmPlan -Context $context -Titles (Get-PcmPlanTitle)
-    if ($Action -notin @('Collect', 'Schedule')) { Test-PcmCloudModuleAvailable }
-    switch ($Action) { 'Collect' { Invoke-PcmCollect } 'Schedule' { Invoke-PcmSchedule } 'Check' { if ($ResolveOnly) { Invoke-PcmResolveGroup } elseif ($Batch) { Invoke-PcmCheckBatch } else { Invoke-PcmCheck } } 'Convert' { Invoke-PcmConvert } 'Recover' { Invoke-PcmRecover } }
+    if ($Action -notin @('Collect', 'Schedule', 'Cleanup') -and -not $TestRestore) { Test-PcmCloudModuleAvailable }
+    switch ($Action) { 'Collect' { Invoke-PcmCollect } 'Schedule' { Invoke-PcmSchedule } 'Cleanup' { Invoke-PcmCleanup } 'Check' { if ($TestRestore) { Invoke-PcmCheckTestRestore } elseif ($ResolveOnly) { Invoke-PcmResolveGroup } elseif ($Batch) { Invoke-PcmCheckBatch } else { Invoke-PcmCheck } } 'Convert' { Invoke-PcmConvert } 'Recover' { Invoke-PcmRecover } }
     $context.RunReachedEnd = $true
 }
 catch {
@@ -3708,7 +4999,7 @@ finally {
     if ($Action -eq 'Collect' -and (Get-Command Disconnect-PcmExchange -ErrorAction SilentlyContinue)) {
         try { Disconnect-PcmExchange -Context $context } catch { $context.Issues.Add([pscustomobject]@{ Message = "Exchange session: $($_.Exception.Message)"; Source = 'Exchange' }) }
     }
-    if ($Action -notin @('Collect', 'Schedule') -and (Get-Command Disconnect-PcmCloud -ErrorAction SilentlyContinue)) {
+    if ($Action -notin @('Collect', 'Schedule', 'Cleanup') -and -not $TestRestore -and (Get-Command Disconnect-PcmCloud -ErrorAction SilentlyContinue)) {
         try { Add-PcmModuleWarning -Warning @($PcmEntryModuleWarnings); $PcmEntryModuleWarnings.Clear(); Disconnect-PcmCloud -Context $context } catch { Write-PcmLog -Context $context -Message ('Signing out of Microsoft 365 failed ({0}). This does not change the result of the run. Close this PowerShell window before you run another tool.' -f (ConvertTo-PcmPlainMessage $_.Exception.Message)) -Level Warning }
     }
     # The time limit of the calls goes with the run, whatever stopped it.
@@ -3726,10 +5017,10 @@ finally {
 }
 
 # SIG # Begin signature block
-# MIImKQYJKoZIhvcNAQcCoIImGjCCJhYCAQExDzANBglghkgBZQMEAgEFADB5Bgor
+# MIImKgYJKoZIhvcNAQcCoIImGzCCJhcCAQExDzANBglghkgBZQMEAgEFADB5Bgor
 # BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
-# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCDa812qC8ZOkhCf
-# Gh6lYmAbzFWqhL41GZWoc44Fx1hmVaCCDW8wggZyMIIEWqADAgECAghkM1HTxzif
+# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCBiSzTvSACjLeGy
+# 6znp/vI26ohqGuizArJ+gp9g+7V2e6CCDW8wggZyMIIEWqADAgECAghkM1HTxzif
 # CDANBgkqhkiG9w0BAQsFADB8MQswCQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMx
 # EDAOBgNVBAcMB0hvdXN0b24xGDAWBgNVBAoMD1NTTCBDb3Jwb3JhdGlvbjExMC8G
 # A1UEAwwoU1NMLmNvbSBSb290IENlcnRpZmljYXRpb24gQXV0aG9yaXR5IFJTQTAe
@@ -3801,28 +5092,28 @@ finally {
 # ULeH38N0Vr83psiJVuBSxQyt5nRVrpYz7FACq5gtXELkyViq/rGOlJKaRrgQ6WWq
 # eoIXqKhVFAdP/jAEm2M8ezoVYsUgPyKY2OcuecV9coulAcxUIUydx6qYiOfsGj5u
 # Dy7l4aYjvB771wkUMzUQwxzcDYXJtMMTaWRe6n9EemR67jc73u5CJyFg3PfA5WR1
-# wZislcdCZuS6MYIYEDCCGAwCAQEwgYwweDELMAkGA1UEBhMCVVMxDjAMBgNVBAgM
+# wZislcdCZuS6MYIYETCCGA0CAQEwgYwweDELMAkGA1UEBhMCVVMxDjAMBgNVBAgM
 # BVRleGFzMRAwDgYDVQQHDAdIb3VzdG9uMREwDwYDVQQKDAhTU0wgQ29ycDE0MDIG
 # A1UEAwwrU1NMLmNvbSBDb2RlIFNpZ25pbmcgSW50ZXJtZWRpYXRlIENBIFJTQSBS
 # MQIQBof4ljXihJpmCqqt2mhAWzANBglghkgBZQMEAgEFAKCBhDAYBgorBgEEAYI3
 # AgEMMQowCKACgAChAoAAMBkGCSqGSIb3DQEJAzEMBgorBgEEAYI3AgEEMBwGCisG
-# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCCjl8IH2CLW
-# d4kxLss/nZHAvvDCpGLsMCUqy0HS1d/3OzANBgkqhkiG9w0BAQEFAASCAgABrrRE
-# Jd5SQbKnn33uX8sFkbWYGvtuy2nZcEmqJYbFg6QUngbZb9Sh2z1zHbcwXKMtN6BX
-# jJ7Hfr64+xKdCbohH0UzxUUUVA/5BKBtFN+Xxu1xp0dq7ZaKg1heBNBKJDX1S4PU
-# garpvkVjr0i2XdrE7gMnmeXGzjSR3s2LDu/kX5UJ5jFQCADDcjKhfBeu26V6eSQ5
-# 1zMXwT6HR6K2z3Ar/Ehs7eBoXLKwJJ3qT9Y9n7JG16+0UBNn4FOZgCBj5SNFCMbJ
-# AgyUiqMoSVE1VfwFjcw4cYoVzWBNKA4honhJNx78W77TYLmrfd97SYEh/OofGzby
-# xbV6OYc8oFKgOUNx+PiMd19yqAG+u8GqSaokRe9xxrmMB5hKpyCnI47YcOYX/Gx5
-# mnWvBw0CyWSwgTLRarzExOKMY3EY13F0n0SbO6T0ixMv70mcJ1ct4CPDVn7gj1dB
-# 6Adj1A8CGOO8eBXEB2RN8EhvRCC3MzxVA0sqYfq9L+0py+oXhAac21vJIUluoJfO
-# 86JY5sbvqEl/3er1jGjpe7/jRNm1Un0Ou8pRFTrLbxFKt0zBIOsgCyRh46bK6/wX
-# 28RaRrdhm+S4w+hEN5ij4xSFyN3RtuyG8hUifaruede5BDdj5yMLhATRjpMeIy9a
-# LZlCnj6UUBcoKv2EfFJiU8T16RoMjIk+4CFF0KGCFM0wghTJBgorBgEEAYI3AwMB
-# MYIUuTCCFLUGCSqGSIb3DQEHAqCCFKYwghSiAgEDMQ0wCwYJYIZIAWUDBAIBMIGJ
+# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCA/Q5thZzvN
+# CjHfc0DqQUPoEF86zXqEy1+bp4KKdMeO/zANBgkqhkiG9w0BAQEFAASCAgAkO0+W
+# VdQBH6tFERaQhS6plINZIuy6n/W4rSgBeUV5e70hjAEXe/6ZB1bupcbCR+/i9gB6
+# PUEmYOIPlUWS3GQCsIL9SqSiCP9kjPJ+KqifDkUuGsd4Bv2IcTX/zdN2kjSRpp0J
+# xFuTECc4O/HlbO67txIMyqTMOSJYcl1XUPu953bNYMx3gM5Cq/JjPl5YYamu3zTd
+# Zr2BTf/W+jFwqYZ8y81bb1Qv/oQt6U85gbql7GgFA/AYoh/S2iJCyCEJppIPuqFi
+# Ru+jh5HIraCIqEBuJd0cLEllT2eJZX6LhoYO+sYb6iXerJEOqECF2hoh1NUxAG4x
+# BPj1UhdwhGnVAt21jTls9qtWJnvQkn/IW548zgrFyOYR8W+VZXUSk9ZqbI8F2sv3
+# CivcHMaRlxF0xYjTAchy8Uh7VgTAiWRt7qA39z00EhWRL6qCXDfczyfYxI7mAgzM
+# 56mHeFJM232GDmvpA4WUg0uRF7DEdlwjVJ/L2nBhX2cNFyb88naF7fRiMQ8W62wB
+# rSsFYV2M02G3zg0C/zJfwgUe00ac9i4spfFx/n9G+7ezft90zZ27BcjoAYPMtPoA
+# UwbWrEjWPtlXO1W8/yDhqoWuOys+fvBtz67aU3EKA91k9eOFwglu52gWXEGXo+xV
+# ZHIJ8mLtDG3aIHGIb9qq2u5o4Tn+QYpewxcF46GCFM4wghTKBgorBgEEAYI3AwMB
+# MYIUujCCFLYGCSqGSIb3DQEHAqCCFKcwghSjAgEDMQ0wCwYJYIZIAWUDBAIBMIGJ
 # BgsqhkiG9w0BCRABBKB6BHgwdgIBAQYMKwYBBAGCqTABAwYBMDEwDQYJYIZIAWUD
-# BAIBBQAEINyhLZgudDyrMyjU70Sa1chNaZ0ZngeeSpct6CEp2Ue+Agg4OFGpjJGm
-# VxgPMjAyNjExMTcxODM4NDVaMAMCAQECEBuPMOSAWurRJ4UAJDK0Kv6gghGnMIIE
+# BAIBBQAEIBJILokW4cUXMhyRycyP48WwshowpIKlV6LfpRRgXVLnAghDvUjnuDGi
+# HxgPMjAyNjExMjkxNTQzNDBaMAMCAQECEDdY+sBtSIuuYc3OYHA0Lg6gghGnMIIE
 # 8zCCAtugAwIBAgIQVEP4N71a7hgBhHK4XNqO4zANBgkqhkiG9w0BAQsFADByMQsw
 # CQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMxEDAOBgNVBAcMB0hvdXN0b24xETAP
 # BgNVBAoMCFNTTCBDb3JwMS4wLAYDVQQDDCVTU0wuY29tIFRpbWVzdGFtcGluZyBJ
@@ -3917,17 +5208,17 @@ finally {
 # rDMtXndUg3qhJL4pA3ZUlo7w5lM5ml+A7ijr/3Gk2v4QRoDeE2ShmTXdHgtqo8L/
 # fT119mYcETycE2NYGRXsBl3N0rzDsHRr8P3TrprqhRrX04iS0P7eQ+lDxgS3yhGn
 # 3OzWGhDt9Gf2x1qe0/qdhFAVOkXxzMZz4Uat6xsAfzX0+/m8GEKW5Ojw/HY+kLvV
-# wzSPOzGCAlUwggJRAgEBMIGGMHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhh
+# wzSPOzGCAlYwggJSAgEBMIGGMHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhh
 # czEQMA4GA1UEBwwHSG91c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMM
 # JVNTTC5jb20gVGltZXN0YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4Y
 # AYRyuFzajuMwCwYJYIZIAWUDBAIBoIIBYDAaBgkqhkiG9w0BCQMxDQYLKoZIhvcN
-# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTExNzE4Mzg0NVowKAYJKoZIhvcNAQk0
-# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEIJER
-# 1ckN/8kfeFQqa1riEYahQ3DVl9zad5lF3pEcaNL1MIHIBgsqhkiG9w0BCRACLzGB
+# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTEyOTE1NDM0MFowKAYJKoZIhvcNAQk0
+# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEIAfY
+# 5L/nd9/AL5eFCoYbW8nNWZH36MLL7nkAdJTrJv47MIHIBgsqhkiG9w0BCRACLzGB
 # uDCBtTCBsjCBrwQgV0/qF6r6XnxqK5sIyZixc15FCzhzykTmokygkw5j87AwgYow
 # dqR0MHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhhczEQMA4GA1UEBwwHSG91
 # c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMMJVNTTC5jb20gVGltZXN0
 # YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4YAYRyuFzajuMwCgYIKoZI
-# zj0EAwIERjBEAiBFIqv3xBIiKCc4UFlW9KcwbJMq066zOg0Ozc61TrwwJAIgSgtR
-# hZmGoW57oyEW1hNeZuMkozEVag0GrehFP9SxW6k=
+# zj0EAwIERzBFAiBHue7PyY5KPK9ljfVzM8G8ttXzDu5nrAe4S2MQiHkJbwIhAPsp
+# 2LYXstdaiLb9lXJUCwG6ez4CO8gPlkbaPIxPUcDZ
 # SIG # End signature block

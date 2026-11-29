@@ -373,7 +373,9 @@ function Invoke-PcmGuiAskEvent {
     if (-not $run.StopAsked) { $yes = Show-PcmGuiQuestion -Title ([string](Get-PcmGuiValue $Record 'title' 'PRA Cloud Mailbox')) -Text $text }
     # Only the answer file the run named next to its own event file.
     if ($answer -and $answer.StartsWith($run.EventPath + '.answer-', [StringComparison]::OrdinalIgnoreCase)) {
-        [IO.File]::WriteAllText($answer, $(if ($yes) { 'yes' } else { 'no' }))
+        $qNonce = [string](Get-PcmGuiValue $Record 'nonce' '')
+        $payload = if ($qNonce) { ('{0} {1}' -f $qNonce, $(if ($yes) { 'yes' } else { 'no' })) } else { $(if ($yes) { 'yes' } else { 'no' }) }
+        [IO.File]::WriteAllText($answer, $payload)
     }
     Add-PcmGuiLine ('Answer: ' + $(if ($yes) { 'yes' } else { 'no' })) 'Info'
     if ($current) { Set-PcmGuiRow $current @{ Status = 'Running' } }
@@ -675,10 +677,11 @@ function Start-PcmGuiRun {
     $base = Join-Path $folder ([guid]::NewGuid().ToString('N'))
     $command = Get-PcmGuiCommand -Root $g.Root -ConfigPath $config.Path -Request $request -Engine $engine.Path -BaseConfigPath $config.Base
     if (Get-PcmGuiHook 'NoConsole') { $command.NeedsConsoleWindow = $false }
-    $child = Start-PcmGuiChildProcess -Command $command -Root $g.Root -EventPath ($base + '.events.jsonl') -StopPath ($base + '.stop')
+    $runNonce = [guid]::NewGuid().ToString('N')
+    $child = Start-PcmGuiChildProcess -Command $command -Root $g.Root -EventPath ($base + '.events.jsonl') -StopPath ($base + '.stop') -Nonce $runNonce
     $g.Run = @{
         Request = $request; Config = $config; Purpose = $Purpose; Process = $child.Process; Output = $child.Output; Errors = $child.Errors; Key = $previewKey; Pending = $pending
-        EventPath = ($base + '.events.jsonl'); StopPath = ($base + '.stop'); Base = $base; Position = [long]0; Result = $null; ResultCount = 0; LogFile = ''; TargetText = ''
+        EventPath = ($base + '.events.jsonl'); StopPath = ($base + '.stop'); Nonce = $runNonce; Base = $base; Position = [long]0; Result = $null; ResultCount = 0; LogFile = ''; TargetText = ''
         Clock = [Diagnostics.Stopwatch]::StartNew(); StartedAt = [datetime]::Now; StopAsked = $false; Command = $command
         Counts = @{ Ok = 0; Warn = 0; Fail = 0 }; Partial = ''; Seen = (New-Object 'Collections.Generic.List[string]'); Hidden = 0; Asked = (New-Object 'Collections.Generic.HashSet[int]')
     }
@@ -717,7 +720,7 @@ function Get-PcmGuiLatestSnapshotId {
     try {
         $path = [string]$g.State.Config.Store.Path
         if (-not $path -or -not (Test-Path -LiteralPath $path -PathType Leaf)) { return [long]0 }
-        $connection = Open-PcmStore -Path $path -Root $g.Root -ReadOnly
+        $connection = Open-PcmStore -Path $path -Root $g.Root -ReadOnly -RefuseForeignObjects ([bool](Get-PcmValue $g.State.Config.Store 'RefuseForeignObjects' $true))
         try {
             $latest = Get-PcmSnapshot $connection
             return $(if ($latest) { [long]$latest.id } else { [long]0 })
@@ -790,7 +793,8 @@ function Stop-PcmGuiRun {
     <# Asks the run to stop: it finishes the object in progress, starts no other one and ends normally (journal, report); the batch can then be continued. #>
     $g = $script:Gui; $run = $g.Run
     if (-not $run -or $run.StopAsked) { return }
-    [IO.File]::WriteAllText($run.StopPath, (Get-Date).ToString('o'))
+    $stopBody = if ($run.ContainsKey('Nonce') -and $run['Nonce']) { ('{0} {1}' -f $run['Nonce'], (Get-Date).ToString('o')) } else { (Get-Date).ToString('o') }
+    [IO.File]::WriteAllText($run.StopPath, $stopBody)
     $run.StopAsked = $true
     Add-PcmGuiLine 'Stop asked: the object in progress is finished, no other one is started; the run then ends normally. Continue the batch to go on.' 'Warn'
     Set-PcmGuiRunPill 'Stopping' 'Warn'
@@ -1081,8 +1085,8 @@ function Update-PcmGuiNext {
 # SIG # Begin signature block
 # MIImKwYJKoZIhvcNAQcCoIImHDCCJhgCAQExDzANBglghkgBZQMEAgEFADB5Bgor
 # BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
-# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCCBp5F7gDHKbh8G
-# DDpnZGjQkow0Y26H1uvTbjzJlUcLo6CCDW8wggZyMIIEWqADAgECAghkM1HTxzif
+# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCAPVZxQI9hI+TC+
+# KzWm1U7TKD24J/k5kWoonbqa3kQTEKCCDW8wggZyMIIEWqADAgECAghkM1HTxzif
 # CDANBgkqhkiG9w0BAQsFADB8MQswCQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMx
 # EDAOBgNVBAcMB0hvdXN0b24xGDAWBgNVBAoMD1NTTCBDb3Jwb3JhdGlvbjExMC8G
 # A1UEAwwoU1NMLmNvbSBSb290IENlcnRpZmljYXRpb24gQXV0aG9yaXR5IFJTQTAe
@@ -1159,23 +1163,23 @@ function Update-PcmGuiNext {
 # A1UEAwwrU1NMLmNvbSBDb2RlIFNpZ25pbmcgSW50ZXJtZWRpYXRlIENBIFJTQSBS
 # MQIQBof4ljXihJpmCqqt2mhAWzANBglghkgBZQMEAgEFAKCBhDAYBgorBgEEAYI3
 # AgEMMQowCKACgAChAoAAMBkGCSqGSIb3DQEJAzEMBgorBgEEAYI3AgEEMBwGCisG
-# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCBoSiUXnbyW
-# pxkEz5+q4zHqgKBs6LHMrAqZ8/C2p5lEtzANBgkqhkiG9w0BAQEFAASCAgAw5oC6
-# eh0isqm+V5WVKuUutbdsaCBm52pc+RTwjl/OdprbfzsaihXjbzVfiBJ4LRhaqiAn
-# x1QpmZznWsCfTQN1L5N1tXpNA5WllNoAN8TXEQz1BzReUgZD0pKzIIRRk+tXndUE
-# OQPW1iM3Wmyh9gKv93xZKQtkxaOdSRGS1z21xH0VXll1hX6fIQHnceAXwST2/3Zh
-# 9QPLC+VUIQ0PzsQk0wlzjU+3orTv6jDDsSwSR8ckJc13IsjUIZkgceIX4ab3QlJV
-# rhhWHVhJmA4msHWYNP7ilXSMnIHO7jxwJS6Rf9bldH/FjxXiowwXqmZ2qpm5f3ow
-# RK8DZy0r7xmk1mTpGSy3mpN9AdjJNWbTIQbu2c7jaTv8Vsec6ub3MqENQUVHMhmu
-# ZDcrAelRJeCHPMdhc7o4lQIuwEuQ7YokX3iQR3eStiuMr0fVuyNWaf/s9yL6Oz/M
-# 4q7jnniO54x5Ao/xfhxf7cc+IxtgwXH4Srf/e1RijZTyIjOXwKIU4bxHEdKP7aVb
-# AAOERxfNcEyeCnWorbUeMF1MbJJKh2FmGr3rUBShIFEVf0gD3OUXI5xjmicVCzRs
-# jABVP2d/J6NHPriK8dumdGs0aFP1Bs2U4RgOvgpbHiCIPM0bohDjIudJ8btoRg6Z
-# I2PmcaiZRMHLvbXIn06LmhdT7dX70LsEutax2aGCFM8wghTLBgorBgEEAYI3AwMB
+# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCD0nCDbYyOn
+# cvtl9uTyg5NEW6kHzvYeTSvTQHZTYvwHcTANBgkqhkiG9w0BAQEFAASCAgAG7I+H
+# oFevaGy9UAToZYKV1TYkK0ixuIulWWVihB/cID1FJzmfMcFfGyzbaHeCmEzMc2mP
+# iquBhuex+l+URhN96eSNqwjJaPIkw62E2OiN1dtAFGNELPTxLf3EuKBarJwzCJCo
+# 4WEdoEjPkLqT8vgKlkBTj0UAcXdNOL38n3lTbpxYWOpB4YHfcOHgB4T1Mnwnfs5j
+# ED5WkorzI7zGNDMa9K58EXWowOrCU/aUpsbJssBPX/ktDV5rzJlZCAq71KEd5N0t
+# qlUKcQFxCGnYncSJCTbM5kJa/eGlRAHNpW35g9oG/ZQqWqChCxF/g0zxDBfWNLtj
+# Xt8P+Ph2IDZ8D8H2alpcY0q49Ex2zOtovdapVHth934pG3NcsbN0LXjLBF5ud8xx
+# LbCtuv8Gv9AvCIpfBjtfIOfNL7sNuz+BV+Opfh9q5nT17yHgVHmFlXJRLQE/c7+T
+# xM/7QxGCFA3gD4zs1u9clKWFZ3YfSl/k7VzGWQLAW1Et+GkbVZQUk1xuAN6P8T7x
+# gE7yOKo5gOuDyV3yt6y78ffgIVX6bfNyZN3Ti+d0yJIVDmwIpLmpB4lUuUDzmwG6
+# kFMO+VOXXihq0T/9RFdSExKsiifDZJkUJBqw0DNKwG1wRTKtm9NtMfjlGjkdt0L1
+# Xug7NLr/CY0/l5IkE/g7mlGTprwUFAaa987yTKGCFM8wghTLBgorBgEEAYI3AwMB
 # MYIUuzCCFLcGCSqGSIb3DQEHAqCCFKgwghSkAgEDMQ0wCwYJYIZIAWUDBAIBMIGJ
 # BgsqhkiG9w0BCRABBKB6BHgwdgIBAQYMKwYBBAGCqTABAwYBMDEwDQYJYIZIAWUD
-# BAIBBQAEIDSYAwECLAV8MwvYJVBLE2Lv5LxmtzThlrHkPXW7Hb7uAggz0KDJxOad
-# CRgPMjAyNjExMTUyMDA2MzNaMAMCAQECECXxfpKyjXLwsEMSl2mRtmygghGnMIIE
+# BAIBBQAEICAAYeuZjEm/uag2ALr9jae1mxoalyP2+PaXv8e6Bd3HAghNIOL6NVsy
+# uRgPMjAyNjExMjkxNTQ0MjBaMAMCAQECEFOgBLp6032mDbkCvHf2o9ugghGnMIIE
 # 8zCCAtugAwIBAgIQVEP4N71a7hgBhHK4XNqO4zANBgkqhkiG9w0BAQsFADByMQsw
 # CQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMxEDAOBgNVBAcMB0hvdXN0b24xETAP
 # BgNVBAoMCFNTTCBDb3JwMS4wLAYDVQQDDCVTU0wuY29tIFRpbWVzdGFtcGluZyBJ
@@ -1274,13 +1278,13 @@ function Update-PcmGuiNext {
 # czEQMA4GA1UEBwwHSG91c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMM
 # JVNTTC5jb20gVGltZXN0YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4Y
 # AYRyuFzajuMwCwYJYIZIAWUDBAIBoIIBYDAaBgkqhkiG9w0BCQMxDQYLKoZIhvcN
-# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTExNTIwMDYzM1owKAYJKoZIhvcNAQk0
-# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEIEU5
-# 8Hqq7t1IC+a+qViskYVM4jgsVR7KR6AQaE9IsQ5KMIHIBgsqhkiG9w0BCRACLzGB
+# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTEyOTE1NDQyMFowKAYJKoZIhvcNAQk0
+# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEIIuQ
+# LG8f4k+hMd54fUUsHiIUvwGgGAajt9jkWcGl+HsBMIHIBgsqhkiG9w0BCRACLzGB
 # uDCBtTCBsjCBrwQgV0/qF6r6XnxqK5sIyZixc15FCzhzykTmokygkw5j87AwgYow
 # dqR0MHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhhczEQMA4GA1UEBwwHSG91
 # c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMMJVNTTC5jb20gVGltZXN0
 # YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4YAYRyuFzajuMwCgYIKoZI
-# zj0EAwIESDBGAiEA6oMYD50yx+jtTXrtBarHx8Fmx+4tIuJYi4W04KOPI+MCIQCU
-# KImC3KWDeWQg8cb7IQHTOXwMyGPi7iBqUjmk42mIdA==
+# zj0EAwIESDBGAiEAiMJtI+0WZe738rnDKJpq7ouqDkw9HVbEjbq/AT2F+uYCIQCE
+# zaIJH02dq5Hpa+StQ0vNNZk/+jS5pulfGTCpNGESxg==
 # SIG # End signature block

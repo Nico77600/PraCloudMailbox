@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.5
+﻿#Requires -Version 7.6
 # The one JSON reader and the culture-invariant dates of the whole package.
 
 BeforeAll {

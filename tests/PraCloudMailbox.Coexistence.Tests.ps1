@@ -11,7 +11,7 @@
     Author  : Nicolas Fabert
     Version : 2.1.1
 #>
-#Requires -Version 7.5
+#Requires -Version 7.6
 
 BeforeAll {
     . (Join-Path $PSScriptRoot 'GlobalState.ps1')

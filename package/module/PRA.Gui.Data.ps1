@@ -148,7 +148,7 @@ function ConvertTo-PcmGuiShownArgument {
 
 function Get-PcmGuiEngine {
     <#
-        The PowerShell that runs an action (every action, Collect included): PowerShell 7.5 or later. Returns Ok, Path, Version and the problem when there is none.
+        The PowerShell that runs an action (every action, Collect included): PowerShell 7.6 or later. Returns Ok, Path, Version and the problem when there is none.
     #>
     $candidates = [Collections.Generic.List[string]]::new()
     if ($PSVersionTable.PSEdition -eq 'Core') { $candidates.Add((Join-Path $PSHOME 'pwsh.exe')) }
@@ -159,11 +159,11 @@ function Get-PcmGuiEngine {
     foreach ($candidate in (Get-PcmGuiOrdinalUnique @($candidates | Where-Object { $_ -and (Test-Path -LiteralPath $_) }))) {
         $text = [regex]::Match([string](Get-Item -LiteralPath $candidate).VersionInfo.ProductVersion, '^\d+(\.\d+){1,3}').Value
         if (-not $text) { continue }
-        if ([version]$text -ge [version]'7.5') { return [pscustomobject]@{ Ok = $true; Path = $candidate; Version = $text; Problem = '' } }
+        if ([version]$text -ge [version]'7.6') { return [pscustomobject]@{ Ok = $true; Path = $candidate; Version = $text; Problem = '' } }
         if (-not $best) { $best = "$candidate ($text)" }
     }
-    $problem = 'PowerShell 7.5 or later (pwsh.exe) not found: every action runs in PowerShell 7.5 or later (winget install Microsoft.PowerShell).'
-    if ($best) { $problem = "PowerShell 7.5 or later needed, found ${best}: every action runs in PowerShell 7.5 or later." }
+    $problem = 'PowerShell 7.6 or later (pwsh.exe) not found: every action runs in PowerShell 7.6 or later (winget install Microsoft.PowerShell).'
+    if ($best) { $problem = "PowerShell 7.6 or later needed, found ${best}: every action runs in PowerShell 7.6 or later." }
     return [pscustomobject]@{ Ok = $false; Path = ''; Version = ''; Problem = $problem }
 }
 
@@ -264,7 +264,7 @@ function Read-PcmGuiState {
     $state.SnapshotExists = Test-Path -LiteralPath $config.Store.Path
     if ($state.SnapshotExists) {
         try {
-            $connection = Open-PcmStore -Path $config.Store.Path -Root $Root -ReadOnly
+            $connection = Open-PcmStore -Path $config.Store.Path -Root $Root -ReadOnly -RefuseForeignObjects ([bool](Get-PcmValue $config.Store 'RefuseForeignObjects' $true))
             try {
                 $state.Snapshots = @(Get-PcmSnapshotList $connection)
                 $state.Snapshot = if ($SnapshotId -gt 0) { Get-PcmSnapshot $connection -Id $SnapshotId } else { Get-PcmSnapshot $connection }
@@ -279,7 +279,7 @@ function Read-PcmGuiState {
     $state.JournalExists = Test-Path -LiteralPath $config.Store.JournalPath
     if ($state.JournalExists) {
         try {
-            $journal = Open-PcmStore -Path $config.Store.JournalPath -Root $Root -Kind Journal -ReadOnly
+            $journal = Open-PcmStore -Path $config.Store.JournalPath -Root $Root -Kind Journal -ReadOnly -RefuseForeignObjects ([bool](Get-PcmValue $config.Store 'RefuseForeignObjects' $true))
             try {
                 $state.Batches = @(Invoke-PcmSql $journal 'SELECT * FROM batch ORDER BY created_utc DESC' -As Rows)
                 $state.Items = @(Invoke-PcmSql $journal 'SELECT batch_id, object_guid, kind, identity, step, status, message FROM batch_item' -As Rows)
@@ -575,7 +575,7 @@ function Get-PcmGuiGroupInSnapshot {
     $answer = [pscustomobject]@{ HasTables = $false; Count = 0; Name = ''; Members = 0; Mailboxes = 0; Skipped = 0; Candidates = @(); Error = '' }
     if (-not $State.Config -or -not $State.Snapshot -or -not $Value.Trim()) { return $answer }
     try {
-        $connection = Open-PcmStore -Path $State.Config.Store.Path -Root $State.Root -ReadOnly
+        $connection = Open-PcmStore -Path $State.Config.Store.Path -Root $State.Root -ReadOnly -RefuseForeignObjects ([bool](Get-PcmValue $State.Config.Store 'RefuseForeignObjects' $true))
         try {
             $found = Find-PcmTargetGroup $connection ([long]$State.Snapshot.id) $Value
             $answer.HasTables = [bool]$found.HasTables
@@ -608,7 +608,7 @@ function Get-PcmGuiSnapshotFact {
     $lines = [Collections.Generic.List[string]]::new()
     $lines.Add(('Snapshot #{0} ({1})' -f $State.Snapshot.id, (Format-PcmGuiTime ([string](Get-PcmGuiValue $State.Snapshot 'finished_utc' '')))))
     try {
-        $connection = Open-PcmStore -Path $State.Config.Store.Path -Root $State.Root -ReadOnly
+        $connection = Open-PcmStore -Path $State.Config.Store.Path -Root $State.Root -ReadOnly -RefuseForeignObjects ([bool](Get-PcmValue $State.Config.Store 'RefuseForeignObjects' $true))
         try {
             $row = @(Invoke-PcmSql $connection 'SELECT email_addresses_json, recipient_type_details, organizational_unit FROM mailbox WHERE snapshot_id = @id AND object_guid = @g COLLATE NOCASE' @{ id = [long]$State.Snapshot.id; g = [string]$match.object_guid } -As Rows) | Select-Object -First 1
             if ($row -and $row.email_addresses_json) { foreach ($address in @($row.email_addresses_json | ConvertFrom-PcmJson)) { foreach ($one in @($address)) { $lines.Add(([string]$one -replace '^smtp:', 'SMTP ')) } } }
@@ -624,8 +624,8 @@ function Get-PcmGuiSnapshotFact {
 # SIG # Begin signature block
 # MIImKgYJKoZIhvcNAQcCoIImGzCCJhcCAQExDzANBglghkgBZQMEAgEFADB5Bgor
 # BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
-# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCDMEebhLj0OzHLx
-# yFyTZUQ5KGM2EQpLrYi4jPIqySaS+6CCDW8wggZyMIIEWqADAgECAghkM1HTxzif
+# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCD9+7kUhOFv3fk1
+# S8bqfBOSGww+A+gvAu8NTs+kzci5HqCCDW8wggZyMIIEWqADAgECAghkM1HTxzif
 # CDANBgkqhkiG9w0BAQsFADB8MQswCQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMx
 # EDAOBgNVBAcMB0hvdXN0b24xGDAWBgNVBAoMD1NTTCBDb3Jwb3JhdGlvbjExMC8G
 # A1UEAwwoU1NMLmNvbSBSb290IENlcnRpZmljYXRpb24gQXV0aG9yaXR5IFJTQTAe
@@ -702,23 +702,23 @@ function Get-PcmGuiSnapshotFact {
 # A1UEAwwrU1NMLmNvbSBDb2RlIFNpZ25pbmcgSW50ZXJtZWRpYXRlIENBIFJTQSBS
 # MQIQBof4ljXihJpmCqqt2mhAWzANBglghkgBZQMEAgEFAKCBhDAYBgorBgEEAYI3
 # AgEMMQowCKACgAChAoAAMBkGCSqGSIb3DQEJAzEMBgorBgEEAYI3AgEEMBwGCisG
-# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCDApUC2kuMq
-# W9oxTeIp87+sLCt/T6TZ3AxrHKWSCagbIDANBgkqhkiG9w0BAQEFAASCAgB8SXRk
-# H7EoSdnWqRZUcucS0ZknP7+TiZX4TY+LtDV/LiQFFYMSjJLNrSc5tcY/J2zS/2Bj
-# x/jdtrXDas2k3hjfcCjlpb//XvasrO+3freEbYjdIu70l9EkkkLB2hjxwGApxgtp
-# h+sDGQ6f0XNg5x/HRe5hbf5PnFULKdqg6aSpGgQ7D4/nqOdymdEdOIqyCNy8Bsgc
-# u/tVepYtTZa7Z8Zz+yTiMIiqGmGLT/0tgiU+Qd2E7+z7CjrLmkR6UeagVlrO7YQU
-# hcRayHg1feAYh6Nnf9DNcQEsesvmFfU/OcyQNUl7rey2sEXQ8ghUJADK9aFb55Du
-# 6AqoSqbY2hndr8cj1+C4SqF9l+XMyuKKA1ivgIcrg5ZsWaZ5mloACSoR/tZo23NI
-# 2hc6PthhfK9EtJowNjuA7MkiX4Me9jhXrgTOWmmpfX/fJ8Y8IwIacg2Phk/Y0tR4
-# 99G5cuFfRGtVCtaPkbxhXtHaL71HJdpJPRv372OjDoCjbOlbv16vQi00qMG12tBY
-# +ewz/qgZoUbkZ1B5BxFoJ6VCpM4Nlm4wwKxmw7VvrrFo+bktiD73Q1lrQEG05UZW
-# THm5zECcq31IGQMoE2R3XvUyPT8ZdC6YrWPcK5Kw1CoghIjC6tXbgv7svP0XL4G6
-# 9SSungs9FZMJyZ6U+b4oxxGZNLnPFRPcGlJw0qGCFM4wghTKBgorBgEEAYI3AwMB
+# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCDY4FOCGRnl
+# EIjK5pgIr2ik/DsAz7nFujA6nCq1WlulszANBgkqhkiG9w0BAQEFAASCAgACKb2N
+# 7U25PYQTrqGU6b9IteFtyQWS8LjtSc1k1PebS4KMTgQIoYc7aLcX7N5FWpBBM3VU
+# nq6vDgHdss9p+6YIv3MdD3LLPKl4uM7n0NPwb8VOFSnNCUUOzoBoyJNrSha1LYAM
+# c4ZpLt7G1q8FgOObbHyrHdgc5QVZjVXTDJUoD9xZRz8vWdFIu4a/FrsnD9hRtQET
+# CgCRPaC81burV6jpJLbBXotZag8XIkC94QMgE0c+J2GGSldYKsm+EoycQFpHgw1o
+# QAGbos96bc51PmbHjaIBswZznfjF6qE+fkwO7hDopCTI0JpBLwF2jHehl44vPIL8
+# aeq8f8Hdc4LI7bggxTdgONpQx5DYjx0dy8oopYdZdn81i+RtjArqQXLziwO0nOx3
+# VAnNbgq/LcPUXndIkUOg3XPeMf1o7NwF/Gs6RJNKLfxaGae+IAE1iJBDz/Y6hq40
+# c2g/VmpUZx5dEyUgcKYWG3DpN3igqWFRJwg9ylp+V0M0NVobziy7thP1IqI/yvYm
+# CDNw8C4gUtt8s2tTpBudnMFzjIgj1s0uo7yjkwQcVakVXyDaqeSE672n5NVlB1Vt
+# 34I6GV1kRen31YRpylUGCfy/hmIL6tdQmvgZn2v1NAy9D0wMfXEZ++9tV80qFbik
+# cqFhqDYv4I/vOVCLPCzl0Jk0D3H5ymCheDs8+aGCFM4wghTKBgorBgEEAYI3AwMB
 # MYIUujCCFLYGCSqGSIb3DQEHAqCCFKcwghSjAgEDMQ0wCwYJYIZIAWUDBAIBMIGJ
 # BgsqhkiG9w0BCRABBKB6BHgwdgIBAQYMKwYBBAGCqTABAwYBMDEwDQYJYIZIAWUD
-# BAIBBQAEIEVQBLJXCcaXKKAUk0pPm5CAejcFfOXhZ4/8dNiS3VQcAghXHHUQsMPD
-# JBgPMjAyNjExMTcxODM5MjNaMAMCAQECEDE0579c6PzwLq68uTCe1C2gghGnMIIE
+# BAIBBQAEILcQ6lObDXOiUo3GmltsPBxKpWKUVpYB1FFz1gy/bBX5AggJwyzQ0C9A
+# FRgPMjAyNjExMjkxNTQ0MDFaMAMCAQECED1xiC5hnEJiothmDYa112ygghGnMIIE
 # 8zCCAtugAwIBAgIQVEP4N71a7hgBhHK4XNqO4zANBgkqhkiG9w0BAQsFADByMQsw
 # CQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMxEDAOBgNVBAcMB0hvdXN0b24xETAP
 # BgNVBAoMCFNTTCBDb3JwMS4wLAYDVQQDDCVTU0wuY29tIFRpbWVzdGFtcGluZyBJ
@@ -817,13 +817,13 @@ function Get-PcmGuiSnapshotFact {
 # czEQMA4GA1UEBwwHSG91c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMM
 # JVNTTC5jb20gVGltZXN0YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4Y
 # AYRyuFzajuMwCwYJYIZIAWUDBAIBoIIBYDAaBgkqhkiG9w0BCQMxDQYLKoZIhvcN
-# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTExNzE4MzkyM1owKAYJKoZIhvcNAQk0
-# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEINOg
-# ktoRnZl8td5/q3qz5uR1Qcwvm+DeV3B4bxYw+mYHMIHIBgsqhkiG9w0BCRACLzGB
+# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTEyOTE1NDQwMVowKAYJKoZIhvcNAQk0
+# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEIO7P
+# LM32a6cFiJ1yvKoMqUB43ccNnIzbs+4uQieP+atEMIHIBgsqhkiG9w0BCRACLzGB
 # uDCBtTCBsjCBrwQgV0/qF6r6XnxqK5sIyZixc15FCzhzykTmokygkw5j87AwgYow
 # dqR0MHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhhczEQMA4GA1UEBwwHSG91
 # c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMMJVNTTC5jb20gVGltZXN0
 # YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4YAYRyuFzajuMwCgYIKoZI
-# zj0EAwIERzBFAiEA2QdqJmIXgDBWGgxxMqIMQvVS41oblnzikuTC72/QbYQCIDXN
-# 5BdpnYsR1rL/UzjTjYcJKeylkSKarCSh4/lTc/7U
+# zj0EAwIERzBFAiEA9DNeoi0qoTgQsZ9KIe+9he9dXBYVrdNQLBDK8lz6GMQCIBvJ
+# qKEvS7F6pp8vioI2CxrvH2zlIqCVDaQLMxPWpST6
 # SIG # End signature block

@@ -6,7 +6,7 @@
 .NOTES
     Author  : Nicolas Fabert
 #>
-#Requires -Version 7.5
+#Requires -Version 7.6
 
 BeforeDiscovery {
     $script:BrowserAvailable = [bool](@("${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Google\Chrome\Application\chrome.exe") |

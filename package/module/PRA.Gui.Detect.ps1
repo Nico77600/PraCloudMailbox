@@ -32,8 +32,8 @@ function Find-PcmGuiCertificate {
 }
 
 function Get-PcmGuiSignInLight {
-    <# The light of the sign-in: the certificate (store, expiry, private key) or the interactive sign-in. Returns Status, Name, Detail and Ok. #>
-    param([string]$SignIn = 'Certificate', [string]$Thumbprint = '', [string]$AppId = '', [string]$Tenant = '', [object]$Find)
+    <# The light of the sign-in: the certificate (store, expiry, private key, host topology) or the interactive sign-in. Returns Status, Name, Detail and Ok. #>
+    param([string]$SignIn = 'Certificate', [string]$Thumbprint = '', [string]$AppId = '', [string]$Tenant = '', [object]$Find, [AllowNull()][object]$PartOfDomain = $null, [bool]$AcceptedHostTopology = $false)
     if ([string]::Equals($SignIn, 'Interactive', [StringComparison]::OrdinalIgnoreCase)) {
         $build = [Environment]::OSVersion.Version.Build
         if ($build -lt 17763) { return @{ Name = 'Sign-in: interactive'; Status = 'Fail'; Ok = $false; Detail = 'The Windows account broker needs Windows 10 version 1809 or later.' } }
@@ -51,7 +51,19 @@ function Get-PcmGuiSignInLight {
     if (-not $certificate.HasPrivateKey) { return @{ Name = $name; Status = 'Fail'; Ok = $false; Detail = ('The certificate {0} has no private key on this computer.' -f $short) } }
     $days = [int][Math]::Floor(($certificate.NotAfter - [datetime]::Now).TotalDays)
     $status = if ($days -le 30) { 'Warn' } else { 'Ok' }
-    return @{ Name = $name; Status = $status; Ok = $true; Detail = ('Certificate found ({0}), expires {1} ({2} days left), private key readable.' -f $subject, $certificate.NotAfter.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture), $days) }
+    $detail = 'Certificate found ({0}), expires {1} ({2} days left), private key readable.' -f $subject, $certificate.NotAfter.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture), $days
+    $joined = if ($null -ne $PartOfDomain) {
+        [bool]$PartOfDomain
+    } elseif ($null -ne $Find) {
+        $false
+    } else {
+        try { [bool](Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop).PartOfDomain } catch { $false }
+    }
+    if ($joined -and -not $AcceptedHostTopology) {
+        $status = 'Warn'
+        $detail += ' This computer is domain-joined while holding the cloud application certificate: two separate hosts (domain-joined Collect host and non-domain-joined cloud admin server) are recommended (set Security.AcceptedHostTopology = $true to silence).'
+    }
+    return @{ Name = $name; Status = $status; Ok = $true; Detail = $detail }
 }
 
 function Get-PcmGuiPrerequisite {
@@ -63,7 +75,7 @@ function Get-PcmGuiPrerequisite {
         MinExoVersion, SignIn, Thumbprint, AppId, Tenant, ExchangeServer, Snapshot (Path, Exists, Id, Taken, AgeHours, MaxAgeDays, Error), Journal (Path, Exists, Batches, Error),
         Refresh, and for the tests Edition, Version, Pwsh (the engine of the actions: Ok, Path, Version), Certificate, Modules, Task.
     .OUTPUTS
-        Lights (Name, Status Ok/Warn/Fail/NA/Info, Detail), CanCollect (PowerShell 7.5 and Exchange.Server set), CanCloudBase (everything but Microsoft 365).
+        Lights (Name, Status Ok/Warn/Fail/NA/Info, Detail), CanCollect (PowerShell 7.6 and Exchange.Server set), CanCloudBase (everything but Microsoft 365).
     #>
     [CmdletBinding()]
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', 'Request', Justification = 'Read by the scriptblock that follows.')]
@@ -74,13 +86,13 @@ function Get-PcmGuiPrerequisite {
     $lights = [Collections.Generic.List[object]]::new()
     $light = { param($Name, $Status, $Detail) $lights.Add([ordered]@{ Name = $Name; Status = $Status; Detail = $Detail }) }
     $exchangeServer = ([string](& $get 'ExchangeServer' '')).Trim()
-    $coreOk = ($edition -eq 'Core') -and ($version -ge [version]'7.5')
+    $coreOk = ($edition -eq 'Core') -and ($version -ge [version]'7.6')
     $snapshot = & $get 'Snapshot' $null
     $journal = & $get 'Journal' $null
     $refresh = [bool](& $get 'Refresh' $false)
 
-    if ($coreOk) { & $light 'PowerShell 7.5' 'Ok' ('PowerShell {0}. Every action and this console need 7.5 or later.' -f $version) }
-    else { & $light 'PowerShell 7.5' 'Fail' ('PowerShell {0} found; every action needs PowerShell 7.5 or later (winget install Microsoft.PowerShell).' -f $version) }
+    if ($coreOk) { & $light 'PowerShell 7.6' 'Ok' ('PowerShell {0}. Every action and this console need 7.6 or later.' -f $version) }
+    else { & $light 'PowerShell 7.6' 'Fail' ('PowerShell {0} found; every action needs PowerShell 7.6 or later (winget install Microsoft.PowerShell).' -f $version) }
 
     $modules = & $get 'Modules' $null
     if ($null -eq $modules) { $modules = Get-PcmGuiInstalledModule -Refresh:$refresh }
@@ -89,7 +101,7 @@ function Get-PcmGuiPrerequisite {
     $modulesOk = [bool]$report.Graph.Ok -and [bool]$report.Exo.Ok
     if ($modulesOk) { & $light 'Cloud modules' 'Ok' ('Microsoft.Graph.Authentication {0}, ExchangeOnlineManagement {1}.' -f $report.Graph.Version, $report.Exo.Version) }
     else { & $light 'Cloud modules' 'Fail' (@($report.Messages) -join ' ') }
-    $signLight = Get-PcmGuiSignInLight -SignIn ([string](& $get 'SignIn' 'Certificate')) -Thumbprint ([string](& $get 'Thumbprint' '')) -AppId ([string](& $get 'AppId' '')) -Tenant ([string](& $get 'Tenant' '')) -Find (& $get 'Certificate' $null)
+    $signLight = Get-PcmGuiSignInLight -SignIn ([string](& $get 'SignIn' 'Certificate')) -Thumbprint ([string](& $get 'Thumbprint' '')) -AppId ([string](& $get 'AppId' '')) -Tenant ([string](& $get 'Tenant' '')) -Find (& $get 'Certificate' $null) -PartOfDomain (& $get 'PartOfDomain' $null) -AcceptedHostTopology ([bool](& $get 'AcceptedHostTopology' $false))
     & $light $signLight.Name $signLight.Status $signLight.Detail
     $cloudBase = $coreOk -and $modulesOk -and [bool]$signLight.Ok
 
@@ -120,7 +132,24 @@ function Get-PcmGuiPrerequisite {
     }
     $task = & $get 'Task' $null
     if ($null -eq $task) { $task = Get-PcmGuiCollectTask -Refresh:$refresh }
-    if ($task -and $task.Found) { & $light 'Daily Collect' 'Ok' ([string]$task.Text) }
+    if ($task -and $task.Found) {
+        $taskStatus = 'Ok'
+        $taskDetail = [string]$task.Text
+        $taskVer = Get-PcmValue $task 'EngineVersion' $null
+        if ($taskVer) {
+            try {
+                if ([version]$taskVer -lt [version]'7.6') {
+                    $taskStatus = 'Fail'
+                    $taskDetail += (' Task engine is PowerShell {0} (below 7.6): re-register the task on PowerShell 7.6+ or upgrade that pwsh.exe in place.' -f $taskVer)
+                }
+            } catch { $null = $_ }
+        }
+        $taskCode = Get-PcmValue $task 'LastTaskResult' $null
+        if ($taskStatus -eq 'Ok' -and $null -ne $taskCode -and [int]$taskCode -ne 0) {
+            $taskStatus = 'Warn'
+        }
+        & $light 'Daily Collect' $taskStatus $taskDetail
+    }
     else { & $light 'Daily Collect' 'Info' 'No scheduled task of Collect found on this computer. Run Collect often (every day is best): after the disaster nothing on-premises can be read.' }
     return [pscustomobject]@{ Lights = $lights.ToArray(); CanCollect = ($coreOk -and [bool]$exchangeServer); CanCloudEngine = $coreOk; CanCloudBase = $cloudBase; ExchangeServer = $exchangeServer; Net = ''; Role = 'None' }
 }
@@ -128,7 +157,7 @@ function Get-PcmGuiPrerequisite {
 $script:GuiTaskCache = $null
 
 function Get-PcmGuiCollectTask {
-    <# The scheduled task that runs Collect (best effort): Found and Text. Listing the tasks of the computer takes a while: the answer is kept for a minute, or until -Refresh. #>
+    <# The scheduled task that runs Collect (best effort): Found, Text, EngineVersion and LastTaskResult. Listing the tasks of the computer takes a while: the answer is kept for a minute, or until -Refresh. #>
     param([switch]$Refresh)
     if (-not $Refresh -and $script:GuiTaskCache -and ([datetime]::UtcNow - $script:GuiTaskCache.At).TotalSeconds -lt 60) { return $script:GuiTaskCache.Answer }
     $answer = Find-PcmGuiCollectTask
@@ -137,14 +166,31 @@ function Get-PcmGuiCollectTask {
 }
 
 function Find-PcmGuiCollectTask {
-    $none = [pscustomobject]@{ Found = $false; Text = '' }
+    $none = [pscustomobject]@{ Found = $false; Text = ''; Execute = ''; EngineVersion = $null; LastTaskResult = $null }
     if (-not (Get-Command Get-ScheduledTask -ErrorAction SilentlyContinue)) { return $none }
     try {
         $tasks = @(Get-ScheduledTask -ErrorAction Stop | Where-Object { @($_.Actions | Where-Object { ([string]$_.Arguments).IndexOf('Invoke-PraCloudMailbox', [StringComparison]::OrdinalIgnoreCase) -ge 0 }).Count })
         if (-not $tasks.Count) { return $none }
+        $firstAction = @($tasks[0].Actions) | Select-Object -First 1
+        $execute = if ($firstAction) { ([string]$firstAction.Execute).Trim().Trim('"') } else { '' }
+        $engineVersion = $null
+        if ($execute -and [IO.File]::Exists($execute)) {
+            try {
+                $vi = [Diagnostics.FileVersionInfo]::GetVersionInfo($execute)
+                foreach ($cand in @([string]$vi.ProductVersion, [string]$vi.FileVersion)) {
+                    if ($cand -match '^(\d+\.\d+(?:\.\d+)?)') { $engineVersion = [version]$Matches[1]; break }
+                }
+            } catch { $null = $_ }
+        }
         $info = Get-ScheduledTaskInfo -TaskName $tasks[0].TaskName -TaskPath $tasks[0].TaskPath -ErrorAction SilentlyContinue
-        $last = if ($info -and $info.LastRunTime -and $info.LastRunTime.Year -gt 2000) { ' Last run {0}: {1}.' -f $info.LastRunTime.ToString('yyyy-MM-dd HH:mm', [Globalization.CultureInfo]::InvariantCulture), $(if ($info.LastTaskResult -eq 0) { 'succeeded' } else { 'result code ' + $info.LastTaskResult }) } else { '' }
-        return [pscustomobject]@{ Found = $true; Text = ('Scheduled task "{0}" found.{1}' -f $tasks[0].TaskName, $last) }
+        $lastCode = $null
+        $last = ''
+        if ($info -and $info.LastRunTime -and $info.LastRunTime.Year -gt 2000) {
+            $lastCode = [int]$info.LastTaskResult
+            $last = ' Last run {0}: {1}.' -f $info.LastRunTime.ToString('yyyy-MM-dd HH:mm', [Globalization.CultureInfo]::InvariantCulture), $(if ($lastCode -eq 0) { 'succeeded' } else { 'result code ' + $lastCode })
+        }
+        $engText = if ($engineVersion) { ' Engine PowerShell {0}.' -f $engineVersion } else { '' }
+        return [pscustomobject]@{ Found = $true; Text = ('Scheduled task "{0}" found.{1}{2}' -f $tasks[0].TaskName, $engText, $last); Execute = $execute; EngineVersion = $engineVersion; LastTaskResult = $lastCode }
     } catch { return $none }
 }
 
@@ -299,10 +345,10 @@ function Get-PcmGuiExchangeLight {
 #endregion
 
 # SIG # Begin signature block
-# MIImKgYJKoZIhvcNAQcCoIImGzCCJhcCAQExDzANBglghkgBZQMEAgEFADB5Bgor
+# MIImKwYJKoZIhvcNAQcCoIImHDCCJhgCAQExDzANBglghkgBZQMEAgEFADB5Bgor
 # BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
-# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCAEsKLuIPSxLdyC
-# RegPcjxXxKZMB/1zG05Z5lfoln5F06CCDW8wggZyMIIEWqADAgECAghkM1HTxzif
+# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCCBHrkXxp1WBskj
+# tSyh1g+DwtMJrQrCnnY0l7n4CXDDsqCCDW8wggZyMIIEWqADAgECAghkM1HTxzif
 # CDANBgkqhkiG9w0BAQsFADB8MQswCQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMx
 # EDAOBgNVBAcMB0hvdXN0b24xGDAWBgNVBAoMD1NTTCBDb3Jwb3JhdGlvbjExMC8G
 # A1UEAwwoU1NMLmNvbSBSb290IENlcnRpZmljYXRpb24gQXV0aG9yaXR5IFJTQTAe
@@ -374,28 +420,28 @@ function Get-PcmGuiExchangeLight {
 # ULeH38N0Vr83psiJVuBSxQyt5nRVrpYz7FACq5gtXELkyViq/rGOlJKaRrgQ6WWq
 # eoIXqKhVFAdP/jAEm2M8ezoVYsUgPyKY2OcuecV9coulAcxUIUydx6qYiOfsGj5u
 # Dy7l4aYjvB771wkUMzUQwxzcDYXJtMMTaWRe6n9EemR67jc73u5CJyFg3PfA5WR1
-# wZislcdCZuS6MYIYETCCGA0CAQEwgYwweDELMAkGA1UEBhMCVVMxDjAMBgNVBAgM
+# wZislcdCZuS6MYIYEjCCGA4CAQEwgYwweDELMAkGA1UEBhMCVVMxDjAMBgNVBAgM
 # BVRleGFzMRAwDgYDVQQHDAdIb3VzdG9uMREwDwYDVQQKDAhTU0wgQ29ycDE0MDIG
 # A1UEAwwrU1NMLmNvbSBDb2RlIFNpZ25pbmcgSW50ZXJtZWRpYXRlIENBIFJTQSBS
 # MQIQBof4ljXihJpmCqqt2mhAWzANBglghkgBZQMEAgEFAKCBhDAYBgorBgEEAYI3
 # AgEMMQowCKACgAChAoAAMBkGCSqGSIb3DQEJAzEMBgorBgEEAYI3AgEEMBwGCisG
-# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCD+00GWndHe
-# CtqVbKKgdqJnJr2ESOaBjJBZQmKeqIipFzANBgkqhkiG9w0BAQEFAASCAgB8engC
-# veQFB+7NvuVXUTlAuigluoE6OgYweCZnjWxqXmVmlDtAHsdSnY0vaKvzWknkqBu6
-# l8Cp5ZJj9xLiQgHL4UWfhvvBYIHNi1abMUWOEfH5bmjm6xyYmcDKDVWSGu8lzL8w
-# eZJjbzw8gIOapwc8N/5atlcIm+4mQpwXHliB6kQ5NoJGyuQKjwC2VvnemWAz38Ta
-# +S9eNhdfzrHrfQ7aQEsL025qlOtKOIIsxjnGNoSybQIUYBUQSh+CRC9e6EYM+qpy
-# 0jOvoYrv7CB2iT4hlJanJ71nCNH8ihx92PYMBNCkn0MxkC8FJMojvsglwpZbQo3p
-# l+4hF3L48j/w3lewXJMpQsQfIuqMnGhRQDClKVE1ogK+xU77sAHDOAclfhnFp8em
-# l9PpqjoVYWRvTFQZ7Chtk7fuxEKtD6cwtS09Z4HTx5yAnHl9wlh0Q+kngSP6a8JE
-# dUQRIe9TCVGvi8twT5ByY2gUrAyYl6HJOLo9cI3jiVomZ0KC9ryE3WHhDWMLxNPe
-# jkM+L5OWMkJhzPpwN7ERc01XRRKQkPrDOc0DqYO1+sGm6I6QRNMfZNUnpUKXDsTF
-# a2prTrInaAY7IXGiNMx5GpoZEUPZfR5LrpEfdx2vkMSrZ1m+MLt36let2BEzpaZO
-# XuShxhr/m9ZE0fMJINrOiz0RwEEqb3+O+TOAUaGCFM4wghTKBgorBgEEAYI3AwMB
-# MYIUujCCFLYGCSqGSIb3DQEHAqCCFKcwghSjAgEDMQ0wCwYJYIZIAWUDBAIBMIGJ
+# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCCVJxqq7cAo
+# JD0slcYzryO9NwdaQvNCWH2og4sMne6suDANBgkqhkiG9w0BAQEFAASCAgBnFNnn
+# QSToinf0/xtJoWvjklhbYd4WwwaAQ/M0Drtzs/rag3itZp+URHBBHkoqpR2r91zA
+# LWIrqhP/hNPP87f8H00iTH+NdyMp7ZA9TgA0r6ZaGrX95F9BifzMrXeu5CNgnY7M
+# BLBSCmFbYkxT16e3S+cSjnnN0CwrwEQgHG3+IcYcVHvVSv7QCwUPbqXYaLvCQDxn
+# Ior1uBE7FmsoXEPg9jqKT+i0GfFK08ZZUqUo4EGC7cEaVfdG8oJxENwhYViOdfUN
+# i8Fhc+CNgsGatFc4qeqrTbOPxpMJbYiiFA4G0aXdIf9nxm7dLcMDYtrMUbZqdv0K
+# LcIv0+FyK3S6z7OlcVZ9S8N+Dlrkz1MI4Qv0swnBDxb2hGiTCsUuuCavNmQX4WaH
+# GjvUW+clcJ8YHQph4qZ76huEVS99w5cBsqgaouKseLCBH9Qm9r8LJRHsURjYRfPr
+# WrJrq28nhXLdkE9/1wtrd0oHNOk7N8ORgT76Tan+/I9RlAiW2luv6kvoPL5vzaDl
+# 7foJRvhm4swRbHng5Qot6YA1rfxOSR58kHXKJAw7frazzawkYL059S81PtL6+DfT
+# cm8lwSm4/juG6s+2R2+nx5WHoboaMLUUQGS9Hv4kYdDs9LKkp/3dy8HnuvWNG60w
+# glLPKbWqYZ7gayv/2i8PokvX/3rRN1Asxy4zj6GCFM8wghTLBgorBgEEAYI3AwMB
+# MYIUuzCCFLcGCSqGSIb3DQEHAqCCFKgwghSkAgEDMQ0wCwYJYIZIAWUDBAIBMIGJ
 # BgsqhkiG9w0BCRABBKB6BHgwdgIBAQYMKwYBBAGCqTABAwYBMDEwDQYJYIZIAWUD
-# BAIBBQAEIA2Vd80PTpFYeyzgbRWOwf/2RjU/z4NHeJgBsLwqQH2DAghA2pdUcT2P
-# aBgPMjAyNjExMTUyMDA2MzFaMAMCAQECEG/jVIHkzI69+D2WYl9hRx+gghGnMIIE
+# BAIBBQAEIDNmtI503ieZ4YUS4suZ+0b4pvDoX/ep1ydwxpmr2Jl5Agh/bSdezkSd
+# dhgPMjAyNjExMjkxNTQ0MDVaMAMCAQECEFUMbyw3C/KWELTEOzEP2PWgghGnMIIE
 # 8zCCAtugAwIBAgIQVEP4N71a7hgBhHK4XNqO4zANBgkqhkiG9w0BAQsFADByMQsw
 # CQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMxEDAOBgNVBAcMB0hvdXN0b24xETAP
 # BgNVBAoMCFNTTCBDb3JwMS4wLAYDVQQDDCVTU0wuY29tIFRpbWVzdGFtcGluZyBJ
@@ -490,17 +536,17 @@ function Get-PcmGuiExchangeLight {
 # rDMtXndUg3qhJL4pA3ZUlo7w5lM5ml+A7ijr/3Gk2v4QRoDeE2ShmTXdHgtqo8L/
 # fT119mYcETycE2NYGRXsBl3N0rzDsHRr8P3TrprqhRrX04iS0P7eQ+lDxgS3yhGn
 # 3OzWGhDt9Gf2x1qe0/qdhFAVOkXxzMZz4Uat6xsAfzX0+/m8GEKW5Ojw/HY+kLvV
-# wzSPOzGCAlYwggJSAgEBMIGGMHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhh
+# wzSPOzGCAlcwggJTAgEBMIGGMHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhh
 # czEQMA4GA1UEBwwHSG91c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMM
 # JVNTTC5jb20gVGltZXN0YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4Y
 # AYRyuFzajuMwCwYJYIZIAWUDBAIBoIIBYDAaBgkqhkiG9w0BCQMxDQYLKoZIhvcN
-# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTExNTIwMDYzMVowKAYJKoZIhvcNAQk0
-# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEIGZW
-# VXa3TBiYwpi7Uyzz8+60InHurgItJuPRf4M8NfDLMIHIBgsqhkiG9w0BCRACLzGB
+# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTEyOTE1NDQwNVowKAYJKoZIhvcNAQk0
+# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEIKe4
+# FvJ2lPapFjL0/tDziDJLfCkQQUHp0NhKMCBdOk2yMIHIBgsqhkiG9w0BCRACLzGB
 # uDCBtTCBsjCBrwQgV0/qF6r6XnxqK5sIyZixc15FCzhzykTmokygkw5j87AwgYow
 # dqR0MHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhhczEQMA4GA1UEBwwHSG91
 # c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMMJVNTTC5jb20gVGltZXN0
 # YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4YAYRyuFzajuMwCgYIKoZI
-# zj0EAwIERzBFAiEAg1N0yhh6Q8cHfL7540cuIl4l9x/D/NGcRWJFymyvtP8CIBYX
-# WYz/XbmqzyByD8K4TIYvu3TPxfjpzmJ0X6crlgOt
+# zj0EAwIESDBGAiEAvFJ6/b2zCgfduQE7t/syk5eAJtlqiLbvu+0XvLIkQ6gCIQCW
+# iHw7RqPUzXcFAHABNZJ+azQXQIgzTavovj15nwPDtA==
 # SIG # End signature block

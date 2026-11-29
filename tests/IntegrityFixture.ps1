@@ -13,9 +13,9 @@
     claimed to be equivalent.
 .NOTES
     Author : Nicolas Fabert
-    Version: 2.1.1
+    Version: 2.2.0
 #>
-#Requires -Version 7.5
+#Requires -Version 7.6
 
 $global:PcmIntegrity = @{
     Signer = '0F28E442889F17B5F4D251E8F96E7CC6E2C9C6D6'
@@ -53,7 +53,7 @@ function global:Get-PcmExpectedInventory {
         'module\Test-PackageIntegrity.ps1', 'module\PRA.Gui.xaml'
         'templates\Report.template.html', 'templates\GlobalReport.template.html'
         'config\Targets.sample.csv', 'config\EntraConnect.sample.ps1'
-        'lib\sqlite\README.txt', 'lib\sqlite\netstandard2.0\System.Data.SQLite.dll', 'lib\sqlite\netstandard2.0\x64\SQLite.Interop.dll'
+        'lib\sqlite\README.txt', 'lib\sqlite\netstandard2.0\System.Data.SQLite.dll', 'lib\sqlite\netstandard2.0\x64\e_sqlite3.dll'
         'README.md', 'LICENSE', 'THIRD-PARTY-NOTICES.md'
         'docs\PraCloudMailbox-Guide.html', 'docs\PraCloudMailbox-Guide.md', 'docs\PraCloudMailbox-UserGuide.html', 'docs\PraCloudMailbox-UserGuide.md'
     ) + @($images | ForEach-Object { 'docs\images\' + $_ + '.png' }) + @('CHANGELOG.md')

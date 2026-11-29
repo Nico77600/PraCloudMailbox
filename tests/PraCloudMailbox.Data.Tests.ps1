@@ -6,7 +6,7 @@
     Author  : Nicolas Fabert
     Version : 2.1.1
 #>
-#Requires -Version 7.5
+#Requires -Version 7.6
 
 BeforeDiscovery {
     $script:AnsiPage = [Globalization.CultureInfo]::CurrentCulture.TextInfo.ANSICodePage
@@ -799,8 +799,10 @@ Describe 'Convert and Recover in Apply mode need a snapshot they can verify' {
         $run.Code | Should -Be 1 -Because $run.Text
         $run.Text | Should -Match 'cannot prove it is the file written by Collect'
         $run.Text | Should -Match 'Nothing was changed\. If you know that this file is the one Collect wrote, run the same command again with -AcceptUnverifiedSnapshot'
-        $journal = Open-PcmStore -Path $script:verify.Journal -Root $script:Root -Kind Journal -ReadOnly
-        try { [int](Invoke-PcmSql $journal 'SELECT COUNT(*) FROM batch' -As Scalar) | Should -Be 0 } finally { Close-PcmStore $journal }
+        if (Test-Path -LiteralPath $script:verify.Journal) {
+            $journal = Open-PcmStore -Path $script:verify.Journal -Root $script:Root -Kind Journal -ReadOnly
+            try { [int](Invoke-PcmSql $journal 'SELECT COUNT(*) FROM batch' -As Scalar) | Should -Be 0 } finally { Close-PcmStore $journal }
+        }
     }
     It 'only warns in a Preview of Convert and in a Check' {
         Remove-Item -LiteralPath $script:verify.Hash -Force

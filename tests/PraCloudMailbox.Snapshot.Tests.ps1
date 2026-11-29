@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     PRA Cloud Mailbox - tests of the snapshot check (Pester 5+): the .sha256 that Collect writes beside the snapshot file and its backup copy, and the check that
     Check, Convert and Recover make before they read the snapshot. No Exchange and no cloud: Collect runs in a child process against synthetic Exchange commands.
@@ -6,7 +6,7 @@
     Author  : Nicolas Fabert
     Version : 2.1.1
 #>
-#Requires -Version 7.5
+#Requires -Version 7.6
 
 BeforeAll {
     . (Join-Path $PSScriptRoot 'GlobalState.ps1')
@@ -284,7 +284,7 @@ Describe 'Check, Convert and Recover check the snapshot file before they read it
         $read = $functions['Read-PcmSnapshotData']
         $read.IndexOf('Confirm-PcmSnapshotHash') | Should -BeGreaterThan 0
         $read.IndexOf('Confirm-PcmSnapshotHash') | Should -BeLessThan $read.IndexOf('Open-PcmStore')
-        $others = @($functions.Keys | Where-Object { $_ -notin @('Read-PcmSnapshotData', 'Invoke-PcmCollect', 'Get-PcmCollectSizeProblem') -and $functions[$_] -match 'Open-PcmStore[^\r\n]*Store\.Path' })
+        $others = @($functions.Keys | Where-Object { $_ -notin @('Read-PcmSnapshotData', 'Invoke-PcmCollect', 'Get-PcmCollectSizeProblem', 'Get-PcmCollectCoverageWarning') -and $functions[$_] -match 'Open-PcmStore[^\r\n]*Store\.Path' })
         $others | Should -BeNullOrEmpty
     }
     It 'stops when the hash file was altered instead of the snapshot' {
@@ -349,7 +349,7 @@ Describe 'The console shows the state of the snapshot file' {
             $state = [pscustomobject]@{ Config = @{ Store = @{ Path = $script:db; BackupFolder = (Join-Path $TestDrive 'ui\backup'); MaxSnapshotAgeDays = 7 } }; SnapshotExists = $true; SnapshotError = ''
                 Snapshot = [pscustomobject]@{ id = 3; finished_utc = [datetime]::UtcNow.AddHours(-2).ToString('o') } }
             $info = & $script:Gui { param($s) Get-PcmGuiSnapshotInfo -State $s } $state
-            $detect = Get-PcmGuiPrerequisite -Request @{ Edition = 'Core'; Version = '7.5.1'; Modules = $script:modules; SignIn = 'Interactive'; Tenant = '11111111-1111-1111-1111-111111111111'; Snapshot = $info
+            $detect = Get-PcmGuiPrerequisite -Request @{ Edition = 'Core'; Version = '7.6.10'; Modules = $script:modules; SignIn = 'Interactive'; Tenant = '11111111-1111-1111-1111-111111111111'; Snapshot = $info
                 Task = [pscustomobject]@{ Found = $false; Text = '' } }
             [pscustomobject]@{ Info = $info; Light = @($detect.Lights | Where-Object { $_.Name -eq 'Snapshot' })[0] }
         }

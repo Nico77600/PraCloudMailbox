@@ -22,7 +22,21 @@
     "tests/PraCloudMailbox.Coexistence.Tests.ps1",
     "tests/PraCloudMailbox.Documentation.Tests.ps1",
     "tests/PraCloudMailbox.Console.Tests.ps1",
-    "tests/PraCloudMailbox.Invariants.Tests.ps1"
+    "tests/PraCloudMailbox.Invariants.Tests.ps1",
+    "tests/PraCloudMailbox.Sqlite.Tests.ps1",
+    "tests/PraFrozenFixtures.Tests.ps1",
+    "tests/PraCloudMailbox.Anchors.Tests.ps1",
+    "tests/PraCloudMailbox.Fingerprint.Tests.ps1",
+    "tests/PraCloudMailbox.RebuiltAd.Tests.ps1",
+    "tests/PraCloudMailbox.Guards.Tests.ps1",
+    "tests/PraCloudMailbox.Authenticity.Tests.ps1",
+    "tests/PraCloudMailbox.ProtectionAndCleanup.Tests.ps1",
+    "tests/PraCloudMailbox.Engine.Tests.ps1",
+    "tests/PraCloudMailbox.Hardening.Tests.ps1",
+    "tests/PraCloudMailbox.IntegrityPort.Tests.ps1",
+    "tests/PraCloudMailbox.SecurityPorts.Tests.ps1",
+    "tests/PraCloudMailbox.Limits.Tests.ps1",
+    "tests/PraRepository.Tests.ps1"
   ],
   "packageBuilder": "tools/New-PraCloudPackage.ps1",
   "packageEntry": "Invoke-PraCloudMailbox.ps1"

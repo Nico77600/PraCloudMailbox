@@ -9,7 +9,7 @@
 .NOTES
     Author  : Nicolas Fabert
 #>
-#Requires -Version 7.5
+#Requires -Version 7.6
 
 BeforeAll {
     . (Join-Path $PSScriptRoot 'GlobalState.ps1')
@@ -50,6 +50,7 @@ BeforeAll {
     }
     function global:Get-PcmGraphRole { @('User.ReadWrite.All', 'User-OnPremisesSyncBehavior.ReadWrite.All', 'LicenseAssignment.ReadWrite.All', 'Organization.Read.All', 'GroupMember.ReadWrite.All', 'Group-OnPremisesSyncBehavior.ReadWrite.All') }
     function global:Get-PcmCloudModuleReport { param($MinExo) [pscustomobject]@{ Ok = $true; Graph = [pscustomobject]@{ Version = '2.41.1' }; Exo = [pscustomobject]@{ Version = '3.10.1' }; Messages = @() } }
+    function global:Get-PcmFolderExposure { [pscustomobject]@{ Findings = @(); NotAssessed = @(); Checked = 0; Blocking = @() } }
     function global:Invoke-PcmEntraConnect { param([hashtable]$Context, [string]$Operation, [object]$Caller) $null = Invoke-PraFakeEntraConnect -Operation $Operation; 'SyncCycleEnabled=True InProgress=False' }
     function global:Wait-PcmCondition { param([scriptblock]$Test, [int]$TimeoutSeconds, [int]$IntervalSeconds) Invoke-PraFakeWait -Test $Test -TimeoutSeconds $TimeoutSeconds -IntervalSeconds $IntervalSeconds }
     & (Get-Module PRA.Cloud) { function script:Wait-PcmCondition { param([scriptblock]$Test, [int]$TimeoutSeconds, [int]$IntervalSeconds) Invoke-PraFakeWait -Test $Test -TimeoutSeconds $TimeoutSeconds -IntervalSeconds $IntervalSeconds } }
@@ -95,7 +96,7 @@ BeforeAll {
         $db = Join-Path $script:Work 'data\PraCloudMailbox.db'
         $connection = Open-PcmStore -Path $db -Root $script:Root
         try {
-            $id = New-PcmSnapshot $connection @{ RunId = [guid]::NewGuid().ToString('N'); Environment = 'PROD'; ToolVersion = $script:ToolVersion; ExchangeServer = 'EX01.contoso.com'; ScopeJson = '{"Mode":"OU"}' }
+            $id = New-PcmSnapshot $connection @{ RunId = [guid]::NewGuid().ToString('N'); Environment = 'PROD'; ToolVersion = '2.2.0'; ExchangeServer = 'EX01.contoso.com'; ScopeJson = '{"Mode":"OU"}'; DomainSid = 'S-1-5-21-111-222-333'; DomainDnsRoot = 'contoso.com' }
             $rows = @(foreach ($upn in $script:People.Keys) {
                     $ad = $byUpn[$upn]
                     [ordered]@{ object_guid = $ad.ObjectGuid; kind = $ad.Kind; user_principal_name = $upn; primary_smtp_address = $upn; sam_account_name = ($upn -split '@')[0]
@@ -175,7 +176,7 @@ BeforeAll {
                 [pscustomobject]@{ Number = [int]$m.Groups['n'].Value; Total = [int]$m.Groups['total'].Value; Title = $m.Groups['title'].Value; Color = $_.Color; Text = $_.Text } })
     }
 
-    $script:AllowedLabels = @('Action', 'Mode', 'Scope', 'Tenant', 'Database', 'Integrity', 'Config', 'Settings', 'Log', 'Result', 'Batch', 'Snapshot', 'Objects', 'Error', 'Warning', 'Backup', 'Report', 'Duration', 'Next')
+    $script:AllowedLabels = @('Action', 'Mode', 'Scope', 'Tenant', 'Database', 'Integrity', 'Snap. auth', 'Fingerprint', 'Restore', 'Override', 'Config', 'Settings', 'Log', 'Result', 'Batch', 'Snapshot', 'Objects', 'Error', 'Warning', 'Backup', 'Report', 'Duration', 'Next')
     $script:Dot = [string][char]0x00B7
 }
 
@@ -196,7 +197,7 @@ Describe 'Console: usage' {
         $run.Code | Should -Be 1
         @($run.Records).Count | Should -Be 1
         $run.Records[0] | Should -BeOfType ([Management.Automation.ErrorRecord])
-        $run.Records[0].Exception.Message | Should -Match '^-Action is missing: nothing was done\. Give the task: -Action Collect, Check, Convert, Recover or Schedule \(Preview is the default mode\)\. Example: \.\\Invoke-PraCloudMailbox\.ps1 -Action Check\.'
+        $run.Records[0].Exception.Message | Should -Match '^-Action is missing: nothing was done\. Give the task: -Action Collect, Check, Convert, Recover, Schedule or Cleanup \(Preview is the default mode\)\. Example: \.\\Invoke-PraCloudMailbox\.ps1 -Action Check\.'
         $run.Lines.Count | Should -Be 0
     }
 }
@@ -238,7 +239,7 @@ Describe 'Console: a Check' {
         $card.Bottom.Text.Length | Should -Be 80
         @($card.Top.Color, $card.Bottom.Color | Select-Object -Unique) | Should -Be @($script:Theme.Ok)
         $labels = @(Get-ConsoleLabel $card.Rows)
-        @($labels | ForEach-Object Label) | Should -Be @('Result', 'Snapshot', 'Integrity', 'Report', 'Log', 'Duration', 'Next')
+        @($labels | ForEach-Object Label) | Should -Be @('Result', 'Snapshot', 'Integrity', 'Fingerprint', 'Report', 'Log', 'Duration', 'Next')
         ($labels | Where-Object Label -eq 'Result').Text | Should -Be "5 as expected $script:Dot 0 not as expected $script:Dot 0 skipped"
         (Get-ConsoleVerdict $script:Check).Text | Should -Be '  RESULT: PASS'
         (Get-ConsoleVerdict $script:Check).Color | Should -Be $script:Theme.Dim
