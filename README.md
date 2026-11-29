@@ -9,12 +9,12 @@
   <a href="#get-started"><b>Get started</b></a> &nbsp;&middot;&nbsp;
   <a href="#protect-the-snapshot"><b>Protect the snapshot</b></a> &nbsp;&middot;&nbsp;
   <a href="#how-it-works"><b>How it works</b></a> &nbsp;&middot;&nbsp;
-  <a href="#the-console"><b>The console</b></a> &nbsp;&middot;&nbsp;
   <a href="#convert-and-recover"><b>Convert and Recover</b></a> &nbsp;&middot;&nbsp;
+  <a href="#console"><b>Console</b></a> &nbsp;&middot;&nbsp;
   <a href="#reports"><b>Reports</b></a> &nbsp;&middot;&nbsp;
   <a href="#requirements"><b>Requirements</b></a> &nbsp;&middot;&nbsp;
   <a href="package/docs/PraCloudMailbox-UserGuide.md"><b>User guide</b></a> &nbsp;&middot;&nbsp;
-  <a href="package/docs/PraCloudMailbox-Guide.md"><b>Administrator guide</b></a>
+  <a href="package/docs/PraCloudMailbox-Guide.md"><b>Reference guide</b></a>
 </p>
 
 <p align="center">
@@ -145,23 +145,6 @@ pwsh -STA -File C:\PRA\PraCloudMailbox\Invoke-PraCloudMailbox.ps1 -Gui
 - **Back without losing a mail.** `Recover -Batch <ID>` gives the identities back to AD in waves (one scheduler pause and one synchronisation per wave, not per object); the users' cloud data stays under an **eDiscovery case hold** (several policies in the same case once 1,000 mailboxes is reached), the cloud shared mailboxes become **inactive mailboxes**, and every licence is put back exactly as it was.
 - **What is not recreated.** Convert and Recover work on mailboxes: users, shared mailboxes and, if you turn it on, native rooms and equipment. **Contacts, distribution groups, mail-enabled security groups, dynamic distribution groups and Microsoft 365 groups are not recreated.** Collect can keep contacts, distribution groups and dynamic distribution groups in the snapshot, for reference only; Microsoft 365 groups are not collected. **Calendar settings are restored only for the native rooms and equipment** of the opt-in `CloudResource` mode.
 
-## The console
-
-Open it with `pwsh -STA -File .\Invoke-PraCloudMailbox.ps1 -Gui` (PowerShell 7.6 or later, Fluent theme, light or dark). Five pages guide the operator, who always **sees a preview before a change** and confirms by typing the action word. On a domain-joined Collect host it enables **Collect** and **Schedule** without requiring cloud modules; on a cloud admin server it enables **Check**, **Convert** and **Recover** without requiring Exchange reachability:
-
-<table>
-  <tr>
-    <td width="50%" valign="top"><a href="package/docs/images/console-setup-light.png"><picture><source media="(prefers-color-scheme: dark)" srcset="package/docs/images/console-setup-dark.png"><img alt="The Setup page of the console: PowerShell, cloud modules, Microsoft 365, sign-in, snapshot, journal and Exchange lights, all green" src="package/docs/images/console-setup-light.png"></picture></a><br><sub><b>Setup</b> &middot; the lights: modules, Microsoft 365, sign-in, snapshot verified, journal</sub></td>
-    <td width="50%" valign="top"><a href="package/docs/images/console-task-convert-group-light.png"><picture><source media="(prefers-color-scheme: dark)" srcset="package/docs/images/console-task-convert-group-dark.png"><img alt="The Task page of the console: Convert, a group chosen, found in the snapshot with its members and skipped members" src="package/docs/images/console-task-convert-group-light.png"></picture></a><br><sub><b>Task</b> &middot; four actions, then which objects: one mailbox, everything, an OU, a group, a CSV file</sub></td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top"><a href="package/docs/images/console-verify-preview-light.png"><picture><source media="(prefers-color-scheme: dark)" srcset="package/docs/images/console-verify-preview-dark.png"><img alt="The Verify page of the console: the preview of a Convert, the plan, the objects and the word to type" src="package/docs/images/console-verify-preview-light.png"></picture></a><br><sub><b>Verify</b> &middot; the mandatory preview, then the typed confirmation</sub></td>
-    <td width="50%" valign="top"><a href="package/docs/images/console-next-light.png"><picture><source media="(prefers-color-scheme: dark)" srcset="package/docs/images/console-next-dark.png"><img alt="The Next steps page of the console: the batch ID, the reports and the command to roll the batch back" src="package/docs/images/console-next-light.png"></picture></a><br><sub><b>Next steps</b> &middot; the batch ID, the reports, the exact command</sub></td>
-  </tr>
-</table>
-
-The settings changed in the console apply **to that run only**; the configuration file is never written. An interactive sign-in is available besides the certificate. The [user guide](package/docs/PraCloudMailbox-UserGuide.md#8-picture-dictionary) shows every page.
-
 ## Convert and Recover
 
 <picture>
@@ -193,7 +176,7 @@ New in 2.0.0, and off by default. For rooms/equipment excluded from Entra synchr
 
 Recover requires **both** verified on-premises routing (`Resources.OnPremisesReady`) and explicit loss acknowledgement (`Resources.AllowUnprotectedDeletion`); both ship as `$false`. Ownership, collisions, unexpected licences or holds block the operation. No purge, proxy removal or automatic second deletion; old protected journals keep their original contract, and RoomLists are retained.
 
-Cloud actions require a **fresh, unconnected PowerShell process** so SDK retries cannot silently repeat an unprotected deletion. Setup, recovery and transport details: [administrator guide §6.2](package/docs/PraCloudMailbox-Guide.md#62-unsynchronised-native-resource-lifecycle). Test the whole cycle in your tenant before production.
+Cloud actions require a **fresh, unconnected PowerShell process** so SDK retries cannot silently repeat an unprotected deletion. Setup, recovery and transport details: [reference guide §6.2](package/docs/PraCloudMailbox-Guide.md#62-unsynchronised-native-resource-lifecycle). Test the whole cycle in your tenant before production.
 
 ### Shared mailbox permissions
 
@@ -202,7 +185,24 @@ Cloud actions require a **fresh, unconnected PowerShell process** so SDK retries
   <img alt="Shared mailbox permissions: collected from Exchange before the disaster, groups expanded to users, saved in SQLite, granted and verified in Exchange Online; FullAccess with AutoMapping, SendAs and SendOnBehalf" src="package/docs/images/readme-permissions-light.png">
 </picture>
 
-Unlike scenario 1, Active Directory is also unavailable during the disaster: permissions must be **collected beforehand** from Exchange. The snapshot keeps FullAccess with AutoMapping, SendAs and SendOnBehalf, with group trustees expanded to users. Convert grants and reads back the collected permissions in Exchange Online; see the [administrator guide, chapter 9](package/docs/PraCloudMailbox-Guide.md#9-convert). General mailbox and calendar-folder ACLs are **not imported for native resources**.
+Unlike scenario 1, Active Directory is also unavailable during the disaster: permissions must be **collected beforehand** from Exchange. The snapshot keeps FullAccess with AutoMapping, SendAs and SendOnBehalf, with group trustees expanded to users. Convert grants and reads back the collected permissions in Exchange Online; see the [reference guide, chapter 9](package/docs/PraCloudMailbox-Guide.md#9-convert). General mailbox and calendar-folder ACLs are **not imported for native resources**.
+
+## Console
+
+Open the console with `pwsh -STA -File .\Invoke-PraCloudMailbox.ps1 -Gui` (PowerShell 7.6 or later, Fluent theme, light or dark). Five pages guide the operator, who always **sees a preview before a change** and confirms by typing the action word. On a domain-joined Collect host it enables **Collect** and **Schedule** without requiring cloud modules; on a cloud admin server it enables **Check**, **Convert** and **Recover** without requiring Exchange reachability:
+
+<table>
+  <tr>
+    <td width="50%" valign="top"><a href="package/docs/images/console-setup-light.png"><picture><source media="(prefers-color-scheme: dark)" srcset="package/docs/images/console-setup-dark.png"><img alt="The Setup page of the console: PowerShell, cloud modules, Microsoft 365, sign-in, snapshot, journal and Exchange lights, all green" src="package/docs/images/console-setup-light.png"></picture></a><br><sub><b>Setup</b> &middot; the lights: modules, Microsoft 365, sign-in, snapshot verified, journal</sub></td>
+    <td width="50%" valign="top"><a href="package/docs/images/console-task-convert-group-light.png"><picture><source media="(prefers-color-scheme: dark)" srcset="package/docs/images/console-task-convert-group-dark.png"><img alt="The Task page of the console: Convert, a group chosen, found in the snapshot with its members and skipped members" src="package/docs/images/console-task-convert-group-light.png"></picture></a><br><sub><b>Task</b> &middot; four actions, then which objects: one mailbox, everything, an OU, a group, a CSV file</sub></td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top"><a href="package/docs/images/console-verify-preview-light.png"><picture><source media="(prefers-color-scheme: dark)" srcset="package/docs/images/console-verify-preview-dark.png"><img alt="The Verify page of the console: the preview of a Convert, the plan, the objects and the word to type" src="package/docs/images/console-verify-preview-light.png"></picture></a><br><sub><b>Verify</b> &middot; the mandatory preview, then the typed confirmation</sub></td>
+    <td width="50%" valign="top"><a href="package/docs/images/console-next-light.png"><picture><source media="(prefers-color-scheme: dark)" srcset="package/docs/images/console-next-dark.png"><img alt="The Next steps page of the console: the batch ID, the reports and the command to roll the batch back" src="package/docs/images/console-next-light.png"></picture></a><br><sub><b>Next steps</b> &middot; the batch ID, the reports, the exact command</sub></td>
+  </tr>
+</table>
+
+The settings changed in the console apply **to that run only**; the configuration file is never written. An interactive sign-in is available besides the certificate. The [user guide](package/docs/PraCloudMailbox-UserGuide.md#8-picture-dictionary) shows every page.
 
 ## Reports
 
@@ -232,7 +232,7 @@ Every run also writes a log, a PowerShell transcript, a CSV and an HTML report; 
 
 ### Minimum permissions
 
-Derived from the code, not from habit: no Domain Admin, no Global Administrator. The complete matrix by action and sign-in mode is in the [administrator guide, chapter 4.5](package/docs/PraCloudMailbox-Guide.md#45-minimum-permissions).
+Derived from the code, not from habit: no Domain Admin, no Global Administrator. The complete matrix by action and sign-in mode is in the [reference guide, chapter 4.5](package/docs/PraCloudMailbox-Guide.md#45-minimum-permissions).
 
 | Where | Minimum |
 |---|---|
@@ -266,7 +266,7 @@ pwsh -STA -File .\Invoke-PraCloudMailbox.ps1 -Gui                             # 
 | Guide | Content |
 |---|---|
 | **[User guide](package/docs/PraCloudMailbox-UserGuide.md)** | For the people who run the tool, in plain English: the two scenarios, before you start, the one-time setup, **protect the snapshot**, **move** (one mailbox first, then a group, an OU, a list, everything, in waves), **go back** (a whole batch or a wave, resume), **check and read the report**, what to do when something goes wrong, a picture dictionary of every console page, a glossary. Every task is shown in the console and on the command line. |
-| **[Administrator guide](package/docs/PraCloudMailbox-Guide.md)** | Everything else: the scenario and the states of a mailbox, the app registration, the **minimum permissions** of each action, the case hold and the retention policy, the configuration in detail, the package integrity, each action step by step, the Check codes, the reports, the architecture, the databases, the tests and troubleshooting. |
+| **[Reference guide](package/docs/PraCloudMailbox-Guide.md)** | Everything else: the scenario and the states of a mailbox, the app registration, the **minimum permissions** of each action, the case hold and the retention policy, the configuration in detail, the package integrity, each action step by step, the Check codes, the reports, the architecture, the databases, the tests and troubleshooting. |
 
 Both guides also exist as a single HTML file with a light and a dark theme (`package/docs/PraCloudMailbox-UserGuide.html`, `package/docs/PraCloudMailbox-Guide.html`): download them and open them locally, or use the copies in the release zip. `tools\Build-Documentation.ps1`, `tools\New-DocumentationImages.ps1` and `tools\New-ReadmeImages.ps1` rebuild the guides and the pictures.
 
@@ -277,14 +277,14 @@ Both guides also exist as a single HTML file with a light and a dark theme (`pac
 pwsh -NoProfile -File .\tests\Invoke-TestGate.ps1               # PowerShell 7.6: everything, Collect, Convert and Recover end to end
 ```
 
-The end-to-end tests run the real Convert and Recover code against an in-memory tenant that reproduces the behaviour of Exchange Online and Entra ID that the tool relies on (Teams storage promoted, a hold that blocks the switch back, inactive mailbox when a held identity is deleted, deleted object restored by Entra Connect unless purged...), with faults to inject: order of the steps, resume, refusals, waves, stops and resumes, partial failures and the rollback of every state; the console is tested with a synthetic engine and with a real run in a child PowerShell, and the documentation tests keep the guides honest against the code. The tool was also validated on Exchange Server SE servers with Entra Connect and a Microsoft 365 E5 tenant: licence groups (cloud and synchronised), Kiosk and direct licences, shared mailboxes, waves, Entra Connect remoting (administrator guide, appendix B).
+The end-to-end tests run the real Convert and Recover code against an in-memory tenant that reproduces the behaviour of Exchange Online and Entra ID that the tool relies on (Teams storage promoted, a hold that blocks the switch back, inactive mailbox when a held identity is deleted, deleted object restored by Entra Connect unless purged...), with faults to inject: order of the steps, resume, refusals, waves, stops and resumes, partial failures and the rollback of every state; the console is tested with a synthetic engine and with a real run in a child PowerShell, and the documentation tests keep the guides honest against the code. The tool was also validated on Exchange Server SE servers with Entra Connect and a Microsoft 365 E5 tenant: licence groups (cloud and synchronised), Kiosk and direct licences, shared mailboxes, waves, Entra Connect remoting (reference guide, appendix B).
 
 ## Security and support
 
 - **Supported version.** Only the latest release receives fixes. A fix is a new version that replaces the package folder; watch the releases and the security advisories of this repository to be told. No support period is promised: this is a personal project, provided AS-IS.
 - **Verify what you download.** Every PowerShell file and the manifest in the ZIP carry the owner's timestamped Authenticode signature, and every stable file must match the signed SHA-256 inventory; the tool refuses to start from a tampered package with no bypass. Published release ZIPs are attested (SLSA provenance) and accompanied by a `.sha256` file and an SPDX bill of materials (`.spdx.json` and `-dependencies.md`). Release attestations prove ZIP provenance, not the safety of an operation. Verification commands and the signing thumbprint are in [SECURITY.md](SECURITY.md).
 - **Report a vulnerability** privately through the Security tab of this repository as described in [SECURITY.md](SECURITY.md); contribution and publication rules are in [AGENTS.md](AGENTS.md).
-- **Your data.** The organisation that runs the tool is the controller of the directory snapshots, journals and reports it stores. Keep them protected and delete them once the rollback is verified: [administrator guide, appendix C](package/docs/PraCloudMailbox-Guide.md#appendix-c---security-and-data).
+- **Your data.** The organisation that runs the tool is the controller of the directory snapshots, journals and reports it stores. Keep them protected and delete them once the rollback is verified: [reference guide, appendix C](package/docs/PraCloudMailbox-Guide.md#appendix-c---security-and-data).
 
 ## License
 
