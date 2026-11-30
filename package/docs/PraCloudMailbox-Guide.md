@@ -1,9 +1,9 @@
 ﻿---
 title: PRA Cloud Mailbox
 subtitle: Administrator guide
-version: 2.2.1
+version: 2.2.2
 author: Nicolas Fabert
-updated: 2026-11-29
+updated: 2026-11-30
 runtime: PowerShell 7.6 (engine and console)
 safety: Preview first, snapshot backed up off-site
 ---
@@ -276,8 +276,8 @@ The tool creates the `data`, `logs` and `reports` folders itself when they are m
 1. Download `PraCloudMailbox-<version>.zip` and its `.sha256` file from the release page. Compare the hash of the zip with the one in the `.sha256` file (the file holds `<hash>  <file name>`; the letters can be capital or small):
 
 ```powershell
-(Get-FileHash .\PraCloudMailbox-2.2.1.zip -Algorithm SHA256).Hash
-Get-Content .\PraCloudMailbox-2.2.1.zip.sha256
+(Get-FileHash .\PraCloudMailbox-2.2.2.zip -Algorithm SHA256).Hash
+Get-Content .\PraCloudMailbox-2.2.2.zip.sha256
 ```
 
 2. Extract it, copy the folder to `C:\PRA\PraCloudMailbox` on the cloud admin server and on any other server that runs Collect, and unblock the files.
@@ -299,6 +299,7 @@ To upgrade an installed tool, replace the **whole package folder**, `lib` includ
 **Upgrade order across two hosts.** Upgrade the **cloud admin server first**, then the Collect host:
 - Upgrade PowerShell to **7.6 or later** on every host, then re-register the daily Collect task with `-Action Schedule -Mode Apply` if it still points to a 7.5 `pwsh.exe` (a 7.5 host stops before the integrity bootstrap and logs a timestamped error to `logs\PraCloudMailbox-engine.log`).
 - Snapshot schema 3 and journal schema 3 are unchanged: a 2.2.0 cloud admin server reads snapshots written by a 2.1.1 Collect (with warnings only for absent 2.2.0 fields), and a 2.1.1 reader still opens a database written by a 2.2.0 Collect.
+- A new snapshot no longer contains the built-in privileged trustees (`Collect.ExcludeBuiltInBySid` is on by default, section 6); a configuration file that sets the key keeps its value.
 - Because unknown configuration keys are refused, add new 2.2.0 configuration sections (`Snapshot`, `Journal`, `Storage`, `Cleanup`, `Security`, `Console`) to a shared configuration file **only after the last host is upgraded to 2.2.0**.
 
 | Folder | Content |
@@ -338,7 +339,7 @@ There is no unsigned mode, switch or environment bypass. **Not covered, by desig
 | `Environment` | Label used in the backup file names; a snapshot or a batch made for another environment is refused (letter case ignored) |
 | `Exchange` | `Server` (host name of an Exchange server, **required by Collect**), `DomainController` (the same DC for every read of a run). `ConnectionMode` of 1.x is gone: `Local` is refused with a migration message, `Remote` is ignored |
 | `Scope` | `Mode` (`Auto`, `OU`, `Group`, `Csv`), `SearchBase`, `GroupDN`, `CsvPath` (column `Identity`: UPN, SMTP, sAMAccountName, DN or GUID), `IncludeUsers`, `IncludeShared`, `IncludeRoom`, `IncludeEquipment`, `ExcludeSamAccountNames`, `ConvertRooms` (default `$false`), `ResourceMode` (`SynchronizedShared`, default, or `CloudResource` for unsynchronised native resources) |
-| `Collect` | `SharedPermissions`, `ExpandGroupTrustees` (groups used as trustees: members stored and granted one by one), `ExcludeTrustees` (wildcards), `ExcludeBuiltInBySid` (default `$false`; `$true` also excludes built-in/admin trustees by well-known SID/RID in new snapshots), `MailboxStatistics`, `Contacts`, `ContactsSearchBase`, `DistributionGroups`, `DistributionGroupsSearchBase`, `DynamicDistributionGroups`, `TargetGroups` (groups kept **with all their members**, nested groups, computers and contacts included, so that `-Group` works after the disaster; `Scope.GroupDN` is always kept too; a group that is not found is a warning), `MaxDropPercent` (0 to 100, default 50: a Collect that finds no mailbox, or more than this percentage fewer than the last complete snapshot of the same scope, writes nothing and fails; 100 accepts any size) |
+| `Collect` | `SharedPermissions`, `ExpandGroupTrustees` (groups used as trustees: members stored and granted one by one), `ExcludeTrustees` (wildcards), `ExcludeBuiltInBySid` (default `$true`; `$false` keeps the built-in and privileged trustees and group members, see below), `MailboxStatistics`, `Contacts`, `ContactsSearchBase`, `DistributionGroups`, `DistributionGroupsSearchBase`, `DynamicDistributionGroups`, `TargetGroups` (groups kept **with all their members**, nested groups, computers and contacts included, so that `-Group` works after the disaster; `Scope.GroupDN` is always kept too; a group that is not found is a warning), `MaxDropPercent` (0 to 100, default 50: a Collect that finds no mailbox, or more than this percentage fewer than the last complete snapshot of the same scope, writes nothing and fails; 100 accepts any size) |
 | `Store` | `Path` (snapshots), `KeepSnapshots`, `BackupFolder` (a consistent copy and its `.sha256` after each Collect), `MaxSnapshotAgeDays` (Check warns beyond; set to `2` when Collect runs daily), `JournalPath` (journal of Convert and Recover, cloud side), `RefuseForeignObjects` (default `$true`: refuses a snapshot or journal database that holds a trigger, view or virtual table; `$false` turns those refusals into warnings while keeping triggers and views disabled on the connection) |
 | `Snapshot` | `Authenticate` (default `$false`: Collect writes a keyed HMAC-SHA-256 `.auth` sidecar), `RequireAuthentication` (default `$false`: Convert/Recover Apply require valid `.auth`), `KeyFile` (32-byte key created with `New-PcmAuthKeyFile`) |
 | `Journal` | `Seal` (default `$false`: HMAC-SHA-256 batch seal in `meta`), `RequireSeal` (default `$false`: Recover Apply requires valid batch seal), `KeyFile`, `ChainEvents` (default `$false`: links new `batch_event` rows by SHA-256) |
@@ -357,6 +358,8 @@ There is no unsigned mode, switch or environment bypass. **Not covered, by desig
 | `Console` | `NetworkProbes` (`Auto` default, or `Off` to skip startup HTTPS and Exchange probes in `-Gui`) |
 
 System mailboxes (HealthMailbox, SystemMailbox, DiscoverySearchMailbox...) and system or administration trustees (NT AUTHORITY, SIDs, Exchange and domain admin groups) are always excluded.
+
+**Built-in and privileged accounts (`Collect.ExcludeBuiltInBySid`, default `$true`).** Collect does not store the privileged built-in accounts and groups as trustees of a shared mailbox, as members of an expanded group or as members of a target group. They are recognised by SID, never by name, so a French *Administrateur* or *Admins du domaine* is excluded like its English twin: the well-known SIDs (Everyone, SYSTEM, Authenticated Users, Network Service...), every built-in group `S-1-5-32-*` (Administrators `-544`, Account Operators `-548`, Server Operators `-549`, Print Operators `-550`, Backup Operators `-551`...) and these domain RIDs: `500` Administrator, `502` krbtgt, `512` Domain Admins, `516` Domain Controllers, `518` Schema Admins, `519` Enterprise Admins, `520` Group Policy Creator Owners, `521` Read-only Domain Controllers, `526` Key Admins, `527` Enterprise Key Admins. The snapshots written before 2.2.2 are read unchanged; the permission rows of a new snapshot no longer contain these trustees (set the key to `$false` to keep them). A mailbox is never dropped for this reason: an account with `adminCount = 1` that has a mailbox stays in the snapshot and Collect lists those mailboxes in **one warning** (check that each is a mailbox a Convert should move; an account that left a protected group can keep `adminCount = 1`). An Active Directory object that the Collect account cannot read gives **one warning with the count** and the first names, never a failure and never silence: give the account read access to them, or accept the gap.
 
 **When Microsoft 365 does not answer.** During a service incident a call can stay pending for ever. The cloud actions (Check, Convert, Recover) therefore wait for **one** answer of Microsoft 365 at most `Polling.CallTimeoutMinutes` (default 5): every read and every change of Microsoft Graph, Exchange Online and Security & Compliance, and every sign-in (an interactive sign-in window gets at least 15 minutes, because a person answers it). The limit does not cut the waits that are meant to be long (`MailboxTimeoutMinutes`, `SyncTimeoutMinutes`, `HoldTimeoutMinutes`: each of their polls is a call of its own). When a call does not answer in time, the run stops like it does for any other error: the message says that Microsoft 365 did not answer within N minutes during which step, with the link https://status.cloud.microsoft; the summary ends with `RESULT: FAIL`, exit code 1, and the next steps give the command to run again (the command with `-Batch` for a Convert or Recover batch). Nothing is written to the journal that did not happen: an object whose change did not answer keeps the last step that was confirmed, and the next run reads the state of the object again before it does anything (a change that Microsoft 365 had applied anyway is seen, not repeated). In a scheduled task, test the exit code. How it works: the Exchange Online and Graph sessions belong to the PowerShell of the run, so no call is moved to another one; a watchdog only watches a deadline and, when it is reached, stops the run the way Ctrl+C does (the cleanups run: Entra Connect scheduler resumed, journal closed, report and summary written). If a call does not react to the stop, the watchdog ends the process after 30 seconds, with the same message and the next steps on the console and in the log (the summary and the report are then not written; after a Recover, check that the Entra Connect scheduler is running). Not covered: the Entra Connect server (remoting or script) and the remote session of Collect to Exchange on-premises.
 

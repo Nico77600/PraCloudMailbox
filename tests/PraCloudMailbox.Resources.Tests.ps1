@@ -44,6 +44,7 @@ Describe 'Native resource safety rules' {
             }
             Mock Connect-PcmExchange { 'offline' }
             Mock Get-PcmScopeMailbox { $CollectTestMailbox }
+            Mock Find-PcmAdminCountGuid -ModuleName PRA.Collect { @() }
             Mock Get-PcmResourceSettings { @{ SchemaVersion = 1; Capacity = 12 } }
             Mock Get-PcmSharedPermission { @{ Permissions = @(); Members = @(); Warnings = @() } }
             Mock ConvertTo-PcmMailboxRecord {

@@ -120,6 +120,142 @@ Describe 'Built-in trustee exclusion by SID and Deny ACE warnings' {
     }
 }
 
+Describe 'Built-in and privileged accounts are excluded by SID, in any language' {
+    BeforeAll {
+        function script:Use-Culture([string]$Name, [scriptblock]$Body) {
+            $before = [Threading.Thread]::CurrentThread.CurrentCulture
+            try { [Threading.Thread]::CurrentThread.CurrentCulture = [Globalization.CultureInfo]::GetCultureInfo($Name); & $Body }
+            finally { [Threading.Thread]::CurrentThread.CurrentCulture = $before }
+        }
+        function script:New-ExclusionContext($BuiltIn, [string[]]$Trustees = @()) {
+            $collect = @{ ExpandGroupTrustees = $true; ExcludeTrustees = $Trustees; SharedPermissions = $true; TargetGroups = @('CN=G1') }
+            if ($null -ne $BuiltIn) { $collect.ExcludeBuiltInBySid = $BuiltIn }
+            @{ Config = @{ Exchange = @{ DomainController = '' }; Collect = $collect; Scope = @{ Mode = 'Auto'; GroupDN = '' } }
+                Issues = (New-Object 'Collections.Generic.List[object]'); Excluded = (New-Object 'Collections.Generic.List[string]'); Server = '' }
+        }
+        $script:Domain = 'S-1-5-21-1000-2000-3000'
+        function global:Get-MailboxPermission { param($Identity, $DomainController) }
+        function global:Get-ADPermission { param($Identity, $DomainController) }
+        function global:Get-Group { param($Identity, $DomainController) }
+        function global:Get-Recipient { param($Identity, $DomainController) }
+    }
+    AfterAll { foreach ($name in 'Get-MailboxPermission', 'Get-ADPermission', 'Get-Group', 'Get-Recipient') { Remove-Item -LiteralPath "Function:\$name" -Force -ErrorAction SilentlyContinue } }
+
+    It 'lists the privileged domain RIDs and built-in groups, whatever the letter case and the culture (<Culture>)' -ForEach @(@{ Culture = 'en-US' }, @{ Culture = 'fr-FR' }) {
+        Use-Culture $Culture {
+            foreach ($rid in 500, 502, 512, 516, 518, 519, 520, 521, 526, 527) {
+                Test-PcmBuiltInSid -Sid ('{0}-{1}' -f $script:Domain, $rid) | Should -BeTrue -Because "RID $rid"
+                Test-PcmBuiltInSid -Sid ('{0}-{1}' -f $script:Domain.ToLowerInvariant(), $rid) | Should -BeTrue -Because "RID $rid in lower case"
+            }
+            foreach ($builtin in 544, 548, 549, 550, 551) { Test-PcmBuiltInSid -Sid "S-1-5-32-$builtin" | Should -BeTrue -Because "S-1-5-32-$builtin" }
+            foreach ($rid in 501, 513, 515, 1000, 1105, 5000) { Test-PcmBuiltInSid -Sid ('{0}-{1}' -f $script:Domain, $rid) | Should -BeFalse -Because "RID $rid" }
+            Test-PcmBuiltInSid -Sid ('{0}-4-500' -f $script:Domain) | Should -BeFalse
+            Test-PcmBuiltInSid -Sid 'not a sid' | Should -BeFalse
+            Test-PcmBuiltInSid -Sid '' | Should -BeFalse
+        }
+    }
+
+    It 'is on by default: in the default configuration, in the shipped configuration and when the key is absent, and it can be turned off' {
+        (& (Get-Module PRA.Common) { Get-PcmDefaultConfiguration }).Collect.ExcludeBuiltInBySid | Should -BeTrue
+        $shipped = Import-PcmConfiguration -Path (Join-Path $script:Root 'config\PraCloudMailbox.config.psd1') -Root $script:Root
+        $shipped.Collect.ExcludeBuiltInBySid | Should -BeTrue
+        @($shipped.Collect.ExcludeTrustees).Count | Should -Be 0
+        Test-PcmExcludedTrustee -Context (New-ExclusionContext $null) -Trustee 'CONTOSO\Someone' -TrusteeSid "$script:Domain-500" | Should -BeTrue
+        Test-PcmExcludedTrustee -Context (New-ExclusionContext $false) -Trustee 'CONTOSO\Someone' -TrusteeSid "$script:Domain-500" | Should -BeFalse
+    }
+
+    It 'excludes the built-in Administrator whatever the name of the account in this Windows language (<Name>, culture <Culture>)' -ForEach @(
+        foreach ($culture in 'en-US', 'fr-FR') { foreach ($name in 'CONTOSO\Administrator', 'CONTOSO\Administrateur', 'contoso\ADMINISTRATEUR', 'CONTOSO\Administrador') { @{ Culture = $culture; Name = $name } } }
+    ) {
+        Use-Culture $Culture {
+            $context = New-ExclusionContext $null
+            Test-PcmExcludedTrustee -Context $context -Trustee $Name -TrusteeSid "$script:Domain-500" | Should -BeTrue
+            Test-PcmExcludedTrustee -Context $context -Trustee $Name -TrusteeSid "$($script:Domain.ToLowerInvariant())-500" | Should -BeTrue
+            Test-PcmExcludedTrustee -Context $context -Trustee $Name -TrusteeSid "$script:Domain-1105" | Should -BeFalse -Because 'a user called like the administrator but with an ordinary SID is kept'
+        }
+    }
+
+    It 'leaves the privileged members out of an expanded group trustee and keeps the others, also when a member has no SID (<Case>)' -ForEach @(
+        @{ Case = 'default'; BuiltIn = $null; Expected = @('boss', 'legacy') }
+        @{ Case = 'turned off'; BuiltIn = $false; Expected = @('admin', 'boss', 'legacy') }
+    ) {
+        $shared = [pscustomobject]@{ Guid = 's1'; PrimarySmtpAddress = 'compta@contoso.com'; DistinguishedName = 'CN=compta,OU=PRA,DC=contoso,DC=com'; GrantSendOnBehalfTo = @() }
+        Mock Get-MailboxPermission -ModuleName PRA.Collect { @([pscustomobject]@{ User = 'CONTOSO\Team'; AccessRights = @('FullAccess'); IsInherited = $false; Deny = $false }) }
+        Mock Get-ADPermission -ModuleName PRA.Collect { @() }
+        Mock Get-PcmDelegateListLink -ModuleName PRA.Collect { @() }
+        Mock Get-PcmGroupMemberDn -ModuleName PRA.Collect { @('CN=admin', 'CN=boss', 'CN=legacy') }
+        Mock Resolve-PcmTrustee -ModuleName PRA.Collect {
+            $base = @{ Resolved = $true; Kind = 'User'; Upn = ($Trustee -replace '^CN=', '') + '@contoso.com'; Smtp = ($Trustee -replace '^CN=', '') + '@contoso.com'; Name = ($Trustee -replace '^CN=', ''); Dn = $Trustee; Note = '' }
+            switch ($Trustee) {
+                'CONTOSO\Team' { [pscustomobject]@{ Resolved = $true; Guid = 'g1'; Kind = 'Group'; Upn = $null; Smtp = 'team@contoso.com'; Name = 'Team'; Dn = 'CN=Team'; Note = ''; Sid = '' } }
+                'CN=admin' { [pscustomobject]($base + @{ Guid = 'm1'; Sid = 'S-1-5-21-1000-2000-3000-500' }) }
+                'CN=boss' { [pscustomobject]($base + @{ Guid = 'm2'; Sid = 'S-1-5-21-1000-2000-3000-1105' }) }
+                default { [pscustomobject]($base + @{ Guid = 'm3' }) }
+            }
+        }
+        $result = Get-PcmSharedPermission -Context (New-ExclusionContext $BuiltIn) -Mailbox $shared
+        @($result.Permissions).Count | Should -Be 1
+        $result.Permissions[0].trustee | Should -BeExactly 'CONTOSO\Team'
+        @($result.Members | ForEach-Object { [string]$_.member_name } | Sort-Object) | Should -Be $Expected
+    }
+
+    It 'leaves the privileged members out of a target group and keeps the others (<Case>)' -ForEach @(
+        @{ Case = 'default'; BuiltIn = $null; Expected = @('boss') }
+        @{ Case = 'turned off'; BuiltIn = $false; Expected = @('admin', 'boss', 'domain-admin') }
+    ) {
+        Mock Get-Group -ModuleName PRA.Collect { [pscustomobject]@{ Name = 'G1'; SamAccountName = 'g1'; DistinguishedName = 'CN=G1'; DisplayName = 'G1'; Guid = '11111111-aaaa-4aaa-8aaa-000000000001'; Members = @('CN=admin', 'CN=boss', 'CN=domain-admin') } }
+        Mock Get-Recipient -ModuleName PRA.Collect { throw 'not found' }
+        Mock Get-PcmDirectoryObject -ModuleName PRA.Collect {
+            $rid = @{ 'CN=admin' = 500; 'CN=boss' = 1105; 'CN=domain-admin' = 512 }[$DistinguishedName]
+            $name = $DistinguishedName -replace '^CN=', ''
+            [pscustomobject]@{ Class = 'User'; Name = $name; Sam = ''; Upn = "$name@contoso.com"; Smtp = "$name@contoso.com"; DisplayName = ''; Dn = $DistinguishedName
+                Guid = ('aaaaaaaa-0000-4000-8000-{0:D12}' -f $rid); Sid = ('S-1-5-21-1000-2000-3000-{0}' -f $rid) }
+        }
+        $result = Get-PcmTargetGroup -Context (New-ExclusionContext $BuiltIn)
+        @($result.Groups).Count | Should -Be 1
+        @($result.Members | ForEach-Object { [string]$_.member_name } | Sort-Object) | Should -Be $Expected
+        @($result.Warnings).Count | Should -Be 0
+    }
+
+    It 'warns once, with the count, about the mailboxes of accounts with adminCount = 1, and keeps every mailbox' {
+        Mock Find-PcmAdminCountGuid -ModuleName PRA.Collect { @('GUID-ONE', 'guid-three') }
+        $boxes = @('one', 'two', 'three') | ForEach-Object { [pscustomobject]@{ Guid = "guid-$_"; PrimarySmtpAddress = "$_@contoso.com"; SamAccountName = $_ } }
+        $warning = @(Get-PcmPrivilegedMailboxWarning -Context (New-ExclusionContext $null) -Mailbox $boxes)
+        $warning.Count | Should -Be 1
+        $warning[0] | Should -Match '^2 mailbox\(es\) belong to accounts with adminCount = 1'
+        $warning[0] | Should -Match 'one@contoso\.com; three@contoso\.com'
+        $warning[0] | Should -Not -Match 'two@contoso\.com'
+        @(Get-PcmPrivilegedMailboxWarning -Context (New-ExclusionContext $false) -Mailbox $boxes).Count | Should -Be 0
+        Mock Find-PcmAdminCountGuid -ModuleName PRA.Collect { @() }
+        @(Get-PcmPrivilegedMailboxWarning -Context (New-ExclusionContext $null) -Mailbox $boxes).Count | Should -Be 0
+    }
+
+    It 'says that the accounts with adminCount = 1 could not be listed, instead of failing' {
+        Mock Find-PcmAdminCountGuid -ModuleName PRA.Collect { throw 'The server is not operational.' }
+        $boxes = @([pscustomobject]@{ Guid = 'g1'; PrimarySmtpAddress = 'one@contoso.com'; SamAccountName = 'one' })
+        $warning = @(Get-PcmPrivilegedMailboxWarning -Context (New-ExclusionContext $null) -Mailbox $boxes)
+        $warning.Count | Should -Be 1
+        $warning[0] | Should -Match 'could not be listed \(The server is not operational\.\).*kept in the snapshot'
+    }
+
+    It 'counts the directory objects that cannot be read in one warning, and does not count an object that does not exist' {
+        $script:adsiFault = 'Access is denied.'
+        Mock New-Object -ModuleName PRA.Collect -ParameterFilter { $TypeName -eq 'System.DirectoryServices.DirectoryEntry' } { throw $script:adsiFault }
+        $context = New-ExclusionContext $null
+        Get-PcmDirectoryObject -Context $context -DistinguishedName 'CN=a,OU=Protected,DC=contoso,DC=com' | Should -BeNullOrEmpty
+        { Get-PcmDirectoryObject -Context $context -DistinguishedName 'CN=b,OU=Protected,DC=contoso,DC=com' -Strict } | Should -Throw '*Access is denied*'
+        Get-PcmDirectoryObject -Context $context -DistinguishedName 'CN=a,OU=Protected,DC=contoso,DC=com' | Should -BeNullOrEmpty
+        $script:adsiFault = 'There is no such object on the server.'
+        Get-PcmDirectoryObject -Context $context -DistinguishedName 'CN=gone,DC=contoso,DC=com' | Should -BeNullOrEmpty
+        $warning = @(Get-PcmUnreadableObjectWarning -Context $context)
+        $warning.Count | Should -Be 1
+        $warning[0] | Should -Match '^2 Active Directory object\(s\) could not be read by the account of this Collect'
+        $warning[0] | Should -Match 'CN=a,OU=Protected,DC=contoso,DC=com; CN=b,OU=Protected,DC=contoso,DC=com'
+        $warning[0] | Should -Not -Match 'CN=gone'
+        @(Get-PcmUnreadableObjectWarning -Context (New-ExclusionContext $null)).Count | Should -Be 0
+    }
+}
+
 Describe 'Typed consents enforcement for -AcceptUnverifiedSnapshot' {
     It 'refuses -AcceptUnverifiedSnapshot in Apply mode when Security.TypedConsents is true and process is non-interactive' {
         $dir = Join-Path $TestDrive 'typed-consents'

@@ -37,6 +37,10 @@ package/docs/PraCloudMailbox-Guide.html -text whitespace=blank-at-eol,space-befo
 package/docs/PraCloudMailbox-Guide.md -text whitespace=blank-at-eol,space-before-tab,blank-at-eof,cr-at-eol
 package/docs/PraCloudMailbox-UserGuide.html -text whitespace=blank-at-eol,space-before-tab,blank-at-eof,cr-at-eol
 package/docs/PraCloudMailbox-UserGuide.md -text whitespace=blank-at-eol,space-before-tab,blank-at-eof,cr-at-eol
+
+# The configuration file (data outside the integrity manifest) is CRLF in the repository: the package builder copies it with the environment values emptied and CRLF line ends.
+package/config/PraCloudMailbox.config.psd1 -text whitespace=blank-at-eol,space-before-tab,blank-at-eof,cr-at-eol
+
 package/lib/sqlite/netstandard2.0/System.Data.SQLite.dll -text
 package/lib/sqlite/netstandard2.0/x64/e_sqlite3.dll -text
 package/docs/images/cli-check-dark.png -text

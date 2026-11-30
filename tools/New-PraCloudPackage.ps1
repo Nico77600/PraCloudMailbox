@@ -33,11 +33,11 @@
 
 .EXAMPLE
     .\tools\New-PraCloudPackage.ps1 -Zip
-    Creates ..\package\PraCloudMailbox-2.2.1, ..\package\PraCloudMailbox-2.2.1.zip and ..\package\PraCloudMailbox-2.2.1.zip.sha256.
+    Creates ..\package\PraCloudMailbox-2.2.2, ..\package\PraCloudMailbox-2.2.2.zip and ..\package\PraCloudMailbox-2.2.2.zip.sha256.
 
 .NOTES
     Author  : Nicolas Fabert
-    Version : 2.2.1
+    Version : 2.2.2
     Part of : PRA Cloud Mailbox (repository tool, not in the package)
 #>
 [CmdletBinding()]
@@ -155,6 +155,8 @@ $config = [regex]::Replace($config, "(?m)^(\s*Environment\s*=\s*)'[^']*'", '$1''
 # Entra Connect without its server or script: the operator mode, valid until the administrator chooses.
 $config = [regex]::Replace($config, "(?m)^(\s*Mode\s*=\s*)'(Script|Remoting)'", '$1''Manual''')
 $config = Reset-PraPackageConsent -Text $config
+# The packaged configuration always ends its lines with CRLF, whatever a checkout converted; tools\Compare-ReleaseSource.ps1 applies the same rule.
+$config = [regex]::Replace($config, "\r?\n", "`r`n")
 $configTarget = Join-Path $Destination $configRelative
 [IO.File]::WriteAllText($configTarget, $config, [Text.UTF8Encoding]::new($true))
 
@@ -164,6 +166,11 @@ foreach ($name in 'data', 'logs', 'reports', 'tests', 'tools') {
     if (Test-Path -LiteralPath (Join-Path $Destination $name)) { $problems.Add("Folder $name\ must not be in the package.") }
 }
 Get-ChildItem -LiteralPath $Destination -Recurse -File | Where-Object { Test-OrdinalIn $_.Extension @('.db', '.bak', '.sha256', '.clixml', '.jsonl', '.log') -IgnoreCase } | ForEach-Object { $problems.Add("File not allowed in the package: $($_.Name)") }
+foreach ($script in @(Get-ChildItem -LiteralPath $Destination -Recurse -File | Where-Object { Test-OrdinalIn $_.Extension @('.ps1', '.psm1', '.psd1') -IgnoreCase })) {
+    $stream = [IO.File]::OpenRead($script.FullName)
+    try { $head = [byte[]]::new(3); $count = $stream.Read($head, 0, 3) } finally { $stream.Dispose() }
+    if ($count -ne 3 -or $head[0] -ne 0xEF -or $head[1] -ne 0xBB -or $head[2] -ne 0xBF) { $problems.Add("PowerShell file without a UTF-8 byte order mark: $($script.FullName.Substring($Destination.Length + 1))") }
+}
 $textFiles = Get-ChildItem -LiteralPath $Destination -Recurse -File | Where-Object { Test-OrdinalIn $_.Extension @('.ps1', '.psm1', '.psd1', '.csv', '.md', '.html', '.txt', '.xaml') -IgnoreCase }
 foreach ($value in (New-OrdinalSet @($emptied | Where-Object { $_.Length -ge 4 }))) {
     foreach ($file in $textFiles) {

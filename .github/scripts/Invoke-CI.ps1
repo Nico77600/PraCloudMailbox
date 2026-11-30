@@ -165,6 +165,17 @@ switch ($Stage) {
             if ($rootPackage.Count -ne 1 -or $rootPackage[0].checksums[0].checksumValue -cne $zipSha256) { throw 'The bill of materials does not describe the ZIP that was built.' }
             if (@($document.files).Count -ne $files.Count) { throw ('The bill of materials lists {0} files and the package holds {1}.' -f @($document.files).Count, $files.Count) }
             Write-Output ('Bill of materials written and checked: {0} files, {1} packages.' -f @($document.files).Count, @($document.packages).Count)
+            # The built package, zipped under its release folder name, must be the source committed at HEAD (no difference is allowed).
+            $packageVersion = [string](Import-PowerShellDataFile -LiteralPath (Join-Path $destination 'PraCloudMailbox.psd1')).ModuleVersion
+            $stage = Join-Path $zipFolder ('PraCloudMailbox-' + $packageVersion)
+            Copy-Item -LiteralPath $destination -Destination $stage -Recurse
+            $comparedZip = Join-Path $zipFolder ('PraCloudMailbox-' + $packageVersion + '.zip')
+            [IO.Compression.ZipFile]::CreateFromDirectory($stage, $comparedZip, [IO.Compression.CompressionLevel]::Optimal, $true)
+            $compareTool = Resolve-RepositoryFile 'tools/Compare-ReleaseSource.ps1'
+            $comparisonReport = Join-Path $OutputDirectory 'release-source-comparison.json'
+            $comparison = @(& (Join-Path $PSHOME 'pwsh.exe') -NoProfile -NonInteractive -File $compareTool -ZipPath $comparedZip -Commit HEAD -RepositoryPath $root -OutputPath $comparisonReport)
+            $comparison | ForEach-Object { Write-Output ([string]$_) }
+            if ($LASTEXITCODE -ne 0 -or -not ($comparison -match '^RESULT: REPRODUCIBLE')) { throw 'The built package is not the source committed at HEAD.' }
         }
         finally { Remove-Item -LiteralPath $zipFolder -Recurse -Force -ErrorAction SilentlyContinue }
     }

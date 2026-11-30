@@ -717,7 +717,7 @@ Describe 'Release 2.2.0 - comparing a release ZIP with the source committed in g
             'package/PraCloudMailbox.psd1' = [Text.Encoding]::UTF8.GetBytes("@{`r`n    ModuleVersion = '9.9.9'`r`n}`r`n")
             'package/README.md' = [Text.Encoding]::UTF8.GetBytes("# readme`r`nline two`r`n")
             'package/docs/images/a.png' = [byte[]](137, 80, 78, 71, 13, 10, 26, 10, 0, 1, 2, 3)
-            'package/config/PraCloudMailbox.config.psd1' = (New-Object Text.UTF8Encoding($true)).GetPreamble() + [Text.Encoding]::UTF8.GetBytes($config.Replace("`r`n", "`n"))
+            'package/config/PraCloudMailbox.config.psd1' = (New-Object Text.UTF8Encoding($true)).GetPreamble() + [Text.Encoding]::UTF8.GetBytes($config.Replace("`n", "`r`n"))
             'CHANGELOG.md' = [Text.Encoding]::UTF8.GetBytes("# changes`r`n")
             'tests/ignored.ps1' = [Text.Encoding]::UTF8.GetBytes("x`r`n")
         }
@@ -726,7 +726,8 @@ Describe 'Release 2.2.0 - comparing a release ZIP with the source committed in g
             $null = New-Item -ItemType Directory -Path (Split-Path $full -Parent) -Force
             [IO.File]::WriteAllBytes($full, [byte[]]$files[$path])
         }
-        [IO.File]::WriteAllText((Join-Path $script:GitRoot '.gitattributes'), "* text=auto eol=lf`n", $script:Utf8)
+        [IO.File]::WriteAllText((Join-Path $script:GitRoot '.gitattributes'), "* text=auto eol=lf`npackage/config/PraCloudMailbox.config.psd1 -text`n", $script:Utf8)
+        $script:ConfigSource = $config
         Invoke-TestGit @('init', '-q', '-b', 'main') | Out-Null
         Invoke-TestGit @('add', '-A') | Out-Null
         Invoke-TestGit @('commit', '-q', '-m', 'synthetic') | Out-Null
@@ -744,7 +745,7 @@ Describe 'Release 2.2.0 - comparing a release ZIP with the source committed in g
                 try { $process.StandardOutput.BaseStream.CopyTo($memory); $process.WaitForExit(); $content[$spec[0]] = $memory.ToArray() }
                 finally { $memory.Dispose(); $process.Dispose() }
             }
-            $content['config/PraCloudMailbox.config.psd1'] = (New-Object Text.UTF8Encoding($true)).GetPreamble() + [Text.Encoding]::UTF8.GetBytes($script:ExpectedConfig.Replace("`r`n", "`n"))
+            $content['config/PraCloudMailbox.config.psd1'] = (New-Object Text.UTF8Encoding($true)).GetPreamble() + [Text.Encoding]::UTF8.GetBytes($script:ExpectedConfig.Replace("`n", "`r`n"))
             foreach ($key in $Replace.Keys) { $content[$key] = [byte[]]$Replace[$key] }
             foreach ($key in $Skip) { $content.Remove($key) }
             foreach ($key in $Add.Keys) { $content[$key] = [byte[]]$Add[$key] }
@@ -795,7 +796,7 @@ Describe 'Release 2.2.0 - comparing a release ZIP with the source committed in g
             'changed byte' { New-ReleaseZip $zip -Replace @{ 'README.md' = [Text.Encoding]::UTF8.GetBytes("# readme`r`nline twO`r`n") } }
             'file not committed' { New-ReleaseZip $zip -Add @{ 'extra.txt' = [byte[]](1, 2, 3) } }
             'configuration kept' { New-ReleaseZip $zip -Replace @{ 'config/PraCloudMailbox.config.psd1' = [Text.Encoding]::UTF8.GetBytes('@{ Environment = ''LAB1'' }') } }
-            'consent kept' { New-ReleaseZip $zip -Replace @{ 'config/PraCloudMailbox.config.psd1' = (New-Object Text.UTF8Encoding($true)).GetPreamble() + [Text.Encoding]::UTF8.GetBytes($script:ExpectedConfig.Replace('AllowUnprotectedDeletion = $false', 'AllowUnprotectedDeletion = $true')) } }
+            'consent kept' { New-ReleaseZip $zip -Replace @{ 'config/PraCloudMailbox.config.psd1' = (New-Object Text.UTF8Encoding($true)).GetPreamble() + [Text.Encoding]::UTF8.GetBytes($script:ExpectedConfig.Replace('AllowUnprotectedDeletion = $false', 'AllowUnprotectedDeletion = $true').Replace("`n", "`r`n")) } }
             'climbing path' { New-ReleaseZip $zip -Add @{ 'RAW:PraCloudMailbox-9.9.9/../evil.ps1' = [byte[]](1) } }
             'top folder' { New-ReleaseZip $zip -Top 'PraCloudMailbox-9.9.8' }
             'duplicate' { New-ReleaseZip $zip -Add @{ 'RAW:PraCloudMailbox-9.9.9/README.md' = [Text.Encoding]::UTF8.GetBytes('x') } }
@@ -827,10 +828,62 @@ Describe 'Release 2.2.0 - comparing a release ZIP with the source committed in g
         $fromTool = @([regex]::Matches([regex]::Match($tool, "(?s)\`$emptiedKeys = @\((.*?)\n\)").Groups[1].Value, "'(\w+)'") | ForEach-Object { $_.Groups[1].Value })
         $fromBuilder.Count | Should -BeGreaterThan 15
         ($fromTool -join ',') | Should -BeExactly ($fromBuilder -join ',')
-        foreach ($rule in @("(?<![\w.])(`$key\s*=\s*)'([^']*)'", "(?m)^(\s*Environment\s*=\s*)'[^']*'", "(?m)^(\s*Mode\s*=\s*)'(Script|Remoting)'", '((?:^|[;{])[ \t]*)($key)([ \t]*=[ \t]*)(?!\`$false(?![\w]))[^\s;}#]+')) {
+        foreach ($rule in @("(?<![\w.])(`$key\s*=\s*)'([^']*)'", "(?m)^(\s*Environment\s*=\s*)'[^']*'", "(?m)^(\s*Mode\s*=\s*)'(Script|Remoting)'", '((?:^|[;{])[ \t]*)($key)([ \t]*=[ \t]*)(?!\`$false(?![\w]))[^\s;}#]+', '"\r?\n", "`r`n")')) {
             $builder.Contains($rule) | Should -BeTrue -Because $rule
             $tool.Contains($rule) | Should -BeTrue -Because $rule
         }
+    }
+    It 'compares the configuration with CRLF line ends, whatever the line ends of the committed file' {
+        $zip = Join-Path (New-Folder 'z') 'PraCloudMailbox-9.9.9.zip'
+        New-ReleaseZip $zip
+        $preamble = (New-Object Text.UTF8Encoding($true)).GetPreamble()
+        [IO.File]::WriteAllBytes((Join-Path $script:GitRoot 'package\config\PraCloudMailbox.config.psd1'), [byte[]]($preamble + [Text.Encoding]::UTF8.GetBytes($script:ConfigSource)))
+        Invoke-TestGit @('add', '-A') | Out-Null
+        Invoke-TestGit @('commit', '-q', '-m', 'configuration with LF line ends') | Out-Null
+        Invoke-TestGit @('tag', 'v9.9.10') | Out-Null
+        $run = Invoke-Compare $zip 'v9.9.10'
+        $run.ExitCode | Should -Be 0 -Because $run.Output
+        $run.Output | Should -Match 'RESULT: REPRODUCIBLE'
+        $lfZip = Join-Path (New-Folder 'z') 'PraCloudMailbox-9.9.9.zip'
+        New-ReleaseZip $lfZip -Replace @{ 'config/PraCloudMailbox.config.psd1' = [byte[]]($preamble + [Text.Encoding]::UTF8.GetBytes($script:ExpectedConfig)) }
+        $bad = Invoke-Compare $lfZip 'v9.9.10'
+        $bad.ExitCode | Should -Be 1 -Because $bad.Output
+        $bad.Output | Should -Match 'PraCloudMailbox\.config\.psd1: Different'
+    }
+}
+
+Describe 'Packaging rules of the repository files (repository files)' -Tag 'Packaging' {
+    BeforeAll {
+        function script:Get-PackagedPath {
+            $manifest = Import-PowerShellDataFile -LiteralPath (Join-Path $script:Repo 'package\PackageIntegrity.psd1')
+            $paths = @($manifest.Files | ForEach-Object { if ([string]$_.Path -ceq 'CHANGELOG.md') { 'CHANGELOG.md' } else { 'package/' + ([string]$_.Path -replace '\\', '/') } })
+            $paths + @('package/PackageIntegrity.psd1', 'package/config/PraCloudMailbox.config.psd1')
+        }
+    }
+    It 'every runtime PowerShell file and the configuration start with a UTF-8 byte order mark and end every line with CRLF' {
+        $files = @(Get-ChildItem -LiteralPath (Join-Path $script:Repo 'package') -Recurse -File | Where-Object { $_.Extension -in '.ps1', '.psm1', '.psd1' })
+        $files.Count | Should -BeGreaterThan 15
+        foreach ($file in $files) {
+            $bytes = [IO.File]::ReadAllBytes($file.FullName)
+            ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) | Should -BeTrue -Because ($file.Name + ' must start with a byte order mark')
+            $text = [Text.Encoding]::UTF8.GetString($bytes)
+            [regex]::Matches($text, "(?<!\r)\n").Count | Should -Be 0 -Because ($file.Name + ' must not have a line that ends with LF only')
+            [regex]::Matches($text, "\r(?!\n)").Count | Should -Be 0 -Because ($file.Name + ' must not have a lone CR')
+        }
+    }
+    It 'no attribute converts a file that the package builder copies, so the packaged bytes are the committed bytes' {
+        $git = Get-Command git -ErrorAction SilentlyContinue
+        if (-not $git -or -not (Test-Path -LiteralPath (Join-Path $script:Repo '.git'))) { Set-ItResult -Skipped -Because 'git or the repository metadata is not available'; return }
+        $paths = @(Get-PackagedPath)
+        $paths.Count | Should -BeGreaterThan 100
+        $answer = @(& $git.Source -C $script:Repo check-attr text -- @paths)
+        $answer.Count | Should -Be $paths.Count
+        @($answer | Where-Object { $_ -notmatch ': text: unset$' }) | Should -BeNullOrEmpty
+    }
+    It 'PROVENANCE.md names the version of the tool, and the revision and the date of the last audit' {
+        $version = [string](Import-PowerShellDataFile -LiteralPath (Join-Path $script:Repo 'package\PraCloudMailbox.psd1')).ModuleVersion
+        $text = Read-RepoText 'PROVENANCE.md'
+        $text | Should -Match ('(?m)^- Last full public history audit: revision `[0-9a-f]{40}` \(\d{4}-\d{2}-\d{2}\), made for release ' + [regex]::Escape($version) + ';')
     }
 }
 

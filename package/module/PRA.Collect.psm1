@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     PRA Cloud Mailbox - Collect module: reads Exchange on-premises before the disaster.
 
@@ -22,7 +22,7 @@
 
 .NOTES
     Author  : Nicolas Fabert
-    Version : 2.2.1
+    Version : 2.2.2
 #>
 #Requires -Version 7.6
 Set-StrictMode -Version Latest
@@ -186,6 +186,11 @@ $script:ExchangeCommands = @('Get-Mailbox','Get-MailboxStatistics','Get-MailboxP
 # Trustees never reproduced: system and Exchange/AD administration accounts (on top of Collect.ExcludeTrustees).
 $script:BuiltInTrusteePatterns = @('^NT AUTHORITY\\', '^AUTORITE NT\\', '^S-1-5-', '^Everyone$', '^Tout le monde$',
     '\\(Organization Management|Exchange Servers|Exchange Trusted Subsystem|Exchange Windows Permissions|Exchange Domain Servers|Exchange Enterprise Servers|Delegated Setup|Domain Admins|Enterprise Admins|Admins du domaine|Administrateurs de l.entreprise|Public Folder Management|Managed Availability Servers|Discovery Management|Exchange Install Domain Servers)$')
+# Privileged principals excluded by SID, never by name (Collect.ExcludeBuiltInBySid, any Windows language): well-known SIDs, every S-1-5-32 built-in group (Administrators 544,
+# Account Operators 548, Server Operators 549, Print Operators 550, Backup Operators 551 and the others) and these domain RIDs: 500 Administrator, 502 krbtgt, 512 Domain Admins,
+# 516 Domain Controllers, 518 Schema Admins, 519 Enterprise Admins, 520 Group Policy Creator Owners, 521 Read-only Domain Controllers, 526 Key Admins, 527 Enterprise Key Admins.
+$script:BuiltInWellKnownSid = @('S-1-1-0', 'S-1-5-7', 'S-1-5-10', 'S-1-5-11', 'S-1-5-18', 'S-1-5-19', 'S-1-5-20')
+$script:BuiltInDomainRid = @(500, 502, 512, 516, 518, 519, 520, 521, 526, 527)
 $script:KindByType = @{ UserMailbox = 'User'; SharedMailbox = 'Shared'; RoomMailbox = 'Room'; EquipmentMailbox = 'Equipment' }
 
 #region Connection ---------------------------------------------------------------------------------
@@ -362,6 +367,25 @@ function Get-PcmLdapPath {
     return "LDAP://$escaped"
 }
 
+function Add-PcmUnreadableObject {
+    <# Remembers, for the run, a directory object that Collect could not read (not an object that does not exist). #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Context, [Parameter(Mandatory)][string]$Name)
+    if (-not $Context.ContainsKey('UnreadableObjects') -or $null -eq $Context['UnreadableObjects']) { $Context['UnreadableObjects'] = [System.Collections.Generic.List[string]]::new() }
+    if (-not $Context['UnreadableObjects'].Contains($Name)) { $Context['UnreadableObjects'].Add($Name) }
+}
+
+function Get-PcmUnreadableObjectWarning {
+    <# One warning, with the count, for the directory objects that this run could not read; an empty list when every read worked. #>
+    [CmdletBinding()]
+    [OutputType([string[]])]
+    param([Parameter(Mandatory)][hashtable]$Context)
+    if (-not $Context.ContainsKey('UnreadableObjects') -or $null -eq $Context['UnreadableObjects'] -or $Context['UnreadableObjects'].Count -eq 0) { return @() }
+    $names = @($Context['UnreadableObjects'])
+    $first = @($names | Select-Object -First 3 | ForEach-Object { ConvertTo-PcmSafeText $_ 120 })
+    return @('{0} Active Directory object(s) could not be read by the account of this Collect, so the snapshot does not cover them ({1}{2}). Give this account read access to them (or to their organizational unit), or accept the gap, then run Collect again.' -f $names.Count, ($first -join '; '), $(if ($names.Count -gt 3) { '; ...' } else { '' }))
+}
+
 function Get-PcmDirectoryObject {
     <#
     .SYNOPSIS
@@ -380,11 +404,14 @@ function Get-PcmDirectoryObject {
         $bytes = @($entry.Properties['objectGUID'])
         $class = if ($classes -contains 'computer') { 'Computer' } elseif ($classes -contains 'group') { 'Group' } elseif ($classes -contains 'contact') { 'Contact' }
             elseif ($classes -contains 'user' -or $classes -contains 'inetOrgPerson') { 'User' } elseif ($classes.Count) { [string]$classes[-1] } else { 'Unknown' }
+        $sidBytes = @($entry.Properties['objectSid'])
         return [pscustomobject]@{
             Class = $class; Name = (& $read 'name'); Sam = (& $read 'sAMAccountName'); Upn = (& $read 'userPrincipalName'); Smtp = (& $read 'mail')
             DisplayName = (& $read 'displayName'); Dn = $DistinguishedName; Guid = $(if ($bytes.Count -and $bytes[0] -is [byte[]]) { ([guid]$bytes[0]).ToString() } else { '' })
+            Sid = $(if ($sidBytes.Count -and $sidBytes[0] -is [byte[]]) { (New-Object Security.Principal.SecurityIdentifier([byte[]]$sidBytes[0], 0)).Value } else { '' })
         }
     } catch {
+        if (-not (Test-PcmNotFoundError -ErrorRecord $_)) { Add-PcmUnreadableObject -Context $Context -Name $DistinguishedName }
         if ($Strict -and -not (Test-PcmNotFoundError -ErrorRecord $_)) { throw }
         return $null
     }
@@ -539,6 +566,55 @@ function Get-PcmScopeMailbox {
         $kept += $mailbox
     }
     return @($kept | Sort-Object { [string]$_.SamAccountName })
+}
+
+function Find-PcmAdminCountGuid {
+    <#
+    .SYNOPSIS
+        The objectGUID of every user account of the domain whose adminCount is 1 (account that is, or was, a member of a protected group): one paged directory search.
+    #>
+    [CmdletBinding()]
+    [OutputType([string[]])]
+    param([Parameter(Mandatory)][hashtable]$Context)
+    $dc = [string]$Context.Config.Exchange.DomainController
+    $guids = [System.Collections.Generic.List[string]]::new()
+    $rootDse = $null; $root = $null; $searcher = $null; $found = $null
+    try {
+        $rootDse = New-Object System.DirectoryServices.DirectoryEntry($(if ($dc) { "LDAP://$dc/RootDSE" } else { 'LDAP://RootDSE' }))
+        $naming = @($rootDse.Properties['defaultNamingContext'])
+        if (-not $naming.Count -or $null -eq $naming[0]) { throw 'the directory gave no default naming context' }
+        $root = New-Object System.DirectoryServices.DirectoryEntry((Get-PcmLdapPath -DistinguishedName ([string]$naming[0]) -DomainController $dc))
+        $searcher = New-Object System.DirectoryServices.DirectorySearcher($root, '(&(objectCategory=person)(objectClass=user)(adminCount=1))', [string[]]@('objectGUID'), [System.DirectoryServices.SearchScope]::Subtree)
+        $searcher.PageSize = 1000
+        $found = $searcher.FindAll()
+        foreach ($item in $found) {
+            $bytes = @($item.Properties['objectguid'])
+            if ($bytes.Count -and $bytes[0] -is [byte[]]) { $guids.Add(([guid]$bytes[0]).ToString()) }
+        }
+    }
+    finally { foreach ($disposable in @($found, $searcher, $root, $rootDse)) { if ($disposable) { try { $disposable.Dispose() } catch { $null = $_ } } } }
+    return $guids.ToArray()
+}
+
+function Get-PcmPrivilegedMailboxWarning {
+    <#
+    .SYNOPSIS
+        One warning for the mailboxes of accounts with adminCount = 1 (members now or before of a protected group such as Domain Admins). They are kept in the snapshot:
+        dropping a real mailbox from the recovery would be worse than keeping it. An empty list when none, or when Collect.ExcludeBuiltInBySid is off.
+    #>
+    [CmdletBinding()]
+    [OutputType([string[]])]
+    param([Parameter(Mandatory)][hashtable]$Context, [AllowEmptyCollection()][object[]]$Mailbox = @())
+    if (-not (Test-PcmBuiltInExclusionOn -Context $Context) -or -not @($Mailbox).Count) { return @() }
+    $privileged = $null
+    try { $privileged = @(Find-PcmAdminCountGuid -Context $Context) }
+    catch { return @(('The accounts with adminCount = 1 could not be listed ({0}): their mailboxes are kept in the snapshot, but not flagged. Check that the account of this Collect can search Active Directory, then run Collect again.' -f ($_.Exception.Message -replace '\s+', ' ').Trim())) }
+    $set = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($guid in $privileged) { [void]$set.Add([string]$guid) }
+    $hit = @($Mailbox | Where-Object { $set.Contains([string]$_.Guid) })
+    if (-not $hit.Count) { return @() }
+    $names = @($hit | Select-Object -First 5 | ForEach-Object { ConvertTo-PcmSafeText ([string]$(if ($_.PrimarySmtpAddress) { $_.PrimarySmtpAddress } else { $_.SamAccountName })) 80 })
+    return @('{0} mailbox(es) belong to accounts with adminCount = 1, which are or were members of a protected group such as Domain Admins ({1}{2}). They stay in the snapshot: dropping a real mailbox from the recovery would be worse than keeping it. Check that each one is a mailbox you want a Convert to move; an account that left the protected group can keep adminCount = 1 until it is cleared in Active Directory.' -f $hit.Count, ($names -join '; '), $(if ($hit.Count -gt 5) { '; ...' } else { '' }))
 }
 
 function ConvertTo-PcmImmutableId {
@@ -809,6 +885,7 @@ function Get-PcmTargetGroup {
                     $object = Get-PcmDirectoryObject -Context $Context -DistinguishedName $dn -Strict
                     $class = if ($object) { [string]$object.Class } else { 'Unknown' }
                     $guid = if ($object) { ([string]$object.Guid).ToLowerInvariant() } else { '' }
+                    if (Test-PcmBuiltInObject -Context $Context -Object $object) { continue }
                     if (-not $object -and $unreadable.Add($dn)) { $unreadableList.Add($dn) }
                     if ($class -eq 'Group' -and $guid) {
                         if ($seen.Add($guid)) {
@@ -844,24 +921,42 @@ function Get-PcmTargetGroup {
 #region Shared mailbox permissions -------------------------------------------------------------------
 
 function Test-PcmBuiltInSid {
-    <# $true when a SID string represents a Windows/AD built-in or well-known administrative principal (SELF, SYSTEM, Administrators, Domain/Enterprise/Schema Admins, etc.). #>
+    <# $true when a SID string represents a Windows/AD built-in or well-known administrative principal (SELF, SYSTEM, Administrators, Domain/Enterprise/Schema Admins, the built-in Administrator and krbtgt, etc.), whatever the language of Windows. #>
     [CmdletBinding()]
     [OutputType([bool])]
     param([AllowEmptyString()][string]$Sid = '')
     if ([string]::IsNullOrWhiteSpace($Sid)) { return $false }
     $s = $Sid.Trim().ToUpperInvariant()
-    if ($s -in @('S-1-1-0', 'S-1-5-7', 'S-1-5-10', 'S-1-5-11', 'S-1-5-18', 'S-1-5-19', 'S-1-5-20')) { return $true }
+    if ($s -in $script:BuiltInWellKnownSid) { return $true }
     if ($s -match '^S-1-5-32-\d+\z') { return $true }
-    if ($s -match '^S-1-5-21-\d+-\d+-\d+-(512|516|518|519|520|521|526|527)\z') { return $true }
+    $domain = [regex]::Match($s, '^S-1-5-21-\d+-\d+-\d+-(\d+)\z')
+    if ($domain.Success -and [long]$domain.Groups[1].Value -in $script:BuiltInDomainRid) { return $true }
     return $false
 }
 
+function Test-PcmBuiltInObject {
+    <# $true when a directory or recipient object (its Sid property, when it has one) is a built-in privileged principal and Collect.ExcludeBuiltInBySid is on. #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param([Parameter(Mandatory)][hashtable]$Context, [AllowNull()][object]$Object)
+    if ($null -eq $Object -or -not $Object.PSObject.Properties['Sid'] -or -not $Object.Sid) { return $false }
+    return ((Test-PcmBuiltInExclusionOn -Context $Context) -and (Test-PcmBuiltInSid -Sid ([string]$Object.Sid)))
+}
+
+function Test-PcmBuiltInExclusionOn {
+    <# Is Collect.ExcludeBuiltInBySid on? It is on unless the configuration turns it off. #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param([Parameter(Mandatory)][hashtable]$Context)
+    return [bool](Get-PcmValue (Get-PcmValue $Context.Config 'Collect' @{}) 'ExcludeBuiltInBySid' $true)
+}
+
 function Test-PcmExcludedTrustee {
-    <# $true for system / administration trustees (and well-known SIDs/RIDs when Collect.ExcludeBuiltInBySid is $true) plus Collect.ExcludeTrustees (wildcards allowed). #>
+    <# $true for system / administration trustees (and well-known SIDs/RIDs unless Collect.ExcludeBuiltInBySid is $false) plus Collect.ExcludeTrustees (wildcards allowed). #>
     param([Parameter(Mandatory)][hashtable]$Context, [AllowEmptyString()][string]$Trustee, [AllowEmptyString()][string]$TrusteeSid = '')
     if (-not $Trustee) { return $true }
     foreach ($pattern in $script:BuiltInTrusteePatterns) { if ($Trustee -match $pattern) { return $true } }
-    if ([bool](Get-PcmValue (Get-PcmValue $Context.Config 'Collect' @{}) 'ExcludeBuiltInBySid' $false)) {
+    if (Test-PcmBuiltInExclusionOn -Context $Context) {
         $sidToCheck = $TrusteeSid
         if (-not $sidToCheck -and $Trustee -match '^S-1-\d+(?:-\d+)+\z') { $sidToCheck = $Trustee }
         if (-not $sidToCheck) {
@@ -889,7 +984,7 @@ function Resolve-PcmTrustee {
     $cache = $Context['TrusteeCache']
     if ($cache.ContainsKey($Trustee)) { return $cache[$Trustee] }
     $dc = Get-PcmDcParameter $Context
-    $result = [ordered]@{ Resolved = $false; Guid = $null; Kind = 'Unknown'; Upn = $null; Smtp = $null; Name = $null; Dn = $null; Note = '' }
+    $result = [ordered]@{ Resolved = $false; Guid = $null; Kind = 'Unknown'; Upn = $null; Smtp = $null; Name = $null; Dn = $null; Note = ''; Sid = '' }
     $recipient = $null
     try { $recipient = Get-Recipient -Identity $Trustee -ErrorAction Stop @dc } catch { $recipient = $null }
     if ($recipient) {
@@ -898,12 +993,17 @@ function Resolve-PcmTrustee {
         $result.Guid = [string]$recipient.Guid; $result.Smtp = [string]$recipient.PrimarySmtpAddress
         $result.Name = [string]$recipient.Name; $result.Dn = [string]$recipient.DistinguishedName; $result.Resolved = $true
         if ($result.Kind -eq 'User') {
-            try { $result.Upn = [string](Get-User -Identity $result.Dn -ErrorAction Stop @dc).UserPrincipalName } catch { $result.Note = 'UPN not read' }
+            try {
+                $read = Get-User -Identity $result.Dn -ErrorAction Stop @dc
+                $result.Upn = [string]$read.UserPrincipalName
+                if ($read.PSObject.Properties['Sid'] -and $read.Sid) { $result.Sid = [string]$read.Sid.ToString() }
+            } catch { $result.Note = 'UPN not read' }
         }
     } else {
         try {
             $user = Get-User -Identity $Trustee -ErrorAction Stop @dc
             $result.Kind = 'User'; $result.Guid = [string]$user.Guid; $result.Upn = [string]$user.UserPrincipalName
+            if ($user.PSObject.Properties['Sid'] -and $user.Sid) { $result.Sid = [string]$user.Sid.ToString() }
             $result.Name = [string]$user.Name; $result.Dn = [string]$user.DistinguishedName; $result.Resolved = $true; $result.Note = 'not mail-enabled'
         } catch {
             try {
@@ -999,6 +1099,7 @@ function Get-PcmSharedPermission {
             try {
                 foreach ($memberDn in (Get-PcmGroupMemberDn -Context $Context -Identity $resolved.Dn)) {
                     $member = Resolve-PcmTrustee -Context $Context -Trustee $memberDn
+                    if (Test-PcmBuiltInObject -Context $Context -Object $member) { continue }
                     if (-not $member.Resolved) { [void]$warnings.Add(('{0}: member {1} of group {2} could not be read ({3}); it is stored as Unknown' -f $Mailbox.PrimarySmtpAddress, $memberDn, $resolved.Name, $member.Note)) }
                     [void]$members.Add([ordered]@{
                         group_guid = $resolved.Guid; member_guid = $member.Guid; member_kind = $member.Kind; member_upn = $member.Upn
@@ -1457,214 +1558,7 @@ function Register-PcmCollectTask {
 #endregion
 
 Export-ModuleMember -Function Connect-PcmExchange, Disconnect-PcmExchange, Get-PcmRecipientType, Get-PcmScopeMailbox, Get-PcmGroupMemberDn,
-    ConvertTo-PcmImmutableId, ConvertTo-PcmSizeBytes, ConvertTo-PcmMailboxRecord, Test-PcmBuiltInSid, Test-PcmExcludedTrustee, Resolve-PcmTrustee,
+    ConvertTo-PcmImmutableId, ConvertTo-PcmSizeBytes, ConvertTo-PcmMailboxRecord, Test-PcmBuiltInSid, Test-PcmBuiltInObject, Test-PcmBuiltInExclusionOn, Get-PcmPrivilegedMailboxWarning, Get-PcmUnreadableObjectWarning, Add-PcmUnreadableObject, Find-PcmAdminCountGuid, Test-PcmExcludedTrustee, Resolve-PcmTrustee,
     Get-PcmDelegateListLink, Get-PcmSharedPermission, Get-PcmContact, Get-PcmDistributionGroup, Get-PcmResourceSettings, Get-PcmTargetGroup, Find-PcmExchangeGroup, Get-PcmDirectoryObject, Get-PcmDomainIdentity, Get-PcmLdapPath, Test-PcmNotFoundError,
     Test-PcmElevated, Test-PcmInteractiveHost, Test-PcmScheduleWindow, Get-PcmPowerShellLoggingWarning, Hide-PcmPassword, Get-PcmScheduleSetting, Get-PcmDirectoryAccount, Get-PcmScheduleAccount, Test-PcmExchangeAccess,
     Test-PcmDomainController, Export-PcmUserRight, Test-PcmBatchLogonRight, Get-PcmScheduledCollectTask, Register-PcmCollectTask
-
-# SIG # Begin signature block
-# MIImKgYJKoZIhvcNAQcCoIImGzCCJhcCAQExDzANBglghkgBZQMEAgEFADB5Bgor
-# BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
-# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCDSqXCpILwKEc4T
-# /XSIlk+uxc7Wo4VIzzeIQoH0PXkK6aCCDW8wggZyMIIEWqADAgECAghkM1HTxzif
-# CDANBgkqhkiG9w0BAQsFADB8MQswCQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMx
-# EDAOBgNVBAcMB0hvdXN0b24xGDAWBgNVBAoMD1NTTCBDb3Jwb3JhdGlvbjExMC8G
-# A1UEAwwoU1NMLmNvbSBSb290IENlcnRpZmljYXRpb24gQXV0aG9yaXR5IFJTQTAe
-# Fw0xNjA2MjQyMDQ0MzBaFw0zMTA2MjQyMDQ0MzBaMHgxCzAJBgNVBAYTAlVTMQ4w
-# DAYDVQQIDAVUZXhhczEQMA4GA1UEBwwHSG91c3RvbjERMA8GA1UECgwIU1NMIENv
-# cnAxNDAyBgNVBAMMK1NTTC5jb20gQ29kZSBTaWduaW5nIEludGVybWVkaWF0ZSBD
-# QSBSU0EgUjEwggIiMA0GCSqGSIb3DQEBAQUAA4ICDwAwggIKAoICAQCfgxNzqrDG
-# bSHL24t6h3TQcdyOl3Ka5LuINLTdgAPGL0WkdJq/Hg9Q6p5tePOf+lEmqT2d0bKU
-# Vz77OYkbkStW72fL5gvjDjmMxjX0jD3dJekBrBdCfVgWQNz51ShEHZVkMGE6ZPKX
-# 13NMfXsjAm3zdetVPW+qLcSvvnSsXf5qtvzqXHnpD0OctVIFD+8+sbGP0EmtpuNC
-# GVQ/8y8Ooct8/hP5IznaJRy4PgBKOm8yMDdkHseudQfYVdIYyQ6KvKNc8HwKp4WB
-# wg6vj5lc02AlvINaaRwlE81y9eucgJvcLGfE3ckJmNVz68Qho+Uyjj4vUpjGYDdk
-# jLJvSlRyGMwnh/rNdaJjIUy1PWT9K6abVa8mTGC0uVz+q0O9rdATZlAfC9KJpv/X
-# gAbxwxECMzNhF/dWH44vO2jnFfF3VkopngPawismYTJboFblSSmNNqf1x1KiVgMg
-# Lzh4gL32Bq5BNMuURb2bx4kYHwu6/6muakCZE93vUN8BuvIE1tAx3zQ4XldbyDge
-# VtSsSKbt//m4wTvtwiS+RGCnd83VPZhZtEPqqmB9zcLlL/Hr9dQg1Zc0bl0EawUR
-# 0tOSjAknRO1PNTFGfnQZBWLsiePqI3CY5NEv1IoTGEaTZeVYc9NMPSd6Ij/D+KNV
-# t/nmh4LsRR7Fbjp8sU65q2j3m2PVkUG8qQIDAQABo4H7MIH4MA8GA1UdEwEB/wQF
-# MAMBAf8wHwYDVR0jBBgwFoAU3QQJB6L1en1SUxKSle44gCUNplkwMAYIKwYBBQUH
-# AQEEJDAiMCAGCCsGAQUFBzABhhRodHRwOi8vb2NzcHMuc3NsLmNvbTARBgNVHSAE
-# CjAIMAYGBFUdIAAwEwYDVR0lBAwwCgYIKwYBBQUHAwMwOwYDVR0fBDQwMjAwoC6g
-# LIYqaHR0cDovL2NybHMuc3NsLmNvbS9zc2wuY29tLXJzYS1Sb290Q0EuY3JsMB0G
-# A1UdDgQWBBRUwv4QlQCTzWr158DX2bJLuI8M4zAOBgNVHQ8BAf8EBAMCAYYwDQYJ
-# KoZIhvcNAQELBQADggIBAPUPJodwr5miyvXWyfCNZj05gtOII9iCv49UhCe204MH
-# 154niU2EjlTRIO5gQ9tXQjzHsJX2vszqoz2OTwbGK1mGf+tzG8rlQCbgPW/M9r1x
-# xs19DiBAOdYF0q+UCL9/wlG3K7V7gyHwY9rlnOFpLnUdTsthHvWlM98CnRXZ7WmT
-# V7pGRS6AvGW+5xI+3kf/kJwQrfZWsqTU+tb8LryXIbN2g9KR+gZQ0bGAKID+260P
-# Z+34fdzZcFt6umi1s0pmF4/n8OdX3Wn+vF7h1YyfE7uVmhX7eSuF1W0+Z0duGwdc
-# +1RFDxYRLhHDsLy1bhwzV5Qe/kI0Ro4xUE7bM1eV+jjk5hLbq1guRbfZIsr0WkdJ
-# LCjoT4xCPGRo6eZDrBmRqccTgl/8cQo3t51Qezxd96JSgjXktefTCm9r/o35pNfV
-# HUvnfWII+NnXrJlJ27WEQRQu9i5gl1NLmv7xiHp0up516eDap8nMLDt7TAp4z5T3
-# NmC2gzyKVMtODWgqlBF1JhTqIDfM63kXdlV4cW3iSTgzN9vkbFnHI2LmvM4uVEv9
-# XgMqyN0eS3FE0HU+MWJliymm7STheh2ENH+kF3y0rH0/NVjLw78a3Z9UVm1F5VPz
-# iIorMaPKPlDRADTsJwjDZ8Zc6Gi/zy4WZbg8Zv87spWrmo2dzJTw7XhQf+xkR6Od
-# MIIG9TCCBN2gAwIBAgIQBof4ljXihJpmCqqt2mhAWzANBgkqhkiG9w0BAQsFADB4
-# MQswCQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMxEDAOBgNVBAcMB0hvdXN0b24x
-# ETAPBgNVBAoMCFNTTCBDb3JwMTQwMgYDVQQDDCtTU0wuY29tIENvZGUgU2lnbmlu
-# ZyBJbnRlcm1lZGlhdGUgQ0EgUlNBIFIxMB4XDTI2MTAxMzAyNDgwMloXDTI3MTAx
-# MzAyNDgwMlowXDELMAkGA1UEBhMCRlIxGzAZBgNVBAcMEkNoYW50ZWxvdXAtRW4t
-# QnJpZTEXMBUGA1UECgwOTmljb2xhcyBGYWJlcnQxFzAVBgNVBAMMDk5pY29sYXMg
-# RmFiZXJ0MIICIjANBgkqhkiG9w0BAQEFAAOCAg8AMIICCgKCAgEAsg6CT0mFQ4jB
-# V2plIS4uWFSoVqRHd82Y7XYZ4CUTe/7nPBRUlXXdKTZMMHzGgiG8dEXNE8K1Xe90
-# Dgl/FnorzAFlrNWSwf6t27UAUw9xkqtRDVVpVgpixpWkAwjcQeLG+YMqBkGbFi35
-# TGvS23lPFWvLp4DxARrv15MtZ/NjNTCAAGUlMP2hFVBknEmrnYjEGyeJ93sl20RS
-# WXQQLNqlenBdkGCrQW4XjHtRjJAEqAC68hN6nWevopSQ8CLUV7A1RFfHFarDrzrL
-# zr0/NjIdSyIfM9hShln31NDrktB6Ups2XIyrtPDNB7fjkW4jpLlOqQGfYKsU9ErE
-# 4SnFsh0yOOjitegyh1RvZ9wH++3DF4CmJfTli5l/gEIm8xCCryxI+K5EogW3wu1y
-# u8NT2hcvHjdh7OpRyPyFAuLZ8MfX7kPAJpnuCeOuktzY/20eVD8bDglj+4zgqzsn
-# cR/t6T/7w1/HxpRyrVoKvEyRx+mphYh5jMdEa0BjxOL0vAJpdGZSfXGmPm/yPqRn
-# 5STTkMtzkVQXPbcvgKM0luzFcQKPHk3qdHLEXa8gf93ktYDbLE5Wd2UHrXz3SZxN
-# URHPdIXCr1qgrqQve7041kMpzrkDI5DnG2lvRG4108gp02bHG0muKyZlDdCOra7h
-# Zonu2nO79sFallruzzNi0o994PoWksUCAwEAAaOCAZUwggGRMAwGA1UdEwEB/wQC
-# MAAwHwYDVR0jBBgwFoAUVML+EJUAk81q9efA19myS7iPDOMwegYIKwYBBQUHAQEE
-# bjBsMEgGCCsGAQUFBzAChjxodHRwOi8vY2VydC5zc2wuY29tL1NTTGNvbS1TdWJD
-# QS1Db2RlU2lnbmluZy1SU0EtNDA5Ni1SMS5jZXIwIAYIKwYBBQUHMAGGFGh0dHA6
-# Ly9vY3Nwcy5zc2wuY29tMFEGA1UdIARKMEgwCAYGZ4EMAQQBMDwGDCsGAQQBgqkw
-# AQMDATAsMCoGCCsGAQUFBwIBFh5odHRwczovL3d3dy5zc2wuY29tL3JlcG9zaXRv
-# cnkwEwYDVR0lBAwwCgYIKwYBBQUHAwMwTQYDVR0fBEYwRDBCoECgPoY8aHR0cDov
-# L2NybHMuc3NsLmNvbS9TU0xjb20tU3ViQ0EtQ29kZVNpZ25pbmctUlNBLTQwOTYt
-# UjEuY3JsMB0GA1UdDgQWBBRoUx3630l9wA1fUpkKkw2GUIxl/jAOBgNVHQ8BAf8E
-# BAMCB4AwDQYJKoZIhvcNAQELBQADggIBAE3oj6cNuwlDToi1BwjgsA5djfRN4DIi
-# BYDFZIRYaIRe/rEdnItz3aqQQdFuwXnJA/MQEmi2WAGek8GeZF+R41s8FbcDxBUE
-# BoSt98TuBE+0xgxQWDiPhhXaX1Aw9V0GF4ZnlfCSw1eu2KiASaKn7Bo0PLbEAXff
-# vftRXof/kyqtw8iID6I4Rhrf5DI3WVZQodakUUmWnbnziWvEZOWbNOfzwP+7BwEt
-# 7jQANfbmEfb4p75rfy5dQVwniTDSvdo6xkrbe1Cr93GS7cJta18IG5CoIVUmdK+s
-# W38B1sLuy8Mi0MstMXV3004yaRuzLdNaAM0f9WAFerxemiQC0kdmA44/lWV3lVkM
-# WJSwkHBkkSg8Eh0hxcGzTH2xmtDhLJHNNLRwkI9u2Ur+HbLCt50oBgSV8BcCs/1i
-# qi884iC/yuX+HIv9YgTUNZ8c4lLaq4VuliJpXLu2buHIsTkO0v0+5oCM91zjTVZm
-# ULeH38N0Vr83psiJVuBSxQyt5nRVrpYz7FACq5gtXELkyViq/rGOlJKaRrgQ6WWq
-# eoIXqKhVFAdP/jAEm2M8ezoVYsUgPyKY2OcuecV9coulAcxUIUydx6qYiOfsGj5u
-# Dy7l4aYjvB771wkUMzUQwxzcDYXJtMMTaWRe6n9EemR67jc73u5CJyFg3PfA5WR1
-# wZislcdCZuS6MYIYETCCGA0CAQEwgYwweDELMAkGA1UEBhMCVVMxDjAMBgNVBAgM
-# BVRleGFzMRAwDgYDVQQHDAdIb3VzdG9uMREwDwYDVQQKDAhTU0wgQ29ycDE0MDIG
-# A1UEAwwrU1NMLmNvbSBDb2RlIFNpZ25pbmcgSW50ZXJtZWRpYXRlIENBIFJTQSBS
-# MQIQBof4ljXihJpmCqqt2mhAWzANBglghkgBZQMEAgEFAKCBhDAYBgorBgEEAYI3
-# AgEMMQowCKACgAChAoAAMBkGCSqGSIb3DQEJAzEMBgorBgEEAYI3AgEEMBwGCisG
-# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCC2HW+DnRNK
-# lfCPSpJDA96CKvQ6i9IvEoZ8E9RE8MOLMzANBgkqhkiG9w0BAQEFAASCAgCNOPGB
-# GUL15PWGSet0GsTcLSSMqoqJOOJOP9i9rrN2yxESsYqaoyQfsY60wqBdowAEvx5F
-# /X+0I2esBT25fa7+a7Hz2Efn1ukD29WX2kY4+xuKrIm3QzNKzwL0ttRNpJ7UMr7K
-# eMpFgj6lF4uoP8pA7AGXC0UsDbyOpvhIhrIV/XEp5AWQJIG7AC1DlKTzVtCVlBXa
-# EBTtLHVzplH6MWFjqqxHwDpyttyUj2bdVQdRT3xJoLfckrmXeuN9T4Yd7EQycWoM
-# V3iA5UwYaKo3LcAIj9PyFlLZVjT6dBPw23cxiaw3xnD7ERdM8tqQn+2iJn1yc/CZ
-# XQAzOcNDnHcHL7YXVTM/ZGt9H49Mwpo99KkhZHoltB3nUDXuEpnNj9mfmyOcgB3E
-# TXUk0kOi3HPiarTlrJLU8EvPy0ppq2gh8sqV7TAqjbi8LuXoMVyyClsxRH3pvzTr
-# bbyHLxLuXGtSDbH/IFTFQvaH+5Nh0Fy4aXuPr1OzVD21s5RPcZucQMDey8XiqsGc
-# H4vVQOBk7XPGp0wrTOzYob7wkqG9xc0mAuQ3mznRegcoWD7oZ5HwLo0YXqQ7rQab
-# KPaRZ6JxeoJxBIj2WRJ54uZ+joYxXmGqvkWiDFAOaxb64B5HCfE8vg+7xZQTtDxI
-# y0zUm3FG2SxtFgpifEKtwUS+ycJgFPgU400HIaGCFM4wghTKBgorBgEEAYI3AwMB
-# MYIUujCCFLYGCSqGSIb3DQEHAqCCFKcwghSjAgEDMQ0wCwYJYIZIAWUDBAIBMIGJ
-# BgsqhkiG9w0BCRABBKB6BHgwdgIBAQYMKwYBBAGCqTABAwYBMDEwDQYJYIZIAWUD
-# BAIBBQAEIMbAGzzgwl5lF8q3jwBQloNszoNN1wVZkf2S0SXSBwraAghMWqJ1kd6H
-# ZRgPMjAyNjExMjkxOTE0MTZaMAMCAQECEDWLVq8TrTAhhdby/Pl+BpmgghGnMIIE
-# 8zCCAtugAwIBAgIQVEP4N71a7hgBhHK4XNqO4zANBgkqhkiG9w0BAQsFADByMQsw
-# CQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMxEDAOBgNVBAcMB0hvdXN0b24xETAP
-# BgNVBAoMCFNTTCBDb3JwMS4wLAYDVQQDDCVTU0wuY29tIFRpbWVzdGFtcGluZyBJ
-# c3N1aW5nIFJTQSBDQSAyMB4XDTI2MDYxMjE3MjI0NloXDTM2MDYwOTE3MjI0NVow
-# bjELMAkGA1UEBhMCVVMxDjAMBgNVBAgMBVRleGFzMRAwDgYDVQQHDAdIb3VzdG9u
-# MREwDwYDVQQKDAhTU0wgQ29ycDEqMCgGA1UEAwwhU1NMLmNvbSBUaW1lc3RhbXBp
-# bmcgVW5pdCAyMDI2IEUxMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE6CWLuGYT
-# LkiSOPMLNskOBthXsIhRSA46feOQwvSLcDaNh6vxUzBKEx1KdFBRFs7OHrnH/K0V
-# A6MbDQIFpUg0PaOCAVIwggFOMB8GA1UdIwQYMBaAFHCaZcFDgKP86bFkiW7xMJwJ
-# Icl8ME0GCCsGAQUFBwEBBEEwPzA9BggrBgEFBQcwAoYxaHR0cDovL2NlcnQuc3Ns
-# LmNvbS9TU0wuY29tLXRpbWVTdGFtcGluZy1JLVIyLmNlcjBRBgNVHSAESjBIMDwG
-# DCsGAQQBgqkwAQMGATAsMCoGCCsGAQUFBwIBFh5odHRwczovL3d3dy5zc2wuY29t
-# L3JlcG9zaXRvcnkwCAYGZ4EMAQQCMBYGA1UdJQEB/wQMMAoGCCsGAQUFBwMIMEIG
-# A1UdHwQ7MDkwN6A1oDOGMWh0dHA6Ly9jcmxzLnNzbC5jb20vU1NMLmNvbS10aW1l
-# U3RhbXBpbmctSS1SMi5jcmwwHQYDVR0OBBYEFCesA1a6KGq6FzuDPUB/eagk7MM8
-# MA4GA1UdDwEB/wQEAwIHgDANBgkqhkiG9w0BAQsFAAOCAgEAT3ZuzvwDnsIZTXBn
-# +hjmuBXgzB12fbYxT9uYe6ZvhvpbZWKcyDQgacETkPw8k6yeqnYCYyFZ063lMPEq
-# AhAD2nMG614Zh7PtHW9DWqfsgivxbPYBeN+t7UxgkYT3expbWMdPEqBtWVyHOvLc
-# KvMxgJWfJjANwVkwVDfky/j7cf28+iimN8PKc7S/u8/LenRRnV2W2YfncRnkz9Cf
-# s5nRDzaZguiHrrp2GxwgnNQSH4GBjHOl3PzLsnVbGoZKi4ZEjgXups4mGGOK7+GB
-# 2HAlQn+OS944cHqlkH0gElt2WezoCNRpELph9qaxuBnjSEqXWWfgE6yGBwO0uxKN
-# qpWVTHmAwr6SvBPofxubXIuEn9ivR4CLOuAxUSrJ41ZBg/qqG0oJjF6GkRKbxq7c
-# yWSkEZYJhmKCg2Hg5fXHagOxiwbmn5JPZ1vhWCrbk3v/dTx2gvTK5+erC5H9/rTc
-# ljUI776yd2rfhjfkpvyAsbtXs4D7nrnw8i9wor5+fdtRSJBVxqzLmykFftoL0Up2
-# Q++tyKCUdribdcnrB4HKS3s+t3AjdcbA06DCL8GifQi9fL0yRBRNlA4o6BP+Sr75
-# 5MaCNjURYZDvDyxJHBBT7cqjZIwsiR8s+6860noFbBBtdge2Iw7CPC/1Q31I27hV
-# olS7B0yao3v8X2MtWy3msZlXTcEwggXdMIIDxaADAgECAgh7LJvTFoAymTANBgkq
-# hkiG9w0BAQsFADB8MQswCQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMxEDAOBgNV
-# BAcMB0hvdXN0b24xGDAWBgNVBAoMD1NTTCBDb3Jwb3JhdGlvbjExMC8GA1UEAwwo
-# U1NMLmNvbSBSb290IENlcnRpZmljYXRpb24gQXV0aG9yaXR5IFJTQTAeFw0xNjAy
-# MTIxNzM5MzlaFw00MTAyMTIxNzM5MzlaMHwxCzAJBgNVBAYTAlVTMQ4wDAYDVQQI
-# DAVUZXhhczEQMA4GA1UEBwwHSG91c3RvbjEYMBYGA1UECgwPU1NMIENvcnBvcmF0
-# aW9uMTEwLwYDVQQDDChTU0wuY29tIFJvb3QgQ2VydGlmaWNhdGlvbiBBdXRob3Jp
-# dHkgUlNBMIICIjANBgkqhkiG9w0BAQEFAAOCAg8AMIICCgKCAgEA+Q/doyt9y9Aq
-# /uxnhabnLhu6d+Hj9a+k7PpKXZHEV0drGHdrdvL9k+Q9D8IWngtmw1aUnheDhc5W
-# 7/IW/QBi9SIJVOhlF05BueBPRpeqG8i4bmJeabFf2yoCfvxsyvNB2O3Q6Pw/YUjt
-# sAMUHRAOSxngu07shmX/NvNeZwILnYZVYf16OO3+4hkAt2+hUGJ1dDyg+sglkrRu
-# eiLH+B6h47LdkTGrKx0E/6VKBDfphaQzK/3i1lU0fBmkSmjHsqjTt8qhk4jrwZe8
-# jPkd2SKEJHTHBD1qqSmTzOu4W+H+XyWqNFjIwSNUnRuYEcM4nH49hmylD0CGfAL0
-# XAJPKMuucZ8POsgz/hElNer8usVgPdl8GNWyqdN1eANyIso6wx/vLOUuqfqeLLZR
-# Rv2vA9bqYGjqhRY2a4XpHsCz3cQk3IAqgUFtlD7I4MmBQQCeXr9/xQiYohgsQkCz
-# +W84J0tOgPQ9gUfgiHzqHM61dVxRLhwrfxpyKOcAtdF0xtfkn60Hk7ZTNTX8N+TD
-# 9l0WviFz3pIK+KBjaryWkmo++LxlVZve9Q2JJgT8JRqmJWnLwm3KfOJZX5es6+8u
-# yLzXG1k8K8zyGciTaydjGc/86Sb4ynGbf5P+NGeETpnr/LN4CTNwumamdu0bc+sa
-# pQ3EIhMglFYKTixsTrH9z5wJuqIz7YcCAwEAAaNjMGEwHQYDVR0OBBYEFN0ECQei
-# 9Xp9UlMSkpXuOIAlDaZZMA8GA1UdEwEB/wQFMAMBAf8wHwYDVR0jBBgwFoAU3QQJ
-# B6L1en1SUxKSle44gCUNplkwDgYDVR0PAQH/BAQDAgGGMA0GCSqGSIb3DQEBCwUA
-# A4ICAQAgGBGUKfsmnRweHnBh8ZVyk3EkrWiTWI4yrxuzcAP8JSt0hZA9eGr0uYul
-# lzu1GJG7Hqf5QFuR+VWZrx4R0Fwdp2bjsZQHDDI5puobsHnYHZxwROOK3cT5lR+K
-# OEM/AYWlR6c9RrK85SJo93uc2Cw+CiHILTOsv8WBmTF0wXVxxb6x8CNF9J1r/Blj
-# naO8BMYYCyW7U4kPs4BQ3kXuRH+rlHhkmNP2KN2H2HBldPsOuRPrpw9hqTKWzN67
-# 7WNMGLupQPegVG4giHF1GOp6tDRy4CMnd1y2kOqGJUCr7zMPy5+CvqIg+/a1LRrm
-# woWxdA/7yGUCpFIBR91JIsG/2OtrrH7e7GMzFbcjCI/GD41BWt2OxbmP5UU/eNu6
-# 0htAsf5xTT/ggaK6XrTsFeCT3QgffuFVmQsh3pOeCvvmo0m9NjD+53eyoHWXtS2B
-# iBdlIPfakACfyVLMMso1fPU9D9gr1/UmbMkGNJYW6nBZGjJ5eQu2iH8PUkg9v2zY
-# okQu0U63cljTiROV/kSr+NeLG26cvCygW9VqAK9fN+HV+hALmJyG5yaPzvDsbopX
-# C4DjTrLAoGNhkLpVaDd0araS25+hhiK2ZScO7LafQmDkZ8K12kELxNOLYRu8+h+R
-# K9dEB166KazZxenvU0ha64DxKFghzbAGVfsnP1OQcKkEHlcnuTCCBsswggSzoAMC
-# AQICEFKdu8K4iYf1g4DgsOuiBjYwDQYJKoZIhvcNAQELBQAwfDELMAkGA1UEBhMC
-# VVMxDjAMBgNVBAgMBVRleGFzMRAwDgYDVQQHDAdIb3VzdG9uMRgwFgYDVQQKDA9T
-# U0wgQ29ycG9yYXRpb24xMTAvBgNVBAMMKFNTTC5jb20gUm9vdCBDZXJ0aWZpY2F0
-# aW9uIEF1dGhvcml0eSBSU0EwHhcNMjYwNjEyMTY0MjE1WhcNNDEwMjEyMTczOTM5
-# WjByMQswCQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMxEDAOBgNVBAcMB0hvdXN0
-# b24xETAPBgNVBAoMCFNTTCBDb3JwMS4wLAYDVQQDDCVTU0wuY29tIFRpbWVzdGFt
-# cGluZyBJc3N1aW5nIFJTQSBDQSAyMIICIjANBgkqhkiG9w0BAQEFAAOCAg8AMIIC
-# CgKCAgEAny+r5nNNkLwxRps2B3laUGNU9y7vWiJ5013yf0iXz65bQdwa9bjj8l/S
-# keXqHGqfSh2Foae+80E8mDEf93oIwjsy2CX2cXmKxqtF8HJGYB4f6yRhKED50wkb
-# OysL02IXf+/EZna44jffhhVz4OU/k52xQ/PnIg/uFhc2Wk+Sc/CHqAr+lYVkPz7L
-# y5RqB9f1RKGr9JC37W1LgVdHC50dNIdsa3QXPhltYZubR3npE4Bbfi0joUW5n5O0
-# ayweN45R/YVLxA0YGlp1OHVfVnsqXq8bhnw1Lc4kjJ6XOgXlOlw/a8ze57TvbduZ
-# l3ehewTmvO0Aky/nqOWDS9IPPxdxdG6vprBbSuHlxNANBAbHTiFgkfZmf0dZYlT/
-# AnZIoFxAq0HILPolf4OgWgET76SiWSlm2XYRIXwVjpeqG0plvXwRIQBzSiEJj7Qe
-# QFnCvHx4gQMINvN3+yG/1rxhEbajGve0tTP3lX4PPOHVAE0QJp4ZzPI1YYJkhVRr
-# iVVxVRU4Fsg4BPwP6I+YLmHb1tZ4RLwOFNLh/gJYDgPlChCoxOogFxXgwPZZrDyE
-# RYB0aeOexW0OKacN4RRu9cqF2KKu/Ab5AL7eYDLVGUPrEEyYbIMApVKqpebc0/jD
-# QniC+3rkauRAjgVc8m1ip/CQgG1Dw4Z9ulVRAY9VR6Za26LsTbUCAwEAAaOCAVEw
-# ggFNMBIGA1UdEwEB/wQIMAYBAf8CAQAwHwYDVR0jBBgwFoAU3QQJB6L1en1SUxKS
-# le44gCUNplkwTQYIKwYBBQUHAQEEQTA/MD0GCCsGAQUFBzAChjFodHRwOi8vY2Vy
-# dC5zc2wuY29tL1NTTGNvbS1Sb290Q0EtUlNBLTQwOTYtUjEuY2VyMD8GA1UdIAQ4
-# MDYwNAYEVR0gADAsMCoGCCsGAQUFBwIBFh5odHRwczovL3d3dy5zc2wuY29tL3Jl
-# cG9zaXRvcnkwEwYDVR0lBAwwCgYIKwYBBQUHAwgwQgYDVR0fBDswOTA3oDWgM4Yx
-# aHR0cDovL2NybHMuc3NsLmNvbS9TU0xjb20tUm9vdENBLVJTQS00MDk2LVIxLmNy
-# bDAdBgNVHQ4EFgQUcJplwUOAo/zpsWSJbvEwnAkhyXwwDgYDVR0PAQH/BAQDAgGG
-# MA0GCSqGSIb3DQEBCwUAA4ICAQBlFFvNMemA6iBiBYo56IKQjWhWuQaYKuo4qpf0
-# KJNERAt1gz+HsA2SL3xA/V+EA8SRPNP9SvX0is+5mDsppYvpKyYGqYP36YFW0mbF
-# 1F0ZtXxumCUUO/ZV5mBNKDf5Q4PY7Qb0eWAepUc0rNJr/Mvn5ZiXfJPxDb2xmcg8
-# aRD652/nr+Ork2UBP0E43iJdI4LF7Vs29R3SGRLYZOxM15DI4QebsKRl0KDlf4Om
-# YGCKc7umTxibkZtN1C1KWgnf9jadU/JwnySaYEBgx6/v+FVC6SGONziY7TcvI9MV
-# +qYxHUPlOm6AaQP2dS4bjWXnm86ldCbUkxtOACumSfT97077JNiVa7PZ1IBkd/2P
-# E1AC8gs7U+/Yk1BN9XRPIi15k/uA1xF9oeee5KGjyiGKkqIT7W8QkgUT5zeCinFK
-# kcKafZMcROSVYpXtmtQqGGR2g4uPYqJ0K1hms6gJXrHt/34p8M9PrV8oNWe0Zl1E
-# rDMtXndUg3qhJL4pA3ZUlo7w5lM5ml+A7ijr/3Gk2v4QRoDeE2ShmTXdHgtqo8L/
-# fT119mYcETycE2NYGRXsBl3N0rzDsHRr8P3TrprqhRrX04iS0P7eQ+lDxgS3yhGn
-# 3OzWGhDt9Gf2x1qe0/qdhFAVOkXxzMZz4Uat6xsAfzX0+/m8GEKW5Ojw/HY+kLvV
-# wzSPOzGCAlYwggJSAgEBMIGGMHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhh
-# czEQMA4GA1UEBwwHSG91c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMM
-# JVNTTC5jb20gVGltZXN0YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4Y
-# AYRyuFzajuMwCwYJYIZIAWUDBAIBoIIBYDAaBgkqhkiG9w0BCQMxDQYLKoZIhvcN
-# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTEyOTE5MTQxNlowKAYJKoZIhvcNAQk0
-# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEIBP4
-# Wka4rVKxP0uMD8lnaU9xyGHUhOFNK/fjh0hzoUEeMIHIBgsqhkiG9w0BCRACLzGB
-# uDCBtTCBsjCBrwQgV0/qF6r6XnxqK5sIyZixc15FCzhzykTmokygkw5j87AwgYow
-# dqR0MHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhhczEQMA4GA1UEBwwHSG91
-# c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMMJVNTTC5jb20gVGltZXN0
-# YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4YAYRyuFzajuMwCgYIKoZI
-# zj0EAwIERzBFAiEA5+GYVC6WYNavd0bRNorrEvZZwEKxgVOy3I4hBp33zxYCIDw8
-# gYq9N+tULnAAYtHVvvGU13e+x3ALwMR+vNO2dSLP
-# SIG # End signature block

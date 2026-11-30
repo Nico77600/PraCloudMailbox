@@ -54,7 +54,7 @@ function New-ConsoleFixture {
         try {
             # The pictures show snapshot 42: the counter of the database starts there.
             $null = Invoke-PcmSql $connection "INSERT INTO sqlite_sequence (name, seq) VALUES ('snapshot', 41)"
-            $sid = New-PcmSnapshot $connection @{ RunId = 'run-0042'; Environment = 'PROD'; ToolVersion = '2.2.0'; ExchangeServer = 'SRV-EXCH01'; ScopeJson = '{}'; DomainSid = 'S-1-5-21-111-222-333'; DomainDnsRoot = 'contoso.com' }
+            $sid = New-PcmSnapshot $connection @{ RunId = 'run-0042'; Environment = 'PROD'; ToolVersion = [string](Import-PowerShellDataFile -LiteralPath (Join-Path $ToolRoot 'PraCloudMailbox.psd1')).ModuleVersion; ExchangeServer = 'SRV-EXCH01'; ScopeJson = '{}'; DomainSid = 'S-1-5-21-111-222-333'; DomainDnsRoot = 'contoso.com' }
             $rows = @($objects | ForEach-Object {
                     [ordered]@{ object_guid = $_.guid; kind = $_.kind; recipient_type_details = $(if ($_.shared) { 'SharedMailbox' } else { 'UserMailbox' }); sam_account_name = $_.sam; user_principal_name = $_.upn; name = $_.name; display_name = $_.name
                         alias = $_.sam; distinguished_name = $_.dn; organizational_unit = $_.ou; primary_smtp_address = $_.upn

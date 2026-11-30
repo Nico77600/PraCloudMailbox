@@ -1,9 +1,9 @@
 ﻿---
 title: PRA Cloud Mailbox
 subtitle: User guide
-version: 2.2.1
+version: 2.2.2
 author: Nicolas Fabert
-updated: 2026-11-29
+updated: 2026-11-30
 runtime: PowerShell 7.6 (engine and console)
 safety: Preview first, snapshot backed up off-site
 ---
@@ -150,12 +150,12 @@ You do this part **one time**. It is best to do it **before** the disaster, as a
 
 **Do:**
 
-1. Download `PraCloudMailbox-2.2.1.zip` and its `.sha256` file from the release page of the project. Take the two files named in the **Assets** list. Do **not** take the "Source code" archives: they are not the tool.
+1. Download `PraCloudMailbox-2.2.2.zip` and its `.sha256` file from the release page of the project. Take the two files named in the **Assets** list. Do **not** take the "Source code" archives: they are not the tool.
 2. Check the checksum. Open **PowerShell 7** (Start button, type `PowerShell 7`). Run these two lines in the folder of the download:
 
 ```powershell
-(Get-FileHash .\PraCloudMailbox-2.2.1.zip -Algorithm SHA256).Hash
-Get-Content .\PraCloudMailbox-2.2.1.zip.sha256
+(Get-FileHash .\PraCloudMailbox-2.2.2.zip -Algorithm SHA256).Hash
+Get-Content .\PraCloudMailbox-2.2.2.zip.sha256
 ```
 
 3. Compare the two values. The text file holds the hash, two spaces, and the file name. The letters can be capital or small. The hash must be the same.
@@ -732,7 +732,7 @@ Find what you **see** in the left column. The middle column says what it **means
 | I see this | It means | Do this |
 |---|---|---|
 | *-Action is missing: nothing was done.* | You gave no `-Action`. The tool never waits for an answer. | Add `-Action Collect`, `Check`, `Convert` or `Recover`. |
-| *PRA Cloud Mailbox runs in PowerShell 7.6 or later (pwsh.exe)* | You used Windows PowerShell 5.1 or PowerShell 7.5, which is not supported. | Open **PowerShell 7.6** and run the same command. |
+| *PowerShell 7.5.x is no longer supported: install PowerShell 7.6 or later* | You started the tool in PowerShell 7.5 (Windows PowerShell 5.1 stops even earlier, with a message that the script requires PowerShell 7.5). | Open **PowerShell 7.6** (`pwsh.exe`) and run the same command. |
 | *The cloud part cannot run on this computer.* with *the tool needs version … or later* | A cloud module is old or missing. **Nothing was changed.** | Run the `Install-Module` command written in the message. Then run again. |
 | *Certificate … not found in Cert:\CurrentUser\My nor Cert:\LocalMachine\My.* | The certificate of the app is not on this computer. **Nothing was changed.** | Import the certificate with its private key. Or ask for an interactive sign-in. |
 | *Cloud.SignIn = Interactive needs a window where you can sign in* | The sign-in is interactive, but PowerShell was started without a window to answer. | Open PowerShell 7 normally and run again. Or use the certificate. |

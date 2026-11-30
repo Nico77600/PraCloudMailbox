@@ -14,7 +14,7 @@
   <a href="#reports"><b>Reports</b></a> &nbsp;&middot;&nbsp;
   <a href="#requirements"><b>Requirements</b></a> &nbsp;&middot;&nbsp;
   <a href="package/docs/PraCloudMailbox-UserGuide.md"><b>User guide</b></a> &nbsp;&middot;&nbsp;
-  <a href="package/docs/PraCloudMailbox-Guide.md"><b>Reference guide</b></a>
+  <a href="package/docs/PraCloudMailbox-Guide.md"><b>Administrator guide</b></a>
 </p>
 
 <p align="center">
@@ -22,7 +22,7 @@
 </p>
 
 > [!TIP]
-> **Download the latest release.** Open the [latest release](https://github.com/Nico77600/PraCloudMailbox/releases/latest) and download **`PraCloudMailbox-2.2.1.zip`** and **`PraCloudMailbox-2.2.1.zip.sha256`** under *Assets*. That ZIP is the owner-signed tool, with the HTML guides and bundled SQLite. Do not use the **Source code** archives or the green **Code** button: they are a copy of the repository, not the release package.
+> **Download the latest release.** Open the [latest release](https://github.com/Nico77600/PraCloudMailbox/releases/latest) and download **`PraCloudMailbox-2.2.2.zip`** and **`PraCloudMailbox-2.2.2.zip.sha256`** under *Assets*. That ZIP is the owner-signed tool, with the HTML guides and bundled SQLite. Do not use the **Source code** archives or the green **Code** button: they are a copy of the repository, not the release package.
 
 > [!IMPORTANT]
 > Files downloaded from the Internet may be blocked by Windows and fail to run. Before using this project, unblock every file in the downloaded folder:
@@ -44,7 +44,7 @@ In a hybrid organisation, a mailbox hosted on-premises is only a *mail user* for
 
 Done by hand, giving each user a cloud mailbox means changing the source of authority of every identity, licensing it in the right order, recreating the shared mailboxes with their permissions — which can no longer be read on-premises — and, months later, undoing all of it **without deleting the mails received in the cloud**. This tool collects what it needs before the disaster, then does the conversion and the rollback in the order proven against a real tenant, verified at each step and journaled.
 
-**Author:** Nicolas Fabert · **Version:** 2.2.1, 2026-11-29 ([changelog](CHANGELOG.md)).
+**Author:** Nicolas Fabert · **Version:** 2.2.2, 2026-11-30 ([changelog](CHANGELOG.md)).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="package/docs/images/readme-principles-dark.png">
@@ -61,11 +61,12 @@ One path for everyone, split cleanly between two hosts: the **domain-joined Coll
 ### Set up once · 1 to 4
 
 ```powershell
-# 1 · Download PraCloudMailbox-2.2.1.zip and .sha256 from the latest release (under Assets, not Source code), verify and extract to C:\PRA\PraCloudMailbox
-(Get-FileHash .\PraCloudMailbox-2.2.1.zip -Algorithm SHA256).Hash
-Get-Content .\PraCloudMailbox-2.2.1.zip.sha256
+# 1 · Download PraCloudMailbox-2.2.2.zip and .sha256 from the latest release (under Assets, not Source code), verify and extract to C:\PRA\PraCloudMailbox
+(Get-FileHash .\PraCloudMailbox-2.2.2.zip -Algorithm SHA256).Hash
+Get-Content .\PraCloudMailbox-2.2.2.zip.sha256
 Get-ChildItem C:\PRA\PraCloudMailbox -Recurse -File -Force | Unblock-File
 Get-AuthenticodeSignature C:\PRA\PraCloudMailbox\module\Test-PackageIntegrity.ps1 | Format-List Status, SignerCertificate
+gh attestation verify PraCloudMailbox-2.2.2.zip --repo Nico77600/PraCloudMailbox
 
 # 2 · On the cloud admin server (PowerShell 7.6 as administrator): install the two cloud modules
 Install-Module Microsoft.Graph.Authentication -MinimumVersion 2.41.1 -Scope AllUsers -Force
@@ -176,7 +177,7 @@ New in 2.0.0, and off by default. For rooms/equipment excluded from Entra synchr
 
 Recover requires **both** verified on-premises routing (`Resources.OnPremisesReady`) and explicit loss acknowledgement (`Resources.AllowUnprotectedDeletion`); both ship as `$false`. Ownership, collisions, unexpected licences or holds block the operation. No purge, proxy removal or automatic second deletion; old protected journals keep their original contract, and RoomLists are retained.
 
-Cloud actions require a **fresh, unconnected PowerShell process** so SDK retries cannot silently repeat an unprotected deletion. Setup, recovery and transport details: [reference guide §6.2](package/docs/PraCloudMailbox-Guide.md#62-unsynchronised-native-resource-lifecycle). Test the whole cycle in your tenant before production.
+Cloud actions require a **fresh, unconnected PowerShell process** so SDK retries cannot silently repeat an unprotected deletion. Setup, recovery and transport details: [administrator guide §6.2](package/docs/PraCloudMailbox-Guide.md#62-unsynchronised-native-resource-lifecycle). Test the whole cycle in your tenant before production.
 
 ### Shared mailbox permissions
 
@@ -185,7 +186,7 @@ Cloud actions require a **fresh, unconnected PowerShell process** so SDK retries
   <img alt="Shared mailbox permissions: collected from Exchange before the disaster, groups expanded to users, saved in SQLite, granted and verified in Exchange Online; FullAccess with AutoMapping, SendAs and SendOnBehalf" src="package/docs/images/readme-permissions-light.png">
 </picture>
 
-Unlike scenario 1, Active Directory is also unavailable during the disaster: permissions must be **collected beforehand** from Exchange. The snapshot keeps FullAccess with AutoMapping, SendAs and SendOnBehalf, with group trustees expanded to users. Convert grants and reads back the collected permissions in Exchange Online; see the [reference guide, chapter 9](package/docs/PraCloudMailbox-Guide.md#9-convert). General mailbox and calendar-folder ACLs are **not imported for native resources**.
+Unlike scenario 1, Active Directory is also unavailable during the disaster: permissions must be **collected beforehand** from Exchange. The snapshot keeps FullAccess with AutoMapping, SendAs and SendOnBehalf, with group trustees expanded to users. Convert grants and reads back the collected permissions in Exchange Online; see the [administrator guide, chapter 9](package/docs/PraCloudMailbox-Guide.md#9-convert). General mailbox and calendar-folder ACLs are **not imported for native resources**.
 
 ## Console
 
@@ -232,7 +233,7 @@ Every run also writes a log, a PowerShell transcript, a CSV and an HTML report; 
 
 ### Minimum permissions
 
-Derived from the code, not from habit: no Domain Admin, no Global Administrator. The complete matrix by action and sign-in mode is in the [reference guide, chapter 4.5](package/docs/PraCloudMailbox-Guide.md#45-minimum-permissions).
+Derived from the code, not from habit: no Domain Admin, no Global Administrator. The complete matrix by action and sign-in mode is in the [administrator guide, chapter 4.5](package/docs/PraCloudMailbox-Guide.md#45-minimum-permissions).
 
 | Where | Minimum |
 |---|---|
@@ -256,7 +257,8 @@ pwsh -STA -File .\Invoke-PraCloudMailbox.ps1 -Gui                             # 
 
 ## Upgrading
 
-- **From 2.2.0:** replace the whole package folder with 2.2.1; keep your `config\` file and `data\`, `logs\` and `reports\` folders unchanged.
+- **From 2.2.0 or 2.2.1:** replace the whole package folder with 2.2.2; keep your `config\` file and `data\`, `logs\` and `reports\` folders unchanged.
+- **Built-in accounts (2.2.2):** `Collect.ExcludeBuiltInBySid` is now on by default: a new snapshot no longer contains the built-in privileged trustees (Administrator, Domain Admins and the like, recognised by SID in any Windows language). Snapshots written earlier are read unchanged; set the key to `$false` to keep them.
 - **From 2.1.1:** upgrade the **cloud admin server first**, then the Collect host. Upgrade PowerShell to **7.6+** on every host and re-register the scheduled Collect task (`-Action Schedule -Mode Apply`) if it still points to a 7.5 `pwsh.exe`. Existing schema 3 snapshots and journals stay compatible; add new 2.2.x configuration keys only after every host runs 2.2.x.
 - **From 1.x:** recreate the scheduled task of Collect with `pwsh.exe` 7.6+ (not `powershell.exe`), set `Exchange.Server` and remove `Exchange.ConnectionMode`. Snapshots written before 2.0.0 have no `.sha256` file, so Convert or Recover in Apply mode stops until you run a Collect (or add `-AcceptUnverifiedSnapshot`).
 - Replace the whole package folder, `lib` included, with the new one; move your `config\` file and `data\`, `logs\` and `reports\` folders over.
@@ -266,7 +268,7 @@ pwsh -STA -File .\Invoke-PraCloudMailbox.ps1 -Gui                             # 
 | Guide | Content |
 |---|---|
 | **[User guide](package/docs/PraCloudMailbox-UserGuide.md)** | For the people who run the tool, in plain English: the two scenarios, before you start, the one-time setup, **protect the snapshot**, **move** (one mailbox first, then a group, an OU, a list, everything, in waves), **go back** (a whole batch or a wave, resume), **check and read the report**, what to do when something goes wrong, a picture dictionary of every console page, a glossary. Every task is shown in the console and on the command line. |
-| **[Reference guide](package/docs/PraCloudMailbox-Guide.md)** | Everything else: the scenario and the states of a mailbox, the app registration, the **minimum permissions** of each action, the case hold and the retention policy, the configuration in detail, the package integrity, each action step by step, the Check codes, the reports, the architecture, the databases, the tests and troubleshooting. |
+| **[Administrator guide](package/docs/PraCloudMailbox-Guide.md)** | Everything else: the scenario and the states of a mailbox, the app registration, the **minimum permissions** of each action, the case hold and the retention policy, the configuration in detail, the package integrity, each action step by step, the Check codes, the reports, the architecture, the databases, the tests and troubleshooting. |
 
 Both guides also exist as a single HTML file with a light and a dark theme (`package/docs/PraCloudMailbox-UserGuide.html`, `package/docs/PraCloudMailbox-Guide.html`): download them and open them locally, or use the copies in the release zip. `tools\Build-Documentation.ps1`, `tools\New-DocumentationImages.ps1` and `tools\New-ReadmeImages.ps1` rebuild the guides and the pictures.
 
@@ -277,14 +279,14 @@ Both guides also exist as a single HTML file with a light and a dark theme (`pac
 pwsh -NoProfile -File .\tests\Invoke-TestGate.ps1               # PowerShell 7.6: everything, Collect, Convert and Recover end to end
 ```
 
-The end-to-end tests run the real Convert and Recover code against an in-memory tenant that reproduces the behaviour of Exchange Online and Entra ID that the tool relies on (Teams storage promoted, a hold that blocks the switch back, inactive mailbox when a held identity is deleted, deleted object restored by Entra Connect unless purged...), with faults to inject: order of the steps, resume, refusals, waves, stops and resumes, partial failures and the rollback of every state; the console is tested with a synthetic engine and with a real run in a child PowerShell, and the documentation tests keep the guides honest against the code. The tool was also validated on Exchange Server SE servers with Entra Connect and a Microsoft 365 E5 tenant: licence groups (cloud and synchronised), Kiosk and direct licences, shared mailboxes, waves, Entra Connect remoting (reference guide, appendix B).
+The end-to-end tests run the real Convert and Recover code against an in-memory tenant that reproduces the behaviour of Exchange Online and Entra ID that the tool relies on (Teams storage promoted, a hold that blocks the switch back, inactive mailbox when a held identity is deleted, deleted object restored by Entra Connect unless purged...), with faults to inject: order of the steps, resume, refusals, waves, stops and resumes, partial failures and the rollback of every state; the console is tested with a synthetic engine and with a real run in a child PowerShell, and the documentation tests keep the guides honest against the code. The tool was also validated on Exchange Server SE servers with Entra Connect and a Microsoft 365 E5 tenant: licence groups (cloud and synchronised), Kiosk and direct licences, shared mailboxes, waves, Entra Connect remoting (administrator guide, appendix B).
 
 ## Security and support
 
 - **Supported version.** Only the latest release receives fixes. A fix is a new version that replaces the package folder; watch the releases and the security advisories of this repository to be told. No support period is promised: this is a personal project, provided AS-IS.
 - **Verify what you download.** Every PowerShell file and the manifest in the ZIP carry the owner's timestamped Authenticode signature, and every stable file must match the signed SHA-256 inventory; the tool refuses to start from a tampered package with no bypass. Published release ZIPs are attested (SLSA provenance) and accompanied by a `.sha256` file and an SPDX bill of materials (`.spdx.json` and `-dependencies.md`). Release attestations prove ZIP provenance, not the safety of an operation. Verification commands and the signing thumbprint are in [SECURITY.md](SECURITY.md).
 - **Report a vulnerability** privately through the Security tab of this repository as described in [SECURITY.md](SECURITY.md); contribution and publication rules are in [AGENTS.md](AGENTS.md).
-- **Your data.** The organisation that runs the tool is the controller of the directory snapshots, journals and reports it stores. Keep them protected and delete them once the rollback is verified: [reference guide, appendix C](package/docs/PraCloudMailbox-Guide.md#appendix-c---security-and-data).
+- **Your data.** The organisation that runs the tool is the controller of the directory snapshots, journals and reports it stores. Keep them protected and delete them once the rollback is verified: [administrator guide, appendix C](package/docs/PraCloudMailbox-Guide.md#appendix-c---security-and-data).
 
 ## License
 

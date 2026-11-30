@@ -6,7 +6,7 @@
 .DESCRIPTION
     For every file of the ZIP the script reads the file committed at -Commit (package\<path>, and CHANGELOG.md of the repository root) straight from the git object
     database, without a checkout and without any line-ending conversion, and compares the bytes. The configuration file is the one file that the package builder
-    changes: its environment values are emptied, so it is compared with the committed file after the same changes. Nothing from the ZIP or from the commit is executed.
+    changes: its environment values are emptied and its lines end with CRLF, so it is compared with the committed file after the same changes. Nothing from the ZIP or from the commit is executed.
 
     Result REPRODUCIBLE: the ZIP holds exactly the files that the package builder takes from that commit, and every one has the committed bytes.
     What it proves: the content of the ZIP is the committed source. What it does not prove: the machine or the build environment that made the ZIP, the bytes of the
@@ -73,7 +73,7 @@ function Get-Sha256Text {
 }
 
 function ConvertTo-PackagedConfiguration {
-    <# The committed configuration as the package builder writes it: the environment values emptied, UTF-8 with a byte order mark. #>
+    <# The committed configuration as the package builder writes it: the environment values emptied, CRLF line ends, UTF-8 with a byte order mark. #>
     param([Parameter(Mandatory)][byte[]]$Bytes)
     $skip = if ($Bytes.Length -ge 3 -and $Bytes[0] -eq 0xEF -and $Bytes[1] -eq 0xBB -and $Bytes[2] -eq 0xBF) { 3 } else { 0 }
     $text = [Text.UTF8Encoding]::new($false).GetString($Bytes, $skip, $Bytes.Length - $skip)
@@ -88,6 +88,7 @@ function ConvertTo-PackagedConfiguration {
         $pattern = "((?:^|[;{])[ \t]*)($key)([ \t]*=[ \t]*)(?!\`$false(?![\w]))[^\s;}#]+"
         $text = [regex]::Replace($text, $pattern, '$1$2$3$$false', [Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [Text.RegularExpressions.RegexOptions]::Multiline)
     }
+    $text = [regex]::Replace($text, "\r?\n", "`r`n")
     $encoding = [Text.UTF8Encoding]::new($true)
     $preamble = $encoding.GetPreamble()
     $body = $encoding.GetBytes($text)

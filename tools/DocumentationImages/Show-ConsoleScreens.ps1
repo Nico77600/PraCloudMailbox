@@ -72,7 +72,7 @@ try {
             return $d
         } $Request $isCloud $fakeModules $fakeCertificate
     }.GetNewClosure()
-    $g = New-PcmGuiWindow -Root $root -ConfigPath $fixture.Config -Version '2.2.0' -Theme $Theme -PrerequisiteProbe $probe -Hooks @{ NoConsole = $true }
+    $g = New-PcmGuiWindow -Root $root -ConfigPath $fixture.Config -Version ([string](Import-PowerShellDataFile -LiteralPath (Join-Path $root 'PraCloudMailbox.psd1')).ModuleVersion) -Theme $Theme -PrerequisiteProbe $probe -Hooks @{ NoConsole = $true }
     function Pump($ms = 120) { $f = New-Object Windows.Threading.DispatcherFrame; $t = New-Object Windows.Threading.DispatcherTimer; $t.Interval = [timespan]::FromMilliseconds($ms); $t.Tag = $f; $t.Add_Tick({ param($s) $s.Tag.Continue = $false; $s.Stop() }); $t.Start(); [Windows.Threading.Dispatcher]::PushFrame($f) }
     function Walk($element, [scriptblock]$visit) { & $visit $element; $n = [Windows.Media.VisualTreeHelper]::GetChildrenCount($element); for ($i = 0; $i -lt $n; $i++) { Walk ([Windows.Media.VisualTreeHelper]::GetChild($element, $i)) $visit } }
     function Mask($text) { if (-not $text) { return $text }; ([string]$text).Replace($root, $syntheticRoot).Replace([string]$PSVersionTable.PSVersion, '7.6.10') }

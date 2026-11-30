@@ -976,6 +976,7 @@ Describe 'Release 2.2.0 - Collect records the domain in the snapshot' -Tag 'Rele
         }
         Mock Connect-PcmExchange { 'offline' }
         Mock Get-PcmScopeMailbox { $CollectTestMailbox }
+        Mock Find-PcmAdminCountGuid -ModuleName PRA.Collect { @() }
         Mock ConvertTo-PcmMailboxRecord {
             [ordered]@{ object_guid = [string]$Mailbox.Guid; kind = 'User'; primary_smtp_address = [string]$Mailbox.PrimarySmtpAddress; user_principal_name = [string]$Mailbox.PrimarySmtpAddress
                 exchange_guid = 'source-exchange-guid'; immutable_id = 'AAAA'; legacy_exchange_dn = ''; email_addresses_json = '[]'; resource_settings_json = $null }
@@ -999,6 +1000,21 @@ Describe 'Release 2.2.0 - Collect records the domain in the snapshot' -Tag 'Rele
             @(Read-PcmTable $cn mailbox $snapshot.id).Count | Should -Be 1
         } finally { Close-PcmStore $cn }
         Should -Invoke Write-PcmLog -Times 0 -Exactly -ParameterFilter { $Level -eq 'Warning' }
+    }
+
+    It 'keeps the mailbox of an account with adminCount = 1 and warns once, with its address, and once more for the directory objects that could not be read' {
+        Mock Get-PcmDomainIdentity { [pscustomobject]@{ Sid = 'S-1-5-21-111-222-333'; DnsRoot = 'contoso.com'; Problem = '' } }
+        Mock Find-PcmAdminCountGuid -ModuleName PRA.Collect { @('SOURCE-GUID') }
+        Start-CollectTest
+        $context['UnreadableObjects'] = [System.Collections.Generic.List[string]]::new()
+        $context['UnreadableObjects'].Add('CN=a,OU=Protected,DC=contoso,DC=com')
+        $context['UnreadableObjects'].Add('CN=b,OU=Protected,DC=contoso,DC=com')
+        Invoke-PcmCollect
+        $cn = Open-PcmStore -Path $context.Config.Store.Path -Root $script:Package -ReadOnly
+        try { @(Read-PcmTable $cn mailbox (Get-PcmSnapshot $cn).id).Count | Should -Be 1 } finally { Close-PcmStore $cn }
+        Should -Invoke Write-PcmLog -Times 1 -Exactly -ParameterFilter { $Level -eq 'Warning' -and $Message -match '^1 mailbox\(es\) belong to accounts with adminCount = 1.*alice@contoso\.com' }
+        Should -Invoke Write-PcmLog -Times 1 -Exactly -ParameterFilter { $Level -eq 'Warning' -and $Message -match '^2 Active Directory object\(s\) could not be read.*CN=a,OU=Protected' }
+        Should -Invoke Write-PcmLog -Times 2 -Exactly -ParameterFilter { $Level -eq 'Warning' }
     }
 
     It 'writes the snapshot without it and warns, with what to do, when the directory cannot be read' {
