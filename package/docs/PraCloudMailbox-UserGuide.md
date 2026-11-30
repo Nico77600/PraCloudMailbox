@@ -732,7 +732,7 @@ Find what you **see** in the left column. The middle column says what it **means
 | I see this | It means | Do this |
 |---|---|---|
 | *-Action is missing: nothing was done.* | You gave no `-Action`. The tool never waits for an answer. | Add `-Action Collect`, `Check`, `Convert` or `Recover`. |
-| *PowerShell 7.5.x is no longer supported: install PowerShell 7.6 or later* | You started the tool in PowerShell 7.5 (Windows PowerShell 5.1 stops even earlier, with a message that the script requires PowerShell 7.5). | Open **PowerShell 7.6** (`pwsh.exe`) and run the same command. |
+| *PowerShell … is no longer supported: install PowerShell 7.6 or later* | You started the tool in PowerShell 7.5 (Windows PowerShell 5.1 stops even earlier, with a message that the script requires PowerShell 7.5). | Open **PowerShell 7.6** (`pwsh.exe`) and run the same command. |
 | *The cloud part cannot run on this computer.* with *the tool needs version … or later* | A cloud module is old or missing. **Nothing was changed.** | Run the `Install-Module` command written in the message. Then run again. |
 | *Certificate … not found in Cert:\CurrentUser\My nor Cert:\LocalMachine\My.* | The certificate of the app is not on this computer. **Nothing was changed.** | Import the certificate with its private key. Or ask for an interactive sign-in. |
 | *Cloud.SignIn = Interactive needs a window where you can sign in* | The sign-in is interactive, but PowerShell was started without a window to answer. | Open PowerShell 7 normally and run again. Or use the certificate. |
