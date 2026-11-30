@@ -622,6 +622,7 @@ Describe 'Release 2.2.0 - Collect-side SQLite hardening: pre-write trigger refus
         }
         Mock Connect-PcmExchange { 'EX01.contoso.com (fake)' }
         Mock Get-PcmScopeMailbox { @($script:FakeMailbox) }
+        Mock Find-PcmAdminCountGuid -ModuleName PRA.Collect { @() }
         Mock ConvertTo-PcmMailboxRecord { $script:FakeRecord }
         Mock Get-PcmDomainIdentity { [pscustomobject]@{ Sid = 'S-1-5-21-1-2-3'; DnsRoot = 'contoso.com'; Problem = '' } }
         Mock Write-Host -ModuleName PRA.Common { }

@@ -26,6 +26,7 @@ BeforeAll {
     Import-Module (Join-Path $script:Root 'module\PRA.Common.psm1') -Force
     Import-Module (Join-Path $script:Root 'module\PRA.Store.psm1') -Force
     Import-Module (Join-Path $script:Root 'module\PRA.Collect.psm1') -Force
+    Mock ConvertTo-PcmAccountSid -ModuleName PRA.Collect { '' }
 
     # The Exchange commands that Collect calls (the remote session imports them; here they are empty functions that the tests mock).
     function global:Get-Mailbox { param($Identity, $OrganizationalUnit, $ResultSize, $RecipientTypeDetails, $DomainController) }

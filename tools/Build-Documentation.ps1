@@ -27,7 +27,7 @@
 
 .NOTES
     Author  : Nicolas Fabert
-    Version : 2.2.1 (from the Purview DLP Report builder)
+    Version : 2.2.2 (from the Purview DLP Report builder)
     PowerShell pitfall: never name a variable $matches — every -match overwrites the automatic
     $Matches, and variable names are case-insensitive.
 #>
@@ -276,7 +276,7 @@ $page = @"
 <title>$(& $enc $meta.title) - $(& $enc $meta.subtitle)</title>
 <script>
   (() => {
-    const param = new URLSearchParams(window.location.search).get("scoutTheme");
+    const param = new URLSearchParams(window.location.search).get("theme");
     const theme = param || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
     document.documentElement.setAttribute("data-theme", theme);
   })();

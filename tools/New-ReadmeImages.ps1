@@ -30,7 +30,7 @@
 
 .NOTES
     Author  : Nicolas Fabert
-    Version : 2.2.1  (from Web Services Client for Exchange 1.0.0)
+    Version : 2.2.2  (from Web Services Client for Exchange 1.0.0)
     Part of : PRA Cloud Mailbox (repository tool, not in the package)
 #>
 [CmdletBinding()]
@@ -180,7 +180,13 @@ body { display: block; margin: 0; padding: 0; }
 
 #region Rendering (Microsoft Edge, headless) -------------------------------------------------------
 function Save-Screenshot([string]$Html, [string]$Png, [int]$Width, [int]$Height, [int]$Scale = 1) {
-    $url = 'file:///' + ($Html -replace '\\', '/')
+    $currentUser = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $pageText = [IO.File]::ReadAllText($Html)
+    foreach ($realSid in @($currentUser.Value, $(if ($currentUser.AccountDomainSid) { $currentUser.AccountDomainSid.Value }))) {
+        if ($realSid -and $pageText.Contains($realSid, [StringComparison]::OrdinalIgnoreCase)) { throw "The page $Html holds a SID of this account: nothing is photographed." }
+    }
+    if ($pageText -match 'S-1-12-1-\d+') { throw "The page $Html holds an Entra ID SID: nothing is photographed." }
+    $url ='file:///' + ($Html -replace '\\', '/')
     $profilePath = Join-Path $work ('edge-' + [guid]::NewGuid().ToString('N'))
     if (Test-Path $Png) { Remove-Item $Png -Force }
     # Start-Process, not &: an Edge helper process can keep the output pipe open after the capture.

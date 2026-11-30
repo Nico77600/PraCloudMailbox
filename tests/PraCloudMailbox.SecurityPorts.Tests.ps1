@@ -49,6 +49,7 @@ Describe 'Console, log and CSV sanitisation' {
 
     It 'guards spreadsheet formulas after leading spaces, tabs or bidirectional marks' {
         ConvertTo-PcmCsvCell '=1+1' | Should -BeExactly "'=1+1"
+        ConvertTo-PcmCsvCell '@SUM(A1)' | Should -BeExactly "'@SUM(A1)"
         ConvertTo-PcmCsvCell ' =1+1' | Should -BeExactly "' =1+1"
         ConvertTo-PcmCsvCell "   @SUM(A1)" | Should -BeExactly "'   @SUM(A1)"
         ConvertTo-PcmCsvCell ([string][char]0x202E + '=1+1') | Should -BeExactly ("'" + [string][char]0x202E + '=1+1')

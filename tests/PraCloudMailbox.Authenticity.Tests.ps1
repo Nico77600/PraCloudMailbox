@@ -15,6 +15,17 @@ BeforeAll {
     Import-Module (Join-Path $script:Root 'module\PRA.Common.psm1') -Force
     Import-Module (Join-Path $script:Root 'module\PRA.Store.psm1') -Force
     $script:EntryScript = Join-Path $script:Root 'Invoke-PraCloudMailbox.ps1'
+    $script:Frozen = Join-Path $PSScriptRoot 'fixtures\frozen-2.1.1'
+    $script:Expected = [IO.File]::ReadAllText((Join-Path $script:Frozen 'expected.json')) | ConvertFrom-Json
+    function script:Copy-FrozenStore([string]$Relative, [string]$Folder) {
+        $null = New-Item -ItemType Directory -Path $Folder -Force
+        $target = Join-Path $Folder (Split-Path $Relative -Leaf)
+        foreach ($suffix in '', '.sha256') {
+            $source = Join-Path $script:Frozen ($Relative.Replace('/', '\') + $suffix)
+            if (Test-Path -LiteralPath $source) { Copy-Item -LiteralPath $source -Destination ($target + $suffix) }
+        }
+        $target
+    }
     $script:HostExe = (Get-Process -Id $PID).Path
     $script:FakeModules = Join-Path ([IO.Path]::GetTempPath()) ('PCM-AuthMods-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
     foreach ($spec in @(@{ Name = 'Microsoft.Graph.Authentication'; Version = '2.41.1' }, @{ Name = 'ExchangeOnlineManagement'; Version = '3.10.1' })) {
@@ -201,9 +212,42 @@ Describe 'Snapshot .auth HMAC sidecar' {
         $tampered = Test-PcmAuthFile -Path $snapInfo.Path -KeyFile $keyA.Path -Environment $snapInfo.Environment -RunId $snapInfo.RunId -FinishedUtc ([string]$snapInfo.Snapshot.finished_utc) -ContentDigest $snapInfo.Fingerprint
         $tampered.State | Should -Be 'Invalid'
     }
+
+    It 'detects a forged snapshot whose .sha256 was rewritten when keyed .auth is checked' {
+        $path = Copy-FrozenStore $script:Expected.snapshot.file (Join-Path $TestDrive 'forged-snapshot')
+        $keyFile = Join-Path (Split-Path $path -Parent) 'auth.key'
+        $null = New-PcmAuthKeyFile -Path $keyFile
+        $cn = Open-PcmStore -Path $path -Root $script:Root -ReadOnly
+        try { $fp = Get-PcmSnapshotFingerprint -Connection $cn -SnapshotId 2 } finally { Close-PcmStore $cn }
+        $null = Write-PcmAuthFile -Path $path -KeyFile $keyFile -Environment 'PROD' -RunId 'run-0002' -FinishedUtc '2026-10-02T03:00:00Z' -ContentDigest $fp
+
+        $cn = Open-PcmStore -Path $path -Root $script:Root
+        try {
+            $null = Invoke-PcmSql $cn "UPDATE mailbox SET kind = 'Shared' WHERE snapshot_id = 2 AND sam_account_name = 'alex.wilber'"
+        } finally { Close-PcmStore $cn }
+        $null = Write-PcmHashFile -Path $path
+        (Test-PcmSnapshotHash -Path $path).State | Should -BeExactly 'Verified'
+        $auth = Test-PcmAuthFile -Path $path -KeyFile $keyFile -Environment 'PROD' -RunId 'run-0002' -FinishedUtc '2026-10-02T03:00:00Z' -ContentDigest $fp
+        $auth.State | Should -BeExactly 'Invalid'
+    }
 }
 
 Describe 'Journal batch seal and event hash chain' {
+    It 'detects a forged batch snapshot_hash when journal batch sealing is checked' {
+        $journal = Copy-FrozenStore $script:Expected.journal.file (Join-Path $TestDrive 'forged-journal')
+        $keyFile = Join-Path (Split-Path $journal -Parent) 'journal.key'
+        $null = New-PcmAuthKeyFile -Path $keyFile
+        $batchId = $script:Expected.journal.convertInFlight
+
+        $jn = Open-PcmStore -Path $journal -Root $script:Root -Kind Journal
+        try {
+            $null = Set-PcmBatchSeal -Connection $jn -BatchId $batchId -KeyFile $keyFile
+            (Test-PcmBatchSeal -Connection $jn -BatchId $batchId -KeyFile $keyFile).State | Should -BeExactly 'Verified'
+            $null = Invoke-PcmSql $jn 'UPDATE batch SET snapshot_hash = @h WHERE id = @b' @{ h = ('f' * 64); b = $batchId }
+            (Test-PcmBatchSeal -Connection $jn -BatchId $batchId -KeyFile $keyFile).State | Should -BeExactly 'Invalid'
+        } finally { Close-PcmStore $jn }
+    }
+
     It 'seals a batch, verifies it read-only without modifying bytes, and detects tampering' {
         $dir = Join-Path $TestDrive 'journal-seal'
         $null = New-Item -ItemType Directory -Path $dir -Force

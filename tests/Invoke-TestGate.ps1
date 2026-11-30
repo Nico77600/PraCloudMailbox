@@ -2,7 +2,7 @@
 .SYNOPSIS
     Runs the PRA Cloud Mailbox test gate offline and keeps the evidence.
 .DESCRIPTION
-    Pester 5+ (imported explicitly) and PSScriptAnalyzer (errors fail the gate). PowerShell 7.5 or later runs every action of the tool, so it runs the gate.
+    Pester 5+ (imported explicitly) and PSScriptAnalyzer (errors fail the gate). PowerShell 7.6 or later runs every action of the tool, so it runs the gate.
 .PARAMETER EvidenceDirectory
     Evidence folder; default tests\evidence\gate\<edition>-<timestamp>.
 .EXAMPLE

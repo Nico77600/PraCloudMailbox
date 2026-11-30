@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     PRA Cloud Mailbox - the guided console (Invoke-PraCloudMailbox.ps1 -Gui).
 
@@ -16,7 +16,7 @@
 
 .NOTES
     Author  : Nicolas Fabert
-    Version : 2.2.1
+    Version : 2.2.2
 #>
 #Requires -Version 7.6
 Set-StrictMode -Version Latest
@@ -228,7 +228,7 @@ function Initialize-PcmGuiTheme {
         $app.ShutdownMode = [Windows.ShutdownMode]::OnExplicitShutdown
     }
     $property = [Windows.Application].GetProperty('ThemeMode')
-    if (-not $property) { throw 'The console needs PowerShell 7.6 or later (.NET 9, which brings the Fluent theme of Windows). Open it with pwsh.exe 7.5 or later.' }
+    if (-not $property) { throw 'The console needs PowerShell 7.6 or later (.NET 9, which brings the Fluent theme of Windows). Open it with pwsh.exe 7.6 or later.' }
     $dark = [string]::Equals($Theme, 'Dark', [StringComparison]::OrdinalIgnoreCase)
     if ([string]::Equals($Theme, 'System', [StringComparison]::OrdinalIgnoreCase)) { $dark = Test-PcmGuiDarkMode }
     # Light or Dark, never System: without the setting (Windows Server) WPF would pick dark while the window is light.
@@ -1275,8 +1275,8 @@ Export-ModuleMember -Function Show-PcmGui, New-PcmGuiWindow, New-PcmGuiRequest, 
 # SIG # Begin signature block
 # MIImKgYJKoZIhvcNAQcCoIImGzCCJhcCAQExDzANBglghkgBZQMEAgEFADB5Bgor
 # BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
-# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCC3+DvcWgLoYFub
-# FAixIK/AuyuGfI70iXc2OHf4oeLxLqCCDW8wggZyMIIEWqADAgECAghkM1HTxzif
+# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCBbwhzeYvy1mA+E
+# MDMb2P2cGYus1z/XXpuyun2RfxwvvqCCDW8wggZyMIIEWqADAgECAghkM1HTxzif
 # CDANBgkqhkiG9w0BAQsFADB8MQswCQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMx
 # EDAOBgNVBAcMB0hvdXN0b24xGDAWBgNVBAoMD1NTTCBDb3Jwb3JhdGlvbjExMC8G
 # A1UEAwwoU1NMLmNvbSBSb290IENlcnRpZmljYXRpb24gQXV0aG9yaXR5IFJTQTAe
@@ -1353,23 +1353,23 @@ Export-ModuleMember -Function Show-PcmGui, New-PcmGuiWindow, New-PcmGuiRequest, 
 # A1UEAwwrU1NMLmNvbSBDb2RlIFNpZ25pbmcgSW50ZXJtZWRpYXRlIENBIFJTQSBS
 # MQIQBof4ljXihJpmCqqt2mhAWzANBglghkgBZQMEAgEFAKCBhDAYBgorBgEEAYI3
 # AgEMMQowCKACgAChAoAAMBkGCSqGSIb3DQEJAzEMBgorBgEEAYI3AgEEMBwGCisG
-# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCDEPcE64Lyq
-# 0rR4XVPXUZD1bga9fohELrkkK3SLByvArzANBgkqhkiG9w0BAQEFAASCAgBPw/Xu
-# /bLmW7wbpaJlLvFbKQqdgf2UCQi6+DI/pLgxkRTP3LNCbzeDvfHHD4lLPnDoeDlt
-# hUwrUj9gA/jSO2Dyc7mbYauC4iqOcdgpycBrOajdaTyZ3clAHgvU4VjFapnu07By
-# FlnROaz159oHDeizWcowc08cyHWa7BIX7DfqqDzZJSB+VtaLew9yLi3VUoYSBvZU
-# je13WLAC5/T4ECO0Tos+kjjPH7yeT9ZUp/eDF7vg57dmQDUCU0RuvqKj8G4vpphW
-# 6IAOJSbKD2saVafUOI6jn7EfS6d0q8Acarn/gibRNP1iImYVJNg5pQ7UueogiVQL
-# Ixshk2V35qEC9rkPrWvyHHIfpncLn9OGkIk1AvGwLAR2vjuv+4mJBEWT5P5mwwtl
-# Su35J3+7OF7Mx2YP/eGtOdqpNRi9GKU6mEO6ZT3xfuFjk9Fs2Pcef3S4TSwFXvHD
-# jYCt63XgdvIFaXpt5YHWPFg2zMCzSYKxXep1B/mKL3bDvDfRxksMmp9uA9pb9/ad
-# WDZV/8iubTR2Eor6C2An20rbQ7vF4V22aizFRsp/76aXrngzt2yZHnQ6TYR4UBFc
-# NCthULoxbybKim8GdL8Abul0RZwNaQrJEzet/kBZQkROIr7zb4hnOvUcr7hJ7HLl
-# L0ZLoEX3MGW87rpfmDF0R2lyoWHiyv1yZDQU6aGCFM4wghTKBgorBgEEAYI3AwMB
+# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCCx47+wLIOb
+# MdZ0rOD2M77E30k0LRzgsUTzs2mcUyc4jjANBgkqhkiG9w0BAQEFAASCAgCdlBq3
+# vd9E73U2zsBYZeOEEnE8jrGVoWKUQNHOr5+aI9UU5KNB9Y/OXrGMfdhxItP1khPG
+# R+iJpyb/btHDgx+aM2rv4WdWK1B/84cpYuZ2JQBEY/8r9XVRsL1xrSZTxI93Yp6d
+# hDhOuKIijaDBjszLSKON25+gR76+26IXFk15p1i1jy1jJK5Dcb+GY7g91vsZBSjF
+# Iw0+Jyi8AEke2BrsY5Eg+DUTTxqqa7QasUoGZThnISdDRwtfOyIVFw3p1c1yAbXv
+# ufR83sPfWmO20nC5ciSOlfMxbjdzk2Sf9ZeqVGYu4QRaKmcRBbwojZ75JzzUv3V8
+# Ir6SW052C8nX+UwfU2I5O4ZoDghDuztgItlclpyUjPhibw0O0bE6e46tABn6KzoY
+# nKpTiazajBt1BchotAdBUYpcPYAx7GVOXPgqp9TgBkZLjcxOeq4nMT4ZcH+HdFHF
+# 7xrC61mCRkxmPg82lcbI0SkL2WnYyRa2j62F93Py52mCgJ+57Beoho3M1CdGkCzr
+# vFRKfhv+sWoara3tCQg4vAzR5uin2qiKtIHr28FdI6r/QdaGb/N8RZxTCOvOPPiF
+# cyCmskZVfR92bSi7NXvsSBYHrsAlQaXmsV+LwHlOlJmBAKxFXoMSXipznkvpAMmf
+# OeNuhhLL8hXcrkU94dDaE30ROog4JZJ4M1yfraGCFM4wghTKBgorBgEEAYI3AwMB
 # MYIUujCCFLYGCSqGSIb3DQEHAqCCFKcwghSjAgEDMQ0wCwYJYIZIAWUDBAIBMIGJ
 # BgsqhkiG9w0BCRABBKB6BHgwdgIBAQYMKwYBBAGCqTABAwYBMDEwDQYJYIZIAWUD
-# BAIBBQAEIFyYHYt+RxlVdB8MQsNqtFQCJRWgylJs5W2Y0+juS29mAghmdBm35ksJ
-# ihgPMjAyNjExMjkxOTE0MjVaMAMCAQECEDH2Ab6d1vCBTU27GWsM3nGgghGnMIIE
+# BAIBBQAEIBA3sgTkZ1IGGH+YNjV05MsD6dbkTSM17ebzCKGvOXh9AggRxIxA9Udy
+# 5hgPMjAyNjExMzAxOTQ4NTRaMAMCAQECEBf6apQh/OF2Rv6x5yh/qMSgghGnMIIE
 # 8zCCAtugAwIBAgIQVEP4N71a7hgBhHK4XNqO4zANBgkqhkiG9w0BAQsFADByMQsw
 # CQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMxEDAOBgNVBAcMB0hvdXN0b24xETAP
 # BgNVBAoMCFNTTCBDb3JwMS4wLAYDVQQDDCVTU0wuY29tIFRpbWVzdGFtcGluZyBJ
@@ -1468,13 +1468,13 @@ Export-ModuleMember -Function Show-PcmGui, New-PcmGuiWindow, New-PcmGuiRequest, 
 # czEQMA4GA1UEBwwHSG91c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMM
 # JVNTTC5jb20gVGltZXN0YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4Y
 # AYRyuFzajuMwCwYJYIZIAWUDBAIBoIIBYDAaBgkqhkiG9w0BCQMxDQYLKoZIhvcN
-# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTEyOTE5MTQyNVowKAYJKoZIhvcNAQk0
-# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEIE3a
-# qLCoOiRVwZDWdHCOTaI/lkOeK9km0f8gLJcHW/h4MIHIBgsqhkiG9w0BCRACLzGB
+# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTEzMDE5NDg1NFowKAYJKoZIhvcNAQk0
+# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEIKN+
+# /81qsSUNfNkFKh6Pt8HO3mKQQpOOnAx1Pp+Vm1/RMIHIBgsqhkiG9w0BCRACLzGB
 # uDCBtTCBsjCBrwQgV0/qF6r6XnxqK5sIyZixc15FCzhzykTmokygkw5j87AwgYow
 # dqR0MHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhhczEQMA4GA1UEBwwHSG91
 # c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMMJVNTTC5jb20gVGltZXN0
 # YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4YAYRyuFzajuMwCgYIKoZI
-# zj0EAwIERzBFAiAMeB/o5lJACVNpMPb0F9GQVA9VFEkQ+RUPu+/PdNApCwIhAJoO
-# 6UHLQsS8qKqdnZfMcBd9oXLcn5H+XCAGyUcMMJYp
+# zj0EAwIERzBFAiAyKvpIYNlYukywAqPjUiK/jTbfYDHpYBYiVFCGEBHKJAIhAOlc
+# 1y4VQ3hzEpXSTtScAZuBiORL1aLk1A8M86Nc9qUj
 # SIG # End signature block

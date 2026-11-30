@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     PRA Cloud Mailbox - Collect module: reads Exchange on-premises before the disaster.
 
@@ -22,7 +22,7 @@
 
 .NOTES
     Author  : Nicolas Fabert
-    Version : 2.2.1
+    Version : 2.2.2
 #>
 #Requires -Version 7.6
 Set-StrictMode -Version Latest
@@ -186,6 +186,11 @@ $script:ExchangeCommands = @('Get-Mailbox','Get-MailboxStatistics','Get-MailboxP
 # Trustees never reproduced: system and Exchange/AD administration accounts (on top of Collect.ExcludeTrustees).
 $script:BuiltInTrusteePatterns = @('^NT AUTHORITY\\', '^AUTORITE NT\\', '^S-1-5-', '^Everyone$', '^Tout le monde$',
     '\\(Organization Management|Exchange Servers|Exchange Trusted Subsystem|Exchange Windows Permissions|Exchange Domain Servers|Exchange Enterprise Servers|Delegated Setup|Domain Admins|Enterprise Admins|Admins du domaine|Administrateurs de l.entreprise|Public Folder Management|Managed Availability Servers|Discovery Management|Exchange Install Domain Servers)$')
+# Privileged principals excluded by SID, never by name (Collect.ExcludeBuiltInBySid, any Windows language): well-known SIDs, every S-1-5-32 built-in group (Administrators 544,
+# Account Operators 548, Server Operators 549, Print Operators 550, Backup Operators 551 and the others) and these domain RIDs: 500 Administrator, 502 krbtgt, 512 Domain Admins,
+# 516 Domain Controllers, 518 Schema Admins, 519 Enterprise Admins, 520 Group Policy Creator Owners, 521 Read-only Domain Controllers, 526 Key Admins, 527 Enterprise Key Admins.
+$script:BuiltInWellKnownSid = @('S-1-1-0', 'S-1-5-7', 'S-1-5-10', 'S-1-5-11', 'S-1-5-18', 'S-1-5-19', 'S-1-5-20')
+$script:BuiltInDomainRid = @(500, 502, 512, 516, 518, 519, 520, 521, 526, 527)
 $script:KindByType = @{ UserMailbox = 'User'; SharedMailbox = 'Shared'; RoomMailbox = 'Room'; EquipmentMailbox = 'Equipment' }
 
 #region Connection ---------------------------------------------------------------------------------
@@ -345,9 +350,19 @@ function Get-PcmGroupMemberDn {
 }
 
 function Test-PcmNotFoundError {
-    <# Is this error the answer "there is no such object" (Exchange: ManagementObjectNotFoundException), as opposed to a read that failed (session, network, server busy)? #>
+    <# Is this error the answer "there is no such object" (Exchange: ManagementObjectNotFoundException; directory: HRESULT 0x80072030 on the exception or an inner one), as opposed to a read that failed (session, network, server busy)? #>
     [CmdletBinding()]
     param([Parameter(Mandatory)][object]$ErrorRecord)
+    $depth = 0
+    for ($inner = $ErrorRecord.Exception; $inner -and $depth -lt 10; $inner = $inner.InnerException) {
+        $depth++
+        $codes = [System.Collections.Generic.List[long]]::new()
+        foreach ($name in 'HResult', 'ErrorCode') {
+            $property = $inner.PSObject.Properties[$name]
+            if ($property -and $null -ne $property.Value) { try { $codes.Add([long]$property.Value) } catch { $null = $_ } }
+        }
+        foreach ($code in $codes) { if (($code -band 0xFFFFFFFFL) -eq 0x80072030L) { return $true } }
+    }
     $text = '{0} {1}' -f $ErrorRecord.FullyQualifiedErrorId, $ErrorRecord.Exception.Message
     return $text -match 'ManagementObjectNotFound|couldn.t be found|could not be found|no such object|\b(group|object|mailbox|recipient|user)\b[^.]*\b(not found|does not exist)'
 }
@@ -360,6 +375,25 @@ function Get-PcmLdapPath {
     $escaped = $DistinguishedName.Replace('/', '\/')
     if ($DomainController) { return "LDAP://$DomainController/$escaped" }
     return "LDAP://$escaped"
+}
+
+function Add-PcmUnreadableObject {
+    <# Remembers, for the run, a directory object that Collect could not read (not an object that does not exist). #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Context, [Parameter(Mandatory)][string]$Name)
+    if (-not $Context.ContainsKey('UnreadableObjects') -or $null -eq $Context['UnreadableObjects']) { $Context['UnreadableObjects'] = [System.Collections.Generic.List[string]]::new() }
+    if (-not $Context['UnreadableObjects'].Contains($Name)) { $Context['UnreadableObjects'].Add($Name) }
+}
+
+function Get-PcmUnreadableObjectWarning {
+    <# One warning, with the count, for the directory objects that this run could not read; an empty list when every read worked. #>
+    [CmdletBinding()]
+    [OutputType([string[]])]
+    param([Parameter(Mandatory)][hashtable]$Context)
+    if (-not $Context.ContainsKey('UnreadableObjects') -or $null -eq $Context['UnreadableObjects'] -or $Context['UnreadableObjects'].Count -eq 0) { return @() }
+    $names = @($Context['UnreadableObjects'])
+    $first = @($names | Select-Object -First 3 | ForEach-Object { ConvertTo-PcmSafeText $_ 120 })
+    return @('{0} Active Directory object(s) could not be read by the account of this Collect, so the snapshot does not cover them ({1}{2}). Give this account read access to them (or to their organizational unit), or accept the gap, then run Collect again.' -f $names.Count, ($first -join '; '), $(if ($names.Count -gt 3) { '; ...' } else { '' }))
 }
 
 function Get-PcmDirectoryObject {
@@ -380,11 +414,14 @@ function Get-PcmDirectoryObject {
         $bytes = @($entry.Properties['objectGUID'])
         $class = if ($classes -contains 'computer') { 'Computer' } elseif ($classes -contains 'group') { 'Group' } elseif ($classes -contains 'contact') { 'Contact' }
             elseif ($classes -contains 'user' -or $classes -contains 'inetOrgPerson') { 'User' } elseif ($classes.Count) { [string]$classes[-1] } else { 'Unknown' }
+        $sidBytes = @($entry.Properties['objectSid'])
         return [pscustomobject]@{
             Class = $class; Name = (& $read 'name'); Sam = (& $read 'sAMAccountName'); Upn = (& $read 'userPrincipalName'); Smtp = (& $read 'mail')
             DisplayName = (& $read 'displayName'); Dn = $DistinguishedName; Guid = $(if ($bytes.Count -and $bytes[0] -is [byte[]]) { ([guid]$bytes[0]).ToString() } else { '' })
+            Sid = $(if ($sidBytes.Count -and $sidBytes[0] -is [byte[]]) { (New-Object Security.Principal.SecurityIdentifier([byte[]]$sidBytes[0], 0)).Value } else { '' })
         }
     } catch {
+        if (-not (Test-PcmNotFoundError -ErrorRecord $_)) { Add-PcmUnreadableObject -Context $Context -Name $DistinguishedName }
         if ($Strict -and -not (Test-PcmNotFoundError -ErrorRecord $_)) { throw }
         return $null
     }
@@ -539,6 +576,55 @@ function Get-PcmScopeMailbox {
         $kept += $mailbox
     }
     return @($kept | Sort-Object { [string]$_.SamAccountName })
+}
+
+function Find-PcmAdminCountGuid {
+    <#
+    .SYNOPSIS
+        The objectGUID of every user account of the domain whose adminCount is 1 (account that is, or was, a member of a protected group): one paged directory search.
+    #>
+    [CmdletBinding()]
+    [OutputType([string[]])]
+    param([Parameter(Mandatory)][hashtable]$Context)
+    $dc = [string]$Context.Config.Exchange.DomainController
+    $guids = [System.Collections.Generic.List[string]]::new()
+    $rootDse = $null; $root = $null; $searcher = $null; $found = $null
+    try {
+        $rootDse = New-Object System.DirectoryServices.DirectoryEntry($(if ($dc) { "LDAP://$dc/RootDSE" } else { 'LDAP://RootDSE' }))
+        $naming = @($rootDse.Properties['defaultNamingContext'])
+        if (-not $naming.Count -or $null -eq $naming[0]) { throw 'the directory gave no default naming context' }
+        $root = New-Object System.DirectoryServices.DirectoryEntry((Get-PcmLdapPath -DistinguishedName ([string]$naming[0]) -DomainController $dc))
+        $searcher = New-Object System.DirectoryServices.DirectorySearcher($root, '(&(objectCategory=person)(objectClass=user)(adminCount=1))', [string[]]@('objectGUID'), [System.DirectoryServices.SearchScope]::Subtree)
+        $searcher.PageSize = 1000
+        $found = $searcher.FindAll()
+        foreach ($item in $found) {
+            $bytes = @($item.Properties['objectguid'])
+            if ($bytes.Count -and $bytes[0] -is [byte[]]) { $guids.Add(([guid]$bytes[0]).ToString()) }
+        }
+    }
+    finally { foreach ($disposable in @($found, $searcher, $root, $rootDse)) { if ($disposable) { try { $disposable.Dispose() } catch { $null = $_ } } } }
+    return $guids.ToArray()
+}
+
+function Get-PcmPrivilegedMailboxWarning {
+    <#
+    .SYNOPSIS
+        One warning for the mailboxes of accounts with adminCount = 1 (members now or before of a protected group such as Domain Admins). They are kept in the snapshot:
+        dropping a real mailbox from the recovery would be worse than keeping it. An empty list when none, or when Collect.ExcludeBuiltInBySid is off.
+    #>
+    [CmdletBinding()]
+    [OutputType([string[]])]
+    param([Parameter(Mandatory)][hashtable]$Context, [AllowEmptyCollection()][object[]]$Mailbox = @())
+    if (-not (Test-PcmBuiltInExclusionOn -Context $Context) -or -not @($Mailbox).Count) { return @() }
+    $privileged = $null
+    try { $privileged = @(Find-PcmAdminCountGuid -Context $Context) }
+    catch { return @(('The accounts with adminCount = 1 could not be listed ({0}): their mailboxes are kept in the snapshot, but not flagged. Check that the account of this Collect can search Active Directory, then run Collect again.' -f ($_.Exception.Message -replace '\s+', ' ').Trim())) }
+    $set = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($guid in $privileged) { [void]$set.Add([string]$guid) }
+    $hit = @($Mailbox | Where-Object { $set.Contains([string]$_.Guid) })
+    if (-not $hit.Count) { return @() }
+    $names = @($hit | Select-Object -First 5 | ForEach-Object { ConvertTo-PcmSafeText ([string]$(if ($_.PrimarySmtpAddress) { $_.PrimarySmtpAddress } else { $_.SamAccountName })) 80 })
+    return @('{0} mailbox(es) belong to accounts with adminCount = 1, which are or were members of a protected group such as Domain Admins ({1}{2}). They stay in the snapshot: dropping a real mailbox from the recovery would be worse than keeping it. Check that each one is a mailbox you want a Convert to move; an account that left the protected group can keep adminCount = 1 until it is cleared in Active Directory.' -f $hit.Count, ($names -join '; '), $(if ($hit.Count -gt 5) { '; ...' } else { '' }))
 }
 
 function ConvertTo-PcmImmutableId {
@@ -759,6 +845,16 @@ function Find-PcmExchangeGroup {
     return $null
 }
 
+function Test-PcmDirectoryObjectHasMailbox {
+    <# $true when Exchange knows the object (distinguished name) as a mailbox of any kind; $false when it is not a mailbox or cannot be read. #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param([Parameter(Mandatory)][hashtable]$Context, [Parameter(Mandatory)][string]$DistinguishedName)
+    $dc = Get-PcmDcParameter $Context
+    try { return ([string](Get-Recipient -Identity $DistinguishedName -ErrorAction Stop @dc).RecipientTypeDetails) -match 'Mailbox' }
+    catch { return $false }
+}
+
 function Get-PcmTargetGroup {
     <#
     .SYNOPSIS
@@ -797,6 +893,8 @@ function Get-PcmTargetGroup {
         $unreadable = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
         $unreadableList = [System.Collections.Generic.List[string]]::new()
         $count = 0
+        $skippedBuiltIn = 0
+        $skippedWithMailbox = [System.Collections.Generic.List[string]]::new()
         try {
             while ($queue.Count) {
                 $current = $queue.Dequeue()
@@ -809,6 +907,11 @@ function Get-PcmTargetGroup {
                     $object = Get-PcmDirectoryObject -Context $Context -DistinguishedName $dn -Strict
                     $class = if ($object) { [string]$object.Class } else { 'Unknown' }
                     $guid = if ($object) { ([string]$object.Guid).ToLowerInvariant() } else { '' }
+                    if (Test-PcmBuiltInObject -Context $Context -Object $object) {
+                        $skippedBuiltIn++
+                        if ($class -ne 'Group' -and (Test-PcmDirectoryObjectHasMailbox -Context $Context -DistinguishedName $dn)) { $skippedWithMailbox.Add($(if ($object.Smtp) { [string]$object.Smtp } else { $dn })) }
+                        continue
+                    }
                     if (-not $object -and $unreadable.Add($dn)) { $unreadableList.Add($dn) }
                     if ($class -eq 'Group' -and $guid) {
                         if ($seen.Add($guid)) {
@@ -833,6 +936,12 @@ function Get-PcmTargetGroup {
         if ($unreadableList.Count) {
             [void]$warnings.Add(('Target group {0}: {1} member(s) do not exist in Active Directory any more and are stored as Unknown, which a run skips ({2}{3}).' -f $value, $unreadableList.Count, (($unreadableList | Select-Object -First 3) -join '; '), $(if ($unreadableList.Count -gt 3) { '; ...' } else { '' })))
         }
+        if ($skippedBuiltIn -and (Get-Command Write-PcmLog -ErrorAction SilentlyContinue)) {
+            Write-PcmLog -Context $Context -Message ('Target group {0}: {1} built-in or privileged member(s) skipped by Collect.ExcludeBuiltInBySid (nested groups included), {2} of them with a mailbox.' -f $value, $skippedBuiltIn, $skippedWithMailbox.Count) -Level Detail
+        }
+        if ($skippedWithMailbox.Count) {
+            [void]$warnings.Add(('Target group {0}: {1} built-in or privileged account(s) with a mailbox are skipped and a run will not move them ({2}{3}). If one of them is a mailbox you want to recover, set Collect.ExcludeBuiltInBySid = $false and run Collect again.' -f $value, $skippedWithMailbox.Count, (($skippedWithMailbox | Select-Object -First 3) -join '; '), $(if ($skippedWithMailbox.Count -gt 3) { '; ...' } else { '' })))
+        }
         foreach ($row in $rows) { [void]$members.Add($row) }
         [void]$groups.Add([ordered]@{ group_guid = $topGuid; name = [string]$found.Name; sam_account_name = [string]$found.SamAccountName
             distinguished_name = [string]$found.DistinguishedName; primary_smtp_address = $(if ($smtp) { $smtp } else { $null }); display_name = [string]$found.DisplayName; member_count = $count })
@@ -844,28 +953,60 @@ function Get-PcmTargetGroup {
 #region Shared mailbox permissions -------------------------------------------------------------------
 
 function Test-PcmBuiltInSid {
-    <# $true when a SID string represents a Windows/AD built-in or well-known administrative principal (SELF, SYSTEM, Administrators, Domain/Enterprise/Schema Admins, etc.). #>
+    <# $true when a SID string represents a Windows/AD built-in or well-known administrative principal (SELF, SYSTEM, Administrators, Domain/Enterprise/Schema Admins, the built-in Administrator and krbtgt, etc.), whatever the language of Windows. #>
     [CmdletBinding()]
     [OutputType([bool])]
     param([AllowEmptyString()][string]$Sid = '')
     if ([string]::IsNullOrWhiteSpace($Sid)) { return $false }
     $s = $Sid.Trim().ToUpperInvariant()
-    if ($s -in @('S-1-1-0', 'S-1-5-7', 'S-1-5-10', 'S-1-5-11', 'S-1-5-18', 'S-1-5-19', 'S-1-5-20')) { return $true }
+    if ($s -in $script:BuiltInWellKnownSid) { return $true }
     if ($s -match '^S-1-5-32-\d+\z') { return $true }
-    if ($s -match '^S-1-5-21-\d+-\d+-\d+-(512|516|518|519|520|521|526|527)\z') { return $true }
+    $domain = [regex]::Match($s, '^S-1-5-21-\d+-\d+-\d+-(\d+)\z')
+    if ($domain.Success -and [long]$domain.Groups[1].Value -in $script:BuiltInDomainRid) { return $true }
     return $false
 }
 
+function Test-PcmBuiltInObject {
+    <# $true when a directory or recipient object (its Sid property, when it has one) is a built-in privileged principal and Collect.ExcludeBuiltInBySid is on. #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param([Parameter(Mandatory)][hashtable]$Context, [AllowNull()][object]$Object)
+    if ($null -eq $Object -or -not $Object.PSObject.Properties['Sid'] -or -not $Object.Sid) { return $false }
+    return ((Test-PcmBuiltInExclusionOn -Context $Context) -and (Test-PcmBuiltInSid -Sid ([string]$Object.Sid)))
+}
+
+function Test-PcmBuiltInExclusionOn {
+    <# Is Collect.ExcludeBuiltInBySid on? It is on unless the configuration turns it off. #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param([Parameter(Mandatory)][hashtable]$Context)
+    return [bool](Get-PcmValue (Get-PcmValue $Context.Config 'Collect' @{}) 'ExcludeBuiltInBySid' $true)
+}
+
+function ConvertTo-PcmAccountSid {
+    <# The SID string of a Windows account name (DOMAIN\sam or name), or an empty string when the name does not translate. #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)][string]$Name)
+    try { return ([Security.Principal.NTAccount]::new($Name)).Translate([Security.Principal.SecurityIdentifier]).Value }
+    catch { return '' }
+}
+
 function Test-PcmExcludedTrustee {
-    <# $true for system / administration trustees (and well-known SIDs/RIDs when Collect.ExcludeBuiltInBySid is $true) plus Collect.ExcludeTrustees (wildcards allowed). #>
+    <# $true for system / administration trustees (and well-known SIDs/RIDs unless Collect.ExcludeBuiltInBySid is $false) plus Collect.ExcludeTrustees (wildcards allowed). #>
     param([Parameter(Mandatory)][hashtable]$Context, [AllowEmptyString()][string]$Trustee, [AllowEmptyString()][string]$TrusteeSid = '')
     if (-not $Trustee) { return $true }
     foreach ($pattern in $script:BuiltInTrusteePatterns) { if ($Trustee -match $pattern) { return $true } }
-    if ([bool](Get-PcmValue (Get-PcmValue $Context.Config 'Collect' @{}) 'ExcludeBuiltInBySid' $false)) {
+    if (Test-PcmBuiltInExclusionOn -Context $Context) {
         $sidToCheck = $TrusteeSid
         if (-not $sidToCheck -and $Trustee -match '^S-1-\d+(?:-\d+)+\z') { $sidToCheck = $Trustee }
-        if (-not $sidToCheck) {
-            try { $sidToCheck = ([Security.Principal.NTAccount]::new($Trustee)).Translate([Security.Principal.SecurityIdentifier]).Value } catch { $sidToCheck = '' }
+        if (-not $sidToCheck -and $Trustee -notmatch '=') {
+            if (-not $Context.ContainsKey('TrusteeSidCache')) { $Context['TrusteeSidCache'] = [System.Collections.Generic.Dictionary[string, string]]::new([StringComparer]::OrdinalIgnoreCase) }
+            $sidCache = $Context['TrusteeSidCache']
+            if (-not $sidCache.ContainsKey($Trustee)) {
+                $sidCache[$Trustee] = [string](ConvertTo-PcmAccountSid -Name $Trustee)
+            }
+            $sidToCheck = $sidCache[$Trustee]
         }
         if ($sidToCheck -and (Test-PcmBuiltInSid -Sid $sidToCheck)) { return $true }
     }
@@ -889,7 +1030,7 @@ function Resolve-PcmTrustee {
     $cache = $Context['TrusteeCache']
     if ($cache.ContainsKey($Trustee)) { return $cache[$Trustee] }
     $dc = Get-PcmDcParameter $Context
-    $result = [ordered]@{ Resolved = $false; Guid = $null; Kind = 'Unknown'; Upn = $null; Smtp = $null; Name = $null; Dn = $null; Note = '' }
+    $result = [ordered]@{ Resolved = $false; Guid = $null; Kind = 'Unknown'; Upn = $null; Smtp = $null; Name = $null; Dn = $null; Note = ''; Sid = '' }
     $recipient = $null
     try { $recipient = Get-Recipient -Identity $Trustee -ErrorAction Stop @dc } catch { $recipient = $null }
     if ($recipient) {
@@ -898,12 +1039,17 @@ function Resolve-PcmTrustee {
         $result.Guid = [string]$recipient.Guid; $result.Smtp = [string]$recipient.PrimarySmtpAddress
         $result.Name = [string]$recipient.Name; $result.Dn = [string]$recipient.DistinguishedName; $result.Resolved = $true
         if ($result.Kind -eq 'User') {
-            try { $result.Upn = [string](Get-User -Identity $result.Dn -ErrorAction Stop @dc).UserPrincipalName } catch { $result.Note = 'UPN not read' }
+            try {
+                $read = Get-User -Identity $result.Dn -ErrorAction Stop @dc
+                $result.Upn = [string]$read.UserPrincipalName
+                if ($read.PSObject.Properties['Sid'] -and $read.Sid) { $result.Sid = [string]$read.Sid.ToString() }
+            } catch { $result.Note = 'UPN not read' }
         }
     } else {
         try {
             $user = Get-User -Identity $Trustee -ErrorAction Stop @dc
             $result.Kind = 'User'; $result.Guid = [string]$user.Guid; $result.Upn = [string]$user.UserPrincipalName
+            if ($user.PSObject.Properties['Sid'] -and $user.Sid) { $result.Sid = [string]$user.Sid.ToString() }
             $result.Name = [string]$user.Name; $result.Dn = [string]$user.DistinguishedName; $result.Resolved = $true; $result.Note = 'not mail-enabled'
         } catch {
             try {
@@ -982,6 +1128,7 @@ function Get-PcmSharedPermission {
         $trusteeSid = if ($entry.ContainsKey('Sid')) { [string]$entry.Sid } else { '' }
         if (Test-PcmExcludedTrustee -Context $Context -Trustee $trustee -TrusteeSid $trusteeSid) { continue }
         $resolved = Resolve-PcmTrustee -Context $Context -Trustee $trustee
+        if (Test-PcmBuiltInObject -Context $Context -Object $resolved) { continue }
         if ($resolved.Guid -and $resolved.Guid -eq $mailboxGuid) { continue }
         $pair = '{0}|{1}' -f $entry.Right, $(if ($resolved.Guid) { $resolved.Guid } else { $trustee.ToLowerInvariant() })
         if ($seenPair.ContainsKey($pair)) { continue }
@@ -999,6 +1146,7 @@ function Get-PcmSharedPermission {
             try {
                 foreach ($memberDn in (Get-PcmGroupMemberDn -Context $Context -Identity $resolved.Dn)) {
                     $member = Resolve-PcmTrustee -Context $Context -Trustee $memberDn
+                    if (Test-PcmBuiltInObject -Context $Context -Object $member) { continue }
                     if (-not $member.Resolved) { [void]$warnings.Add(('{0}: member {1} of group {2} could not be read ({3}); it is stored as Unknown' -f $Mailbox.PrimarySmtpAddress, $memberDn, $resolved.Name, $member.Note)) }
                     [void]$members.Add([ordered]@{
                         group_guid = $resolved.Guid; member_guid = $member.Guid; member_kind = $member.Kind; member_upn = $member.Upn
@@ -1457,16 +1605,16 @@ function Register-PcmCollectTask {
 #endregion
 
 Export-ModuleMember -Function Connect-PcmExchange, Disconnect-PcmExchange, Get-PcmRecipientType, Get-PcmScopeMailbox, Get-PcmGroupMemberDn,
-    ConvertTo-PcmImmutableId, ConvertTo-PcmSizeBytes, ConvertTo-PcmMailboxRecord, Test-PcmBuiltInSid, Test-PcmExcludedTrustee, Resolve-PcmTrustee,
+    ConvertTo-PcmImmutableId, ConvertTo-PcmSizeBytes, ConvertTo-PcmMailboxRecord, Test-PcmBuiltInSid, Test-PcmBuiltInObject, Test-PcmBuiltInExclusionOn, Get-PcmPrivilegedMailboxWarning, Get-PcmUnreadableObjectWarning, Add-PcmUnreadableObject, Find-PcmAdminCountGuid, Test-PcmExcludedTrustee, Resolve-PcmTrustee,
     Get-PcmDelegateListLink, Get-PcmSharedPermission, Get-PcmContact, Get-PcmDistributionGroup, Get-PcmResourceSettings, Get-PcmTargetGroup, Find-PcmExchangeGroup, Get-PcmDirectoryObject, Get-PcmDomainIdentity, Get-PcmLdapPath, Test-PcmNotFoundError,
     Test-PcmElevated, Test-PcmInteractiveHost, Test-PcmScheduleWindow, Get-PcmPowerShellLoggingWarning, Hide-PcmPassword, Get-PcmScheduleSetting, Get-PcmDirectoryAccount, Get-PcmScheduleAccount, Test-PcmExchangeAccess,
     Test-PcmDomainController, Export-PcmUserRight, Test-PcmBatchLogonRight, Get-PcmScheduledCollectTask, Register-PcmCollectTask
 
 # SIG # Begin signature block
-# MIImKgYJKoZIhvcNAQcCoIImGzCCJhcCAQExDzANBglghkgBZQMEAgEFADB5Bgor
+# MIImKQYJKoZIhvcNAQcCoIImGjCCJhYCAQExDzANBglghkgBZQMEAgEFADB5Bgor
 # BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
-# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCDSqXCpILwKEc4T
-# /XSIlk+uxc7Wo4VIzzeIQoH0PXkK6aCCDW8wggZyMIIEWqADAgECAghkM1HTxzif
+# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCDpQmaLOGhUidFb
+# 44aFNGb4aAig9uvPIIGU6S6ysoDXP6CCDW8wggZyMIIEWqADAgECAghkM1HTxzif
 # CDANBgkqhkiG9w0BAQsFADB8MQswCQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMx
 # EDAOBgNVBAcMB0hvdXN0b24xGDAWBgNVBAoMD1NTTCBDb3Jwb3JhdGlvbjExMC8G
 # A1UEAwwoU1NMLmNvbSBSb290IENlcnRpZmljYXRpb24gQXV0aG9yaXR5IFJTQTAe
@@ -1538,28 +1686,28 @@ Export-ModuleMember -Function Connect-PcmExchange, Disconnect-PcmExchange, Get-P
 # ULeH38N0Vr83psiJVuBSxQyt5nRVrpYz7FACq5gtXELkyViq/rGOlJKaRrgQ6WWq
 # eoIXqKhVFAdP/jAEm2M8ezoVYsUgPyKY2OcuecV9coulAcxUIUydx6qYiOfsGj5u
 # Dy7l4aYjvB771wkUMzUQwxzcDYXJtMMTaWRe6n9EemR67jc73u5CJyFg3PfA5WR1
-# wZislcdCZuS6MYIYETCCGA0CAQEwgYwweDELMAkGA1UEBhMCVVMxDjAMBgNVBAgM
+# wZislcdCZuS6MYIYEDCCGAwCAQEwgYwweDELMAkGA1UEBhMCVVMxDjAMBgNVBAgM
 # BVRleGFzMRAwDgYDVQQHDAdIb3VzdG9uMREwDwYDVQQKDAhTU0wgQ29ycDE0MDIG
 # A1UEAwwrU1NMLmNvbSBDb2RlIFNpZ25pbmcgSW50ZXJtZWRpYXRlIENBIFJTQSBS
 # MQIQBof4ljXihJpmCqqt2mhAWzANBglghkgBZQMEAgEFAKCBhDAYBgorBgEEAYI3
 # AgEMMQowCKACgAChAoAAMBkGCSqGSIb3DQEJAzEMBgorBgEEAYI3AgEEMBwGCisG
-# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCC2HW+DnRNK
-# lfCPSpJDA96CKvQ6i9IvEoZ8E9RE8MOLMzANBgkqhkiG9w0BAQEFAASCAgCNOPGB
-# GUL15PWGSet0GsTcLSSMqoqJOOJOP9i9rrN2yxESsYqaoyQfsY60wqBdowAEvx5F
-# /X+0I2esBT25fa7+a7Hz2Efn1ukD29WX2kY4+xuKrIm3QzNKzwL0ttRNpJ7UMr7K
-# eMpFgj6lF4uoP8pA7AGXC0UsDbyOpvhIhrIV/XEp5AWQJIG7AC1DlKTzVtCVlBXa
-# EBTtLHVzplH6MWFjqqxHwDpyttyUj2bdVQdRT3xJoLfckrmXeuN9T4Yd7EQycWoM
-# V3iA5UwYaKo3LcAIj9PyFlLZVjT6dBPw23cxiaw3xnD7ERdM8tqQn+2iJn1yc/CZ
-# XQAzOcNDnHcHL7YXVTM/ZGt9H49Mwpo99KkhZHoltB3nUDXuEpnNj9mfmyOcgB3E
-# TXUk0kOi3HPiarTlrJLU8EvPy0ppq2gh8sqV7TAqjbi8LuXoMVyyClsxRH3pvzTr
-# bbyHLxLuXGtSDbH/IFTFQvaH+5Nh0Fy4aXuPr1OzVD21s5RPcZucQMDey8XiqsGc
-# H4vVQOBk7XPGp0wrTOzYob7wkqG9xc0mAuQ3mznRegcoWD7oZ5HwLo0YXqQ7rQab
-# KPaRZ6JxeoJxBIj2WRJ54uZ+joYxXmGqvkWiDFAOaxb64B5HCfE8vg+7xZQTtDxI
-# y0zUm3FG2SxtFgpifEKtwUS+ycJgFPgU400HIaGCFM4wghTKBgorBgEEAYI3AwMB
-# MYIUujCCFLYGCSqGSIb3DQEHAqCCFKcwghSjAgEDMQ0wCwYJYIZIAWUDBAIBMIGJ
+# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCAXOhgX6mBR
+# ks4MRI/c6/KGW5WuUP/nkB/qrEDvNcCKHzANBgkqhkiG9w0BAQEFAASCAgAb6E8h
+# MZNiP/YZ36hej5p787QLmyjFWysih1JA+4cHMZYA8eDuU6VHOH/Cm+z9bhhe7TJz
+# XlQSMMKf9zvVOl8YjVNzzo19BOEcf0TNAfUS8ZxDLuxN4sZtrabN9hzAX7X2T6Nc
+# emi44XCdkH0nd/v+nEFcgNs8cSHM2EaITQ9fQyywu+3LEZY0PsHShkfMT1dsUgnU
+# keYniX4PL6RCUTVN172yPdv4TfFwFu01INTUMcIlEapnDX/DstUcL95bQHPysBKm
+# K6wG1vOPYkjmdYFkCjbO+UIHeHo5cFqKcG4Yoa+puBBR2rJg5+0iMXoZWR8rZc90
+# WKw7hJX5TeU/Uq42cmVl0M5Y3BHyr292cBH8EiSExd9x0DEZRmEl4dUtUjWAx18R
+# Hwr3RV+aAcJ/i7QbJwSFaP13b0jo7oK8ecITQBu0kQebdj1ePVEclfIEDmDyovIh
+# Bc9mDEL0ippib0PP0My34PS3hIdUUC1AEOT01uMiyEGCiauYp4wrta0IYSctYCZA
+# GljDdqPElpfjLOQ9/mVm2ntdYHNa38DRYx8qEki3LHICG7F2OzI7rRkxgv6KTyKS
+# ajedq/uZH7BEAOyjgTfHNlyAKQcjz6e5+taAAkBtbcFe8rBgeUW0D5SoQMcb4eaQ
+# PbCaH3Bvkz05RRYeUb35rtR2BzvnNNYcI5PvPqGCFM0wghTJBgorBgEEAYI3AwMB
+# MYIUuTCCFLUGCSqGSIb3DQEHAqCCFKYwghSiAgEDMQ0wCwYJYIZIAWUDBAIBMIGJ
 # BgsqhkiG9w0BCRABBKB6BHgwdgIBAQYMKwYBBAGCqTABAwYBMDEwDQYJYIZIAWUD
-# BAIBBQAEIMbAGzzgwl5lF8q3jwBQloNszoNN1wVZkf2S0SXSBwraAghMWqJ1kd6H
-# ZRgPMjAyNjExMjkxOTE0MTZaMAMCAQECEDWLVq8TrTAhhdby/Pl+BpmgghGnMIIE
+# BAIBBQAEIOyh83d7SRLvHAJIxZ181fjiDwTUZ4/MGTFNFo2onI9iAggr59JNn1jA
+# ZRgPMjAyNjExMzAxOTQ4MzdaMAMCAQECEAVh9/j7hte42U10dv65YDKgghGnMIIE
 # 8zCCAtugAwIBAgIQVEP4N71a7hgBhHK4XNqO4zANBgkqhkiG9w0BAQsFADByMQsw
 # CQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMxEDAOBgNVBAcMB0hvdXN0b24xETAP
 # BgNVBAoMCFNTTCBDb3JwMS4wLAYDVQQDDCVTU0wuY29tIFRpbWVzdGFtcGluZyBJ
@@ -1654,17 +1802,17 @@ Export-ModuleMember -Function Connect-PcmExchange, Disconnect-PcmExchange, Get-P
 # rDMtXndUg3qhJL4pA3ZUlo7w5lM5ml+A7ijr/3Gk2v4QRoDeE2ShmTXdHgtqo8L/
 # fT119mYcETycE2NYGRXsBl3N0rzDsHRr8P3TrprqhRrX04iS0P7eQ+lDxgS3yhGn
 # 3OzWGhDt9Gf2x1qe0/qdhFAVOkXxzMZz4Uat6xsAfzX0+/m8GEKW5Ojw/HY+kLvV
-# wzSPOzGCAlYwggJSAgEBMIGGMHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhh
+# wzSPOzGCAlUwggJRAgEBMIGGMHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhh
 # czEQMA4GA1UEBwwHSG91c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMM
 # JVNTTC5jb20gVGltZXN0YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4Y
 # AYRyuFzajuMwCwYJYIZIAWUDBAIBoIIBYDAaBgkqhkiG9w0BCQMxDQYLKoZIhvcN
-# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTEyOTE5MTQxNlowKAYJKoZIhvcNAQk0
-# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEIBP4
-# Wka4rVKxP0uMD8lnaU9xyGHUhOFNK/fjh0hzoUEeMIHIBgsqhkiG9w0BCRACLzGB
+# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTEzMDE5NDgzN1owKAYJKoZIhvcNAQk0
+# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEIKDM
+# pwbAAhilmwmrEZiKQROBAjTvQQ7crsxV+RY2tx5tMIHIBgsqhkiG9w0BCRACLzGB
 # uDCBtTCBsjCBrwQgV0/qF6r6XnxqK5sIyZixc15FCzhzykTmokygkw5j87AwgYow
 # dqR0MHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhhczEQMA4GA1UEBwwHSG91
 # c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMMJVNTTC5jb20gVGltZXN0
 # YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4YAYRyuFzajuMwCgYIKoZI
-# zj0EAwIERzBFAiEA5+GYVC6WYNavd0bRNorrEvZZwEKxgVOy3I4hBp33zxYCIDw8
-# gYq9N+tULnAAYtHVvvGU13e+x3ALwMR+vNO2dSLP
+# zj0EAwIERjBEAiAnvvU56FQiWMvS+4kcJbdi2oJW+1bJbRw46G3CTSkfZgIgVleT
+# nkdOMR+19iQnac3/vb3/GZzWLe3QDkI12/QJlXY=
 # SIG # End signature block

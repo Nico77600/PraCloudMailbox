@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     PRA Cloud Mailbox - Exchange disaster recovery, scenario 2: Active Directory, Exchange and Entra Connect
     are lost; users and shared mailboxes get a mailbox in Exchange Online, and everything is rolled back
@@ -210,7 +210,7 @@
 
 .NOTES
     Author     : Nicolas Fabert
-    Version    : 2.2.1
+    Version    : 2.2.2
     Requires   : PowerShell 7.6 or later for every action and for the window.
                  Collect: a domain-joined computer that reaches Exchange.Server with Kerberos.
                  Schedule: the same computer, in an elevated window.
@@ -445,11 +445,6 @@ foreach ($parameterInfo in $MyInvocation.MyCommand.Parameters.Values) {
 # an answer forever. A missing -Action stops at once, with the usage.
 if (-not $Action -and -not $Gui) {
     Write-Error -ErrorAction Continue -Message ('-Action is missing: nothing was done. Give the task: -Action Collect, Check, Convert, Recover, Schedule or Cleanup (Preview is the default mode). Example: .\Invoke-PraCloudMailbox.ps1 -Action Check. For the window: -Gui. Help: Get-Help .\Invoke-PraCloudMailbox.ps1 -Full.')
-    exit 1
-}
-
-if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [version]'7.6') {
-    Write-Error 'PRA Cloud Mailbox runs in PowerShell 7.6 or later (pwsh.exe), for every action and for the window. Windows PowerShell 5.1 and PowerShell 7.6 are not supported: open PowerShell 7.6 or later and run the same command.' -ErrorAction Continue
     exit 1
 }
 
@@ -1234,6 +1229,8 @@ function Invoke-PcmCollect {
     foreach ($excluded in $context.Excluded) { Write-PcmLog -Context $context -Message ("Excluded: $excluded") -Level Sub }
     $noAddress = @($records | Where-Object { -not $_.primary_smtp_address })
     if ($noAddress.Count) { Write-PcmLog -Context $context -Message ('{0} mailbox(es) without primary SMTP address.' -f $noAddress.Count) -Level Warning }
+    $context.CurrentOperation = 'Get-PrivilegedMailbox'
+    foreach ($warning in @(Get-PcmPrivilegedMailboxWarning -Context $context -Mailbox $mailboxes)) { Write-PcmLog -Context $context -Message $warning -Level Warning }
 
     $permissions = [System.Collections.Generic.List[object]]::new()
     $members = [System.Collections.Generic.List[object]]::new()
@@ -1293,6 +1290,7 @@ function Invoke-PcmCollect {
     } else {
         Skip-PcmStep -Title 'Target groups' -Reason $(if ($Identity) { 'One object (-Identity): not collected.' } else { 'Collect.TargetGroups is empty and Scope.Mode is not Group.' }) -Icon Directory
     }
+    foreach ($warning in @(Get-PcmUnreadableObjectWarning -Context $context)) { Write-PcmLog -Context $context -Message $warning -Level Warning }
 
     foreach ($record in $records) {
         $row = New-PcmRow ([pscustomobject]$record)
@@ -5017,10 +5015,10 @@ finally {
 }
 
 # SIG # Begin signature block
-# MIImKQYJKoZIhvcNAQcCoIImGjCCJhYCAQExDzANBglghkgBZQMEAgEFADB5Bgor
+# MIImKwYJKoZIhvcNAQcCoIImHDCCJhgCAQExDzANBglghkgBZQMEAgEFADB5Bgor
 # BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
-# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCC9C6KELTHa6LYp
-# m5mekUuZIezIEpzqUzT/a9zXx+YcuaCCDW8wggZyMIIEWqADAgECAghkM1HTxzif
+# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCCehubnbQ7X51GP
+# lUxtd4aJDaCrtlPinLPSgPVa5LJPBaCCDW8wggZyMIIEWqADAgECAghkM1HTxzif
 # CDANBgkqhkiG9w0BAQsFADB8MQswCQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMx
 # EDAOBgNVBAcMB0hvdXN0b24xGDAWBgNVBAoMD1NTTCBDb3Jwb3JhdGlvbjExMC8G
 # A1UEAwwoU1NMLmNvbSBSb290IENlcnRpZmljYXRpb24gQXV0aG9yaXR5IFJTQTAe
@@ -5092,28 +5090,28 @@ finally {
 # ULeH38N0Vr83psiJVuBSxQyt5nRVrpYz7FACq5gtXELkyViq/rGOlJKaRrgQ6WWq
 # eoIXqKhVFAdP/jAEm2M8ezoVYsUgPyKY2OcuecV9coulAcxUIUydx6qYiOfsGj5u
 # Dy7l4aYjvB771wkUMzUQwxzcDYXJtMMTaWRe6n9EemR67jc73u5CJyFg3PfA5WR1
-# wZislcdCZuS6MYIYEDCCGAwCAQEwgYwweDELMAkGA1UEBhMCVVMxDjAMBgNVBAgM
+# wZislcdCZuS6MYIYEjCCGA4CAQEwgYwweDELMAkGA1UEBhMCVVMxDjAMBgNVBAgM
 # BVRleGFzMRAwDgYDVQQHDAdIb3VzdG9uMREwDwYDVQQKDAhTU0wgQ29ycDE0MDIG
 # A1UEAwwrU1NMLmNvbSBDb2RlIFNpZ25pbmcgSW50ZXJtZWRpYXRlIENBIFJTQSBS
 # MQIQBof4ljXihJpmCqqt2mhAWzANBglghkgBZQMEAgEFAKCBhDAYBgorBgEEAYI3
 # AgEMMQowCKACgAChAoAAMBkGCSqGSIb3DQEJAzEMBgorBgEEAYI3AgEEMBwGCisG
-# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCDqCTURkrbF
-# sEedkSUkSlWaiO6N/PevIY4llhCU9OWCoDANBgkqhkiG9w0BAQEFAASCAgCXWNjM
-# cJgA/cyAnxztLg6MB5Hf34eBL0G6f7eThjBUPpkcVM4P5u9Y7UFRPMTq7YClemjQ
-# C0063iKea2IYycA6zx0LNwKhY+XO/5q+K9dWbkWwEfELROFrHCtaWcaDo+Gc2m8v
-# om4RTgVO2mvgQt2JOJVt+eruqp358iv+pEWych9anGLZTxtDO0MAoTP7YfPBtqpW
-# 8GrxLGpLgMFpNYahXJi39d7tXZW4kyeecmuv/wn5njy8QpD02RqfXp0zFRaYlXbH
-# mm4A1/irYokDvl058xIc/ML4eww2/oARoeJAADVggPjRX6ufR/0a5E+3w8lPwRKc
-# STGSTUCW+G4dXz16x3Y0GTrh+iv98OrXqn7bdfcDs8aLpQs0l8IjeEx0z2l+aptZ
-# Byzrv9cbTpr701sW6R4aE70zEnOxObLXx1GwnrrRCYiAWfsr0HEWHylC4YPdo5NC
-# A71RoSibbw8EcG3ARQRQu57HwApgpZGvu4cdLf3Ijqq1ziXSkJTscUvrUGvkr6w4
-# gj3ifPLAZJSJIextnZ08FSCS6UGbV7aoNnuLX6mPwBEJNreZl2oN6DgB1SGoVOeV
-# gws4x1A0YAx+86xYEoQFG0anwyms9NsB8mm3rtZTJzXHPQfo/aGfDnjY/f7QkwXI
-# G+mf+DBGjHEyoaLkywfOtxAZyhwGXb4tAa1T2aGCFM0wghTJBgorBgEEAYI3AwMB
-# MYIUuTCCFLUGCSqGSIb3DQEHAqCCFKYwghSiAgEDMQ0wCwYJYIZIAWUDBAIBMIGJ
+# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCANuoQUX0nP
+# dd+tnHxTxeSezkZ18GWYv7T+hwSXwIysQDANBgkqhkiG9w0BAQEFAASCAgBDid1U
+# H+b6Ire4ARqa8equvMJdOfS19VlG+19teisaS9tUNjc9lg8lYqn8kvVuSHolvO2K
+# zkDRn3FrnwUXFtVLxT7lJqm/1offpbvsg5CTvj4OvyGiqS+8xv0vVda1GCxy2WF9
+# n3DY3t+aUnNqfEZQyxAPK2EYAdH3WQpC11kujw6UYZFnFkfj+/YgyyhE8QJScm+O
+# X6waUAIuEV36whNqwULy/1SmiHhTM1NBRA+BBv07YR3KUG7gdvvtKzOJSkbpW2CM
+# 4vBwhsshf2tfKL5BIeQRvr3VJeBLnMbv/otdArt4b1Wv7CHhmJ1gRgaA1fbEGh6V
+# m768+DVy/4PkNpVOvHaRu4cVL0j4hrT1TEulga+r7CC5R4A1ORgGhvhOCMf4bcP5
+# TU3Xsbzb39+smnfbgrYMfdA6kBbDwG+a52csFJTOBT7re2qL5x8Ns6DTTWd6r9dW
+# HMySqeSrdTplkgRKyvKrFmz1OlLIYQbQFqFz/+dRqVxulSkOtmaseSekpK0HgVt4
+# 1POKh3L8/9PWJwJ9WWYdrcA0o32GHPOmNHIGBpCi+W5Y5wXqiOpaDO/3MjNrD4sy
+# LchurvBvaQN5olRwL+ZmJAU03ktFksXGpXJWOK+86AWVcdrVLuEAo7n8A+aUKSWS
+# bmdrwVAoxPxZY25KbmkI/wmQZgo66ym7yS/U7qGCFM8wghTLBgorBgEEAYI3AwMB
+# MYIUuzCCFLcGCSqGSIb3DQEHAqCCFKgwghSkAgEDMQ0wCwYJYIZIAWUDBAIBMIGJ
 # BgsqhkiG9w0BCRABBKB6BHgwdgIBAQYMKwYBBAGCqTABAwYBMDEwDQYJYIZIAWUD
-# BAIBBQAEIHPVDo8BHDM9SHkguK2oZJppPoascNSEfp4qJtsnBuDSAggetOfhg6+O
-# 0RgPMjAyNjExMjkxOTEzNThaMAMCAQECEB1K66IRaqCWoi74Rr1JdfOgghGnMIIE
+# BAIBBQAEIOXD7u4O3P6xHfJ4O++NEzJEAZDH1zaDCkz87nVtNysNAghKhGGedGHv
+# SRgPMjAyNjExMzAxOTQ4MzJaMAMCAQECEFO950vB4NniTOimjkLDftWgghGnMIIE
 # 8zCCAtugAwIBAgIQVEP4N71a7hgBhHK4XNqO4zANBgkqhkiG9w0BAQsFADByMQsw
 # CQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMxEDAOBgNVBAcMB0hvdXN0b24xETAP
 # BgNVBAoMCFNTTCBDb3JwMS4wLAYDVQQDDCVTU0wuY29tIFRpbWVzdGFtcGluZyBJ
@@ -5208,17 +5206,17 @@ finally {
 # rDMtXndUg3qhJL4pA3ZUlo7w5lM5ml+A7ijr/3Gk2v4QRoDeE2ShmTXdHgtqo8L/
 # fT119mYcETycE2NYGRXsBl3N0rzDsHRr8P3TrprqhRrX04iS0P7eQ+lDxgS3yhGn
 # 3OzWGhDt9Gf2x1qe0/qdhFAVOkXxzMZz4Uat6xsAfzX0+/m8GEKW5Ojw/HY+kLvV
-# wzSPOzGCAlUwggJRAgEBMIGGMHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhh
+# wzSPOzGCAlcwggJTAgEBMIGGMHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhh
 # czEQMA4GA1UEBwwHSG91c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMM
 # JVNTTC5jb20gVGltZXN0YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4Y
 # AYRyuFzajuMwCwYJYIZIAWUDBAIBoIIBYDAaBgkqhkiG9w0BCQMxDQYLKoZIhvcN
-# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTEyOTE5MTM1OFowKAYJKoZIhvcNAQk0
-# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEIIFm
-# xoL+DrEzmim5lzTwm/yt7EHUcse1QHJhuJo5oy4vMIHIBgsqhkiG9w0BCRACLzGB
+# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTEzMDE5NDgzMlowKAYJKoZIhvcNAQk0
+# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEILRJ
+# tXw8x2kUmD0kr7xasS20N4OidQXLqr9Ug8bshsucMIHIBgsqhkiG9w0BCRACLzGB
 # uDCBtTCBsjCBrwQgV0/qF6r6XnxqK5sIyZixc15FCzhzykTmokygkw5j87AwgYow
 # dqR0MHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhhczEQMA4GA1UEBwwHSG91
 # c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMMJVNTTC5jb20gVGltZXN0
 # YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4YAYRyuFzajuMwCgYIKoZI
-# zj0EAwIERjBEAiB92V01nrvUk6lY4TcHwoSS3lwQLelF8e+M1lQmnvmxXwIgUZmL
-# S9QnUDY45wJMWyVyfELO93LdGR+JSlDGDueYJtI=
+# zj0EAwIESDBGAiEA5JMYfokML+KAaQqNQsfLWjieGT2WsdRd63zJEOB6/UECIQDF
+# fiPn4dP4k3k0f+wQegqDu5c6+41rOIDQHLdPN9nYKw==
 # SIG # End signature block

@@ -1,8 +1,16 @@
 # Changelog
 
+## 2.2.2 - 2026-11-30
+
+Highlights, in plain words:
+
+- **Built-in accounts left out of new snapshots.** `Collect.ExcludeBuiltInBySid` is now on by default, so new snapshots no longer contain built-in privileged trustees (Administrator, Domain Admins and the like, recognised by SID in any Windows language), and a mailbox of an account with `adminCount = 1` is kept and listed in one warning. Snapshots written earlier are read unchanged; a configuration copied from 2.2.1 still says `ExcludeBuiltInBySid = $false`: set it to `$true`.
+- **Release packaging.** The configuration file has one line-ending form, so the release ZIP can be compared byte for byte with the tagged source; the CI package stage now builds the package and runs that comparison. The runtime files keep their UTF-8 byte order mark.
+- **Texts and documents.** Report templates, screenshots and guides show the right version, the console message names PowerShell 7.6, one guide name ("Administrator guide") is used everywhere, a dead duplicate version check is removed, and the README shows how to verify the release attestation.
+
 ## 2.2.1 - 2026-11-29
 
-- Minor fixes.
+- Documentation and README alignment; the runtime version headers read 2.2.1. PowerShell 7.6 is required on every host (see 2.2.0).
 
 ## 2.2.0 - 2026-11-29
 

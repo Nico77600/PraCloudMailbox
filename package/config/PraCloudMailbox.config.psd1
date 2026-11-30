@@ -2,7 +2,7 @@
 #  PRA Cloud Mailbox - configuration file
 #  --------------------------------------------------------------------------
 #  Author  : Nicolas Fabert
-#  Version : 2.2.1
+#  Version : 2.2.2
 #
 #  This file is read by Invoke-PraCloudMailbox.ps1. It is a PowerShell data
 #  file: text between quotes, $true / $false, numbers, and @( ) for lists.
@@ -58,8 +58,8 @@
     Collect = @{
         SharedPermissions            = $true    # FullAccess (+ AutoMapping), SendAs, SendOnBehalf of shared/legacy synced resources; never native CloudResource
         ExpandGroupTrustees          = $true    # groups used as trustees: members stored (recursive), granted one by one at Convert
-        ExcludeTrustees              = @('Administrator')   # sAMAccountName, DOMAIN\sam or wildcard; system accounts are always excluded
-        ExcludeBuiltInBySid          = $false   # $true also excludes built-in/admin trustees by well-known SID/RID (changes new snapshot permissions)
+        ExcludeTrustees              = @()      # sAMAccountName, DOMAIN\sam or wildcard, on top of the built-in accounts below; system accounts are always excluded
+        ExcludeBuiltInBySid          = $true    # excludes the built-in and privileged trustees and group members by SID/RID, in any Windows language (Administrator, Domain Admins, ...); $false keeps them
         MailboxStatistics            = $false   # item count and size (slower; useful to size Kiosk mailboxes, 2 GB)
         Contacts                     = $false   # mail contacts (optional)
         ContactsSearchBase           = ''

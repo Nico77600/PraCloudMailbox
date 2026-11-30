@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     PRA Cloud Mailbox - common module: console, log, configuration, audit and reports.
 
@@ -19,7 +19,7 @@
 
 .NOTES
     Author  : Nicolas Fabert
-    Version : 2.2.1
+    Version : 2.2.2
     History : see CHANGELOG.md
 #>
 #Requires -Version 7.6
@@ -1104,7 +1104,7 @@ function Get-PcmDefaultConfiguration {
         Exchange = @{ Server=''; DomainController='' }
         Scope = @{ Mode='OU'; SearchBase=''; GroupDN=''; CsvPath=''; IncludeUsers=$true; IncludeShared=$true; IncludeRoom=$false; IncludeEquipment=$false; ExcludeSamAccountNames=@(); ConvertRooms=$false; ResourceMode='SynchronizedShared' }
         Collect = @{
-            SharedPermissions=$true; ExpandGroupTrustees=$true; ExcludeTrustees=@(); ExcludeBuiltInBySid=$false; MailboxStatistics=$false
+            SharedPermissions=$true; ExpandGroupTrustees=$true; ExcludeTrustees=@(); ExcludeBuiltInBySid=$true; MailboxStatistics=$false
             Contacts=$false; ContactsSearchBase=''; DistributionGroups=$false; DistributionGroupsSearchBase=''; DynamicDistributionGroups=$false
             TargetGroups=@(); MaxDropPercent=50
             Schedule=@{ TaskName='PraCloudMailbox Collect'; At='02:00' }
@@ -3058,8 +3058,8 @@ Export-ModuleMember -Function ConvertFrom-PcmJson, Get-PcmValue, Format-PcmDurat
 # SIG # Begin signature block
 # MIImKQYJKoZIhvcNAQcCoIImGjCCJhYCAQExDzANBglghkgBZQMEAgEFADB5Bgor
 # BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
-# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCDlU2JxYXuv+Ass
-# zWHKPW8n977QgTHshs1z1HRa57Vw/aCCDW8wggZyMIIEWqADAgECAghkM1HTxzif
+# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCD4sA6qov5QvVMS
+# BK0cY4F6DvFcPAtDilRxFMZivvxJAqCCDW8wggZyMIIEWqADAgECAghkM1HTxzif
 # CDANBgkqhkiG9w0BAQsFADB8MQswCQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMx
 # EDAOBgNVBAcMB0hvdXN0b24xGDAWBgNVBAoMD1NTTCBDb3Jwb3JhdGlvbjExMC8G
 # A1UEAwwoU1NMLmNvbSBSb290IENlcnRpZmljYXRpb24gQXV0aG9yaXR5IFJTQTAe
@@ -3136,23 +3136,23 @@ Export-ModuleMember -Function ConvertFrom-PcmJson, Get-PcmValue, Format-PcmDurat
 # A1UEAwwrU1NMLmNvbSBDb2RlIFNpZ25pbmcgSW50ZXJtZWRpYXRlIENBIFJTQSBS
 # MQIQBof4ljXihJpmCqqt2mhAWzANBglghkgBZQMEAgEFAKCBhDAYBgorBgEEAYI3
 # AgEMMQowCKACgAChAoAAMBkGCSqGSIb3DQEJAzEMBgorBgEEAYI3AgEEMBwGCisG
-# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCDzYc1GHDTK
-# GGv38TcHy0Drs3GNMmLUPUDhMT0rMm/KbzANBgkqhkiG9w0BAQEFAASCAgCmngpW
-# g8sEANzbt03Cv+IxI4FIxLAed2C5CSVI2Sms5VphT/m2mQO+hMItpn8ZJEsccuyG
-# zaZcB2tdrODPEwV5YLGK5EpmVtj0NMaAY0Wxpj92wos2rNyPPxsTIbdwX2D6Fghq
-# tCc9o9+oaULUnNmTbZ6On32SDlWv190EG3tJdgI47d5RdhGVXm3ACLgdNKCbGG3S
-# LFaOL//LfK3Wwvo3XAOHB0mVos3gvs1xVFtD4S1/RTCG1CpPuimUiGRO/SfU7qEd
-# 7lxUAo6AWesm/xBeA/t8NDkMoJXs2xaGzcpxUvq0aGENEqXRKL7c5yQiZknXHHVW
-# pc5Q6SOlXEZVwU5r4GK+5XYeBD28nvHfNRyuoUBkQ9cyCAyuYVKxZCIaEC7pn2zW
-# YVNb4691I6DdCPWf3mFilI6HYYcfFx+RldWV4b+5E9qEbxsedhHUwk2BG1/pvkgn
-# IPYcFzmj9v0GVtzfaB1UaKL0CEHWMf9zpEhp8Ms7LRoXkJjIo9or240vBbdqW8tM
-# T1ChiqRXY/y9Sob9SsAa1g6g9C0iKEqHQGp6PPAwFoED+sBYpMHhrw80Hu+x+NTU
-# sR2GQ3mguv+ESqop6ToHrDfj4i1/u9wSf7neK03roAJv4qoJ22sYHsRf2NCSY5P4
-# GYgOOCXt4ditBHpgd5bEtc1sPq9TBf/mK/7G6aGCFM0wghTJBgorBgEEAYI3AwMB
+# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCAd6R1Xch0S
+# fsutb7eyLOM8kbpKoCKqqU3CunNReGV8sjANBgkqhkiG9w0BAQEFAASCAgAcps4l
+# MyGJCnSJ2JosbYV2SHq8fRi2zUQI2RbueYowtHssb0ezRsTyLcsBk0EQpaOk2imW
+# lt9JhsPqb2rS2acltD5kAmJno48Vofe6iTtQguRUjGntsnPmFRcRvCfbuWPT2GeY
+# /I4vnSR5I48NvXcZUeJ5aalhor2Fmb+lXB6ko1jPth3P0NKJ7cePsLJSR9owfCPB
+# shcpQ2k58rwu5qMbiKYej34ieh+miWy3A1U9VTNv4Pt39dOKx5Ryx9JhT9Pp+r+A
+# CHF4PVXVhxIb+BwrhBvkpaW3YFh4/NmsJ9dApyv8ROMlN8itNqc0qU/JVONNdaq0
+# 9ZQB1aiJHxFx5BQDoPSVBVXzCRr0Qh1/+xt8mTxLQvHy75aFFyKRRT2BUW2XC7e7
+# K8PQK+yL+fabm3FpIIYiwWHWLRmLzurwdFtZA6jPDa/lXb39scN5bCVJgofkYuqE
+# OHInoD0xTa7ChYu6XsuOvVfoT8dzF7VU2g4XXlc2ZT0OfcBjEitsvx7u5WsatH4F
+# oRkc2VwEFn8FEQfhdUZKyV5z3ZYtHu753rTvOV9GtFLmNgyb4m8ctbhG6TgsoJN/
+# zr06z76JnDFA02zzwqEFJMMql1qOeT3RsC+8umg8VZowbbjFiZGqM4QmkxEMoMkg
+# xC0yx3tiJ3IpnncOGXa9oSS2u06MRPB/5B+wiKGCFM0wghTJBgorBgEEAYI3AwMB
 # MYIUuTCCFLUGCSqGSIb3DQEHAqCCFKYwghSiAgEDMQ0wCwYJYIZIAWUDBAIBMIGJ
 # BgsqhkiG9w0BCRABBKB6BHgwdgIBAQYMKwYBBAGCqTABAwYBMDEwDQYJYIZIAWUD
-# BAIBBQAEIE8m44MEiEM3Vzk9hFpCk9x8xMKHFiZUXHpPtwqrkPGjAghFtmRWLpPt
-# HhgPMjAyNjExMjkxOTE0MDdaMAMCAQECEE0R9A3oplH/6dyATa+0eAagghGnMIIE
+# BAIBBQAEINtHkvO4j7gs0vtHyjUssYFYD3PhNPQ/Z93whMuZg6QAAgg5iCL4vHVL
+# fBgPMjAyNjExMzAxOTQ4NDBaMAMCAQECEAOOcAyMfBpNiVXv6VYtlTmgghGnMIIE
 # 8zCCAtugAwIBAgIQVEP4N71a7hgBhHK4XNqO4zANBgkqhkiG9w0BAQsFADByMQsw
 # CQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMxEDAOBgNVBAcMB0hvdXN0b24xETAP
 # BgNVBAoMCFNTTCBDb3JwMS4wLAYDVQQDDCVTU0wuY29tIFRpbWVzdGFtcGluZyBJ
@@ -3251,13 +3251,13 @@ Export-ModuleMember -Function ConvertFrom-PcmJson, Get-PcmValue, Format-PcmDurat
 # czEQMA4GA1UEBwwHSG91c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMM
 # JVNTTC5jb20gVGltZXN0YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4Y
 # AYRyuFzajuMwCwYJYIZIAWUDBAIBoIIBYDAaBgkqhkiG9w0BCQMxDQYLKoZIhvcN
-# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTEyOTE5MTQwN1owKAYJKoZIhvcNAQk0
-# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEIPZE
-# jO48X0VQdNm03MuiR0cok4Wl4DN2LtOgC0OWrWGkMIHIBgsqhkiG9w0BCRACLzGB
+# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTEzMDE5NDg0MFowKAYJKoZIhvcNAQk0
+# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEIKHK
+# ABT3VEBZSOk4DOgHp2VOQ4SJleOMsapFTTrkmsDFMIHIBgsqhkiG9w0BCRACLzGB
 # uDCBtTCBsjCBrwQgV0/qF6r6XnxqK5sIyZixc15FCzhzykTmokygkw5j87AwgYow
 # dqR0MHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhhczEQMA4GA1UEBwwHSG91
 # c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMMJVNTTC5jb20gVGltZXN0
 # YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4YAYRyuFzajuMwCgYIKoZI
-# zj0EAwIERjBEAiB4EVkgfH8D1x3BNdyouJ5PwBsKTUHCIws0TKHVwP+UWAIgWXSn
-# FgAStknBNDdGtwaPKTxFrtJC60pIyfhDyU0HvAc=
+# zj0EAwIERjBEAiA4IzmN7dCV6DwnAS5vYduYQ6CbxCcwlqmffSXa3FQy3QIgez4O
+# uMkDey8upbASC3oNP9f2fYYBQFRuh3qUGkTszxk=
 # SIG # End signature block

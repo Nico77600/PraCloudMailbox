@@ -17,6 +17,7 @@ BeforeAll {
     Import-Module (Join-Path $script:Root 'module\PRA.Common.psm1') -Force
     Import-Module (Join-Path $script:Root 'module\PRA.Store.psm1') -Force
     $script:Gui = Import-Module (Join-Path $script:Root 'module\PRA.Gui.psm1') -Force -PassThru
+    . (Join-Path $PSScriptRoot 'OfflineDirectory.ps1')
     $script:Entry = Join-Path $script:Root 'Invoke-PraCloudMailbox.ps1'
     $script:Pwsh = Join-Path $PSHOME 'pwsh.exe'
     $script:Work = Join-Path ([IO.Path]::GetTempPath()) ('PCM-snap-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
@@ -60,7 +61,7 @@ function global:Get-Mailbox {
         WindowsEmailAddress = "$sam@contoso.com"; LegacyExchangeDN = "/o=C/cn=$sam"; ExchangeGuid = [guid]::NewGuid(); ArchiveGuid = [guid]::Empty; ArchiveStatus = 'None'
         RecipientTypeDetails = $type; HiddenFromAddressListsEnabled = $false; Database = 'DB01'; EmailAddresses = @("SMTP:$sam@contoso.com"); GrantSendOnBehalfTo = @() } }
     @((& $make 'user01' 'UserMailbox'), (& $make 'compta' 'SharedMailbox')) }
-function global:Get-MailboxPermission { param($Identity, $DomainController) @([pscustomobject]@{ User = 'CONTOSO\user01'; AccessRights = @('FullAccess'); IsInherited = $false; Deny = $false }) }
+function global:Get-MailboxPermission { param($Identity, $DomainController) @([pscustomobject]@{ User = 'CONTOSO\user01'; UserSid = 'S-1-5-21-1000-2000-3000-1105'; AccessRights = @('FullAccess'); IsInherited = $false; Deny = $false }) }
 function global:Get-ADPermission { param($Identity, $DomainController) @() }
 function global:Get-Recipient { param($Identity, $DomainController) [pscustomobject]@{ RecipientType = 'UserMailbox'; Guid = 'u01'; PrimarySmtpAddress = 'user01@contoso.com'; Name = 'user01'; DistinguishedName = 'CN=user01,OU=PRA,DC=contoso,DC=com' } }
 function global:Get-User { param($Identity, $DomainController) [pscustomobject]@{ UserPrincipalName = 'user01@contoso.com' } }
@@ -73,9 +74,11 @@ function global:Get-Module {
         }
     } else { Microsoft.PowerShell.Core\Get-Module @PSBoundParameters }
 }
+__OFFLINE__
 __CALL__
 exit $LASTEXITCODE
 '@
+        $body = $body.Replace('__OFFLINE__', $global:PcmOfflineDirectoryStubs)
         $literal = (@($Arguments | ForEach-Object { if ($_ -like '-*') { $_ } else { "'" + $_.Replace("'", "''") + "'" } }) -join ' ')
         $body = $body.Replace('__CALL__', ('& ''' + $script:Entry.Replace("'", "''") + "' " + $literal))
         [IO.File]::WriteAllText($runner, $body, (New-Object Text.UTF8Encoding($true)))
