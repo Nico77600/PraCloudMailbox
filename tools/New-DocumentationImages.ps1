@@ -52,10 +52,23 @@ if (-not $edge) { throw 'Microsoft Edge not found: it takes the screenshots (hea
 $work = Join-Path ([IO.Path]::GetTempPath()) ('pra-doc-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Path $work, $OutputFolder -Force | Out-Null
 $shown = 'C:\PRA\PraCloudMailbox'
+$neutralSid = 'S-1-5-21-1000-2000-3000-1105'
+# SIDs of the account and the computer that generate the pictures: replaced in every text, and any left in a page stops the run.
+$sidPatterns = [System.Collections.Generic.List[string]]::new()
+$currentUser = [Security.Principal.WindowsIdentity]::GetCurrent().User
+if ($currentUser.AccountDomainSid) { $sidPatterns.Add([regex]::Escape($currentUser.AccountDomainSid.Value) + '(?:-\d+)?') }
+try {
+    $machineSid = [Security.Principal.NTAccount]::new("$env:COMPUTERNAME\Administrator").Translate([Security.Principal.SecurityIdentifier])
+    if ($machineSid.AccountDomainSid) { $sidPatterns.Add([regex]::Escape($machineSid.AccountDomainSid.Value) + '(?:-\d+)?') }
+} catch { $null = $_ }
+$sidPatterns.Add('S-1-12-1(?:-\d+){4}')
+$sidPatterns.Add([regex]::Escape($currentUser.Value))
 
 #region Edge helpers (same as Web Services Client for Exchange) ---------------------------------------------------------
 function Save-Screenshot([string]$Html, [string]$Png, [int]$Width, [int]$Height) {
-    $url = 'file:///' + ($Html -replace '\\', '/')
+    $pageText = Read-SharedText $Html
+    foreach ($pattern in $sidPatterns) { if ($pageText -match "(?i)$pattern") { throw "The page $Html still holds a SID of this computer or account: nothing is photographed." } }
+    $url ='file:///' + ($Html -replace '\\', '/')
     if (Test-Path $Png) { Remove-Item $Png -Force }
     # Start-Process, not &: an Edge helper process can keep the output pipe open after the capture.
     $edgeArgs = @('--headless=new', '--disable-gpu', '--hide-scrollbars', '--no-first-run', "--user-data-dir=`"$(Join-Path $work 'edge-profile')`"", "--window-size=$Width,$Height", '--force-device-scale-factor=1', '--virtual-time-budget=3000', "--screenshot=`"$Png`"", "`"$url`"")
@@ -274,6 +287,7 @@ function Get-ShownText([string]$Text) {
     $Text = $Text.Replace((Join-Path $work 'package'), $shown).Replace($work, $shown).Replace($account, 'CONTOSO\pra-admin')
     # Also as escaped in the JSON data of the HTML report.
     $Text = $Text.Replace((Join-Path $work 'package').Replace('\', '\\'), $shown.Replace('\', '\\')).Replace($work.Replace('\', '\\'), $shown.Replace('\', '\\')).Replace($account.Replace('\', '\\'), 'CONTOSO\\pra-admin')
+    foreach ($pattern in $sidPatterns) { $Text = [regex]::Replace($Text, $pattern, $neutralSid, [Text.RegularExpressions.RegexOptions]::IgnoreCase) }
     return $Text.Replace($env:COMPUTERNAME, 'PRA-ADMIN01')
 }
 #endregion

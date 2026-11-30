@@ -22,6 +22,8 @@ BeforeAll {
     Import-Module (Join-Path $script:Root 'module\PRA.Common.psm1') -Force
     Import-Module (Join-Path $script:Root 'module\PRA.Store.psm1') -Force
     Import-Module (Join-Path $script:Root 'module\PRA.Collect.psm1') -Force
+    . (Join-Path $PSScriptRoot 'OfflineDirectory.ps1')
+    Mock ConvertTo-PcmAccountSid -ModuleName PRA.Collect { '' }
     $script:Entry = Join-Path $script:Root 'Invoke-PraCloudMailbox.ps1'
     $script:Pwsh = Join-Path $PSHOME 'pwsh.exe'
     $script:AnsiPage = [Globalization.CultureInfo]::CurrentCulture.TextInfo.ANSICodePage
@@ -85,9 +87,11 @@ function global:Get-Module {
         }
     } else { Microsoft.PowerShell.Core\Get-Module @PSBoundParameters }
 }
+__OFFLINE__
 __CALL__
 exit $LASTEXITCODE
 '@
+        $body = $body.Replace('__OFFLINE__', $global:PcmOfflineDirectoryStubs)
         $literal = (@($Arguments | ForEach-Object { if ($_ -like '-*') { $_ } else { "'" + $_.Replace("'", "''") + "'" } }) -join ' ')
         $body = $body.Replace('__CALL__', ('& ''' + $script:Entry.Replace("'", "''") + "' " + $literal))
         [IO.File]::WriteAllText($runner, $body, (New-Object Text.UTF8Encoding($true)))

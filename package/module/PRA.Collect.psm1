@@ -350,9 +350,19 @@ function Get-PcmGroupMemberDn {
 }
 
 function Test-PcmNotFoundError {
-    <# Is this error the answer "there is no such object" (Exchange: ManagementObjectNotFoundException), as opposed to a read that failed (session, network, server busy)? #>
+    <# Is this error the answer "there is no such object" (Exchange: ManagementObjectNotFoundException; directory: HRESULT 0x80072030 on the exception or an inner one), as opposed to a read that failed (session, network, server busy)? #>
     [CmdletBinding()]
     param([Parameter(Mandatory)][object]$ErrorRecord)
+    $depth = 0
+    for ($inner = $ErrorRecord.Exception; $inner -and $depth -lt 10; $inner = $inner.InnerException) {
+        $depth++
+        $codes = [System.Collections.Generic.List[long]]::new()
+        foreach ($name in 'HResult', 'ErrorCode') {
+            $property = $inner.PSObject.Properties[$name]
+            if ($property -and $null -ne $property.Value) { try { $codes.Add([long]$property.Value) } catch { $null = $_ } }
+        }
+        foreach ($code in $codes) { if (($code -band 0xFFFFFFFFL) -eq 0x80072030L) { return $true } }
+    }
     $text = '{0} {1}' -f $ErrorRecord.FullyQualifiedErrorId, $ErrorRecord.Exception.Message
     return $text -match 'ManagementObjectNotFound|couldn.t be found|could not be found|no such object|\b(group|object|mailbox|recipient|user)\b[^.]*\b(not found|does not exist)'
 }
@@ -835,6 +845,16 @@ function Find-PcmExchangeGroup {
     return $null
 }
 
+function Test-PcmDirectoryObjectHasMailbox {
+    <# $true when Exchange knows the object (distinguished name) as a mailbox of any kind; $false when it is not a mailbox or cannot be read. #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param([Parameter(Mandatory)][hashtable]$Context, [Parameter(Mandatory)][string]$DistinguishedName)
+    $dc = Get-PcmDcParameter $Context
+    try { return ([string](Get-Recipient -Identity $DistinguishedName -ErrorAction Stop @dc).RecipientTypeDetails) -match 'Mailbox' }
+    catch { return $false }
+}
+
 function Get-PcmTargetGroup {
     <#
     .SYNOPSIS
@@ -873,6 +893,8 @@ function Get-PcmTargetGroup {
         $unreadable = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
         $unreadableList = [System.Collections.Generic.List[string]]::new()
         $count = 0
+        $skippedBuiltIn = 0
+        $skippedWithMailbox = [System.Collections.Generic.List[string]]::new()
         try {
             while ($queue.Count) {
                 $current = $queue.Dequeue()
@@ -885,7 +907,11 @@ function Get-PcmTargetGroup {
                     $object = Get-PcmDirectoryObject -Context $Context -DistinguishedName $dn -Strict
                     $class = if ($object) { [string]$object.Class } else { 'Unknown' }
                     $guid = if ($object) { ([string]$object.Guid).ToLowerInvariant() } else { '' }
-                    if (Test-PcmBuiltInObject -Context $Context -Object $object) { continue }
+                    if (Test-PcmBuiltInObject -Context $Context -Object $object) {
+                        $skippedBuiltIn++
+                        if ($class -ne 'Group' -and (Test-PcmDirectoryObjectHasMailbox -Context $Context -DistinguishedName $dn)) { $skippedWithMailbox.Add($(if ($object.Smtp) { [string]$object.Smtp } else { $dn })) }
+                        continue
+                    }
                     if (-not $object -and $unreadable.Add($dn)) { $unreadableList.Add($dn) }
                     if ($class -eq 'Group' -and $guid) {
                         if ($seen.Add($guid)) {
@@ -909,6 +935,12 @@ function Get-PcmTargetGroup {
         }
         if ($unreadableList.Count) {
             [void]$warnings.Add(('Target group {0}: {1} member(s) do not exist in Active Directory any more and are stored as Unknown, which a run skips ({2}{3}).' -f $value, $unreadableList.Count, (($unreadableList | Select-Object -First 3) -join '; '), $(if ($unreadableList.Count -gt 3) { '; ...' } else { '' })))
+        }
+        if ($skippedBuiltIn -and (Get-Command Write-PcmLog -ErrorAction SilentlyContinue)) {
+            Write-PcmLog -Context $Context -Message ('Target group {0}: {1} built-in or privileged member(s) skipped by Collect.ExcludeBuiltInBySid (nested groups included), {2} of them with a mailbox.' -f $value, $skippedBuiltIn, $skippedWithMailbox.Count) -Level Detail
+        }
+        if ($skippedWithMailbox.Count) {
+            [void]$warnings.Add(('Target group {0}: {1} built-in or privileged account(s) with a mailbox are skipped and a run will not move them ({2}{3}). If one of them is a mailbox you want to recover, set Collect.ExcludeBuiltInBySid = $false and run Collect again.' -f $value, $skippedWithMailbox.Count, (($skippedWithMailbox | Select-Object -First 3) -join '; '), $(if ($skippedWithMailbox.Count -gt 3) { '; ...' } else { '' })))
         }
         foreach ($row in $rows) { [void]$members.Add($row) }
         [void]$groups.Add([ordered]@{ group_guid = $topGuid; name = [string]$found.Name; sam_account_name = [string]$found.SamAccountName
@@ -951,6 +983,15 @@ function Test-PcmBuiltInExclusionOn {
     return [bool](Get-PcmValue (Get-PcmValue $Context.Config 'Collect' @{}) 'ExcludeBuiltInBySid' $true)
 }
 
+function ConvertTo-PcmAccountSid {
+    <# The SID string of a Windows account name (DOMAIN\sam or name), or an empty string when the name does not translate. #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)][string]$Name)
+    try { return ([Security.Principal.NTAccount]::new($Name)).Translate([Security.Principal.SecurityIdentifier]).Value }
+    catch { return '' }
+}
+
 function Test-PcmExcludedTrustee {
     <# $true for system / administration trustees (and well-known SIDs/RIDs unless Collect.ExcludeBuiltInBySid is $false) plus Collect.ExcludeTrustees (wildcards allowed). #>
     param([Parameter(Mandatory)][hashtable]$Context, [AllowEmptyString()][string]$Trustee, [AllowEmptyString()][string]$TrusteeSid = '')
@@ -959,8 +1000,13 @@ function Test-PcmExcludedTrustee {
     if (Test-PcmBuiltInExclusionOn -Context $Context) {
         $sidToCheck = $TrusteeSid
         if (-not $sidToCheck -and $Trustee -match '^S-1-\d+(?:-\d+)+\z') { $sidToCheck = $Trustee }
-        if (-not $sidToCheck) {
-            try { $sidToCheck = ([Security.Principal.NTAccount]::new($Trustee)).Translate([Security.Principal.SecurityIdentifier]).Value } catch { $sidToCheck = '' }
+        if (-not $sidToCheck -and $Trustee -notmatch '=') {
+            if (-not $Context.ContainsKey('TrusteeSidCache')) { $Context['TrusteeSidCache'] = [System.Collections.Generic.Dictionary[string, string]]::new([StringComparer]::OrdinalIgnoreCase) }
+            $sidCache = $Context['TrusteeSidCache']
+            if (-not $sidCache.ContainsKey($Trustee)) {
+                $sidCache[$Trustee] = [string](ConvertTo-PcmAccountSid -Name $Trustee)
+            }
+            $sidToCheck = $sidCache[$Trustee]
         }
         if ($sidToCheck -and (Test-PcmBuiltInSid -Sid $sidToCheck)) { return $true }
     }
@@ -1082,6 +1128,7 @@ function Get-PcmSharedPermission {
         $trusteeSid = if ($entry.ContainsKey('Sid')) { [string]$entry.Sid } else { '' }
         if (Test-PcmExcludedTrustee -Context $Context -Trustee $trustee -TrusteeSid $trusteeSid) { continue }
         $resolved = Resolve-PcmTrustee -Context $Context -Trustee $trustee
+        if (Test-PcmBuiltInObject -Context $Context -Object $resolved) { continue }
         if ($resolved.Guid -and $resolved.Guid -eq $mailboxGuid) { continue }
         $pair = '{0}|{1}' -f $entry.Right, $(if ($resolved.Guid) { $resolved.Guid } else { $trustee.ToLowerInvariant() })
         if ($seenPair.ContainsKey($pair)) { continue }

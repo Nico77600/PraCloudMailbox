@@ -2,7 +2,7 @@
 .SYNOPSIS
     Photographs the real PRA Cloud Mailbox console against a synthetic runtime, for the documentation (repository tool, never shipped).
 .DESCRIPTION
-    Called by tools\New-DocumentationImages.ps1, once per scenario and theme, in its own PowerShell 7.5+ STA process. It builds the real window (module\PRA.Gui.psm1)
+    Called by tools\New-DocumentationImages.ps1, once per scenario and theme, in its own PowerShell 7.6+ STA process. It builds the real window (module\PRA.Gui.psm1)
     in a copy of the tool that holds the synthetic engine StubEngine.ps1 instead of the real script, then drives the five pages like an operator and renders them to PNG.
     Synthetic values only, injected here and never read from the machine: computer SRV-PRA01, account CONTOSO\pra.operator, tool folder D:\PRA\PraCloudMailbox. Every text of the window is checked before each photo: a real machine name, user name or local path stops the run.
 .PARAMETER Shots
@@ -27,7 +27,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 # Real values of this machine, kept only to make sure that none of them reaches a picture.
-$real = @($env:COMPUTERNAME, $env:USERNAME, $env:USERDOMAIN, $env:USERPROFILE, $env:TEMP, $env:LOCALAPPDATA, $env:APPDATA) | Where-Object { $_ -and $_.Length -ge 3 }
+$currentUser = [Security.Principal.WindowsIdentity]::GetCurrent().User
+$real = @($env:COMPUTERNAME, $env:USERNAME, $env:USERDOMAIN, $env:USERPROFILE, $env:TEMP, $env:LOCALAPPDATA, $env:APPDATA, $currentUser.Value, $(if ($currentUser.AccountDomainSid) { $currentUser.AccountDomainSid.Value })) | Where-Object { $_ -and $_.Length -ge 3 }
 [Threading.Thread]::CurrentThread.CurrentCulture = [Globalization.CultureInfo]::GetCultureInfo('en-US'); [Threading.Thread]::CurrentThread.CurrentUICulture = [Globalization.CultureInfo]::GetCultureInfo('en-US')
 $env:COMPUTERNAME = 'SRV-PRA01'; $env:USERDOMAIN = 'CONTOSO'; $env:USERNAME = 'pra.operator'; $env:USERDNSDOMAIN = 'CONTOSO.COM'
 if (-not $Repository) { $Repository = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent }
@@ -76,7 +77,7 @@ try {
     function Pump($ms = 120) { $f = New-Object Windows.Threading.DispatcherFrame; $t = New-Object Windows.Threading.DispatcherTimer; $t.Interval = [timespan]::FromMilliseconds($ms); $t.Tag = $f; $t.Add_Tick({ param($s) $s.Tag.Continue = $false; $s.Stop() }); $t.Start(); [Windows.Threading.Dispatcher]::PushFrame($f) }
     function Walk($element, [scriptblock]$visit) { & $visit $element; $n = [Windows.Media.VisualTreeHelper]::GetChildrenCount($element); for ($i = 0; $i -lt $n; $i++) { Walk ([Windows.Media.VisualTreeHelper]::GetChild($element, $i)) $visit } }
     function Mask($text) { if (-not $text) { return $text }; ([string]$text).Replace($root, $syntheticRoot).Replace([string]$PSVersionTable.PSVersion, '7.6.10') }
-    $leak = (@($real | ForEach-Object { [regex]::Escape($_) }) + @('REDMOND', 'DESKTOP-', 'C:\\Users', '\\AppData\\', '\\Temp\\', 'scratchpad')) -join '|'
+    $leak = (@($real | ForEach-Object { [regex]::Escape($_) }) + @('REDMOND', 'DESKTOP-', 'S-1-12-1-', 'C:\\Users', '\\AppData\\', '\\Temp\\', 'scratchpad')) -join '|'
     $null = New-Item -ItemType Directory -Path $Shots -Force
     $theme = $Theme.ToLowerInvariant()
     function Shot([string]$name, [int]$Height = 940) {

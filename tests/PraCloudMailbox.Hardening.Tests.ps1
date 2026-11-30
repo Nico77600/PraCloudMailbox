@@ -14,6 +14,7 @@ BeforeAll {
     $script:Root = New-PcmTestPackage -Repository $script:Repo
     Import-Module (Join-Path $script:Root 'module\PRA.Common.psm1') -Force
     Import-Module (Join-Path $script:Root 'module\PRA.Collect.psm1') -Force
+    Mock ConvertTo-PcmAccountSid -ModuleName PRA.Collect { '' }
     $script:EntryScript = Join-Path $script:Root 'Invoke-PraCloudMailbox.ps1'
     $script:HostExe = (Get-Process -Id $PID).Path
     $script:FakeModules = Join-Path ([IO.Path]::GetTempPath()) ('PCM-HardMods-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
@@ -215,6 +216,77 @@ Describe 'Built-in and privileged accounts are excluded by SID, in any language'
         @($result.Groups).Count | Should -Be 1
         @($result.Members | ForEach-Object { [string]$_.member_name } | Sort-Object) | Should -Be $Expected
         @($result.Warnings).Count | Should -Be 0
+    }
+
+    It 'leaves a built-in SendOnBehalf, SendAs or FullAccess trustee out by its SID and keeps an ordinary user (<Case>)' -ForEach @(
+        @{ Case = 'default'; BuiltIn = $null; Expected = @('CN=boss', 'CONTOSO\boss-fa', 'CONTOSO\boss-sa') }
+        @{ Case = 'turned off'; BuiltIn = $false; Expected = @('CN=admin', 'CN=boss', 'CONTOSO\admin-fa', 'CONTOSO\admin-sa', 'CONTOSO\boss-fa', 'CONTOSO\boss-sa') }
+    ) {
+        $shared = [pscustomobject]@{ Guid = 's1'; PrimarySmtpAddress = 'compta@contoso.com'; DistinguishedName = 'CN=compta,OU=PRA,DC=contoso,DC=com'; GrantSendOnBehalfTo = @('CN=admin', 'CN=boss') }
+        Mock Get-MailboxPermission -ModuleName PRA.Collect {
+            @('CONTOSO\admin-fa', 'CONTOSO\boss-fa') | ForEach-Object { [pscustomobject]@{ User = $_; AccessRights = @('FullAccess'); IsInherited = $false; Deny = $false } }
+        }
+        Mock Get-ADPermission -ModuleName PRA.Collect {
+            @('CONTOSO\admin-sa', 'CONTOSO\boss-sa') | ForEach-Object { [pscustomobject]@{ User = $_; ExtendedRights = @('Send-As'); IsInherited = $false; Deny = $false } }
+        }
+        Mock Get-PcmDelegateListLink -ModuleName PRA.Collect { @() }
+        Mock ConvertTo-PcmAccountSid -ModuleName PRA.Collect { '' }
+        Mock Resolve-PcmTrustee -ModuleName PRA.Collect {
+            $short = ($Trustee -replace '^CN=', '') -replace '^CONTOSO\\', ''
+            $rid = if ($short -like 'admin*') { 500 } else { 1105 }
+            [pscustomobject]@{ Resolved = $true; Guid = "guid-$short"; Kind = 'User'; Upn = "$short@contoso.com"; Smtp = "$short@contoso.com"; Name = $short; Dn = "CN=$short"; Note = ''; Sid = ('S-1-5-21-1000-2000-3000-{0}' -f $rid) }
+        }
+        $result = Get-PcmSharedPermission -Context (New-ExclusionContext $BuiltIn) -Mailbox $shared
+        @($result.Permissions | ForEach-Object { [string]$_.trustee } | Sort-Object) | Should -Be $Expected
+    }
+
+    It 'does not ask Windows to translate a distinguished name, and translates a name once per run (<Culture>)' -ForEach @(@{ Culture = 'en-US' }, @{ Culture = 'fr-FR' }) {
+        Use-Culture $Culture {
+            Mock ConvertTo-PcmAccountSid -ModuleName PRA.Collect { 'S-1-5-21-1000-2000-3000-1105' }
+            $context = New-ExclusionContext $null
+            Test-PcmExcludedTrustee -Context $context -Trustee 'CN=Alice,OU=Users,DC=contoso,DC=com' | Should -BeFalse
+            Should -Invoke ConvertTo-PcmAccountSid -ModuleName PRA.Collect -Times 0 -Exactly
+            Test-PcmExcludedTrustee -Context $context -Trustee 'CONTOSO\Alice' | Should -BeFalse
+            Test-PcmExcludedTrustee -Context $context -Trustee 'contoso\ALICE' | Should -BeFalse
+            Should -Invoke ConvertTo-PcmAccountSid -ModuleName PRA.Collect -Times 1 -Exactly
+        }
+    }
+
+    It 'counts the built-in members of a target group, logs one line and warns once when a skipped account has a mailbox' {
+        Mock Get-Group -ModuleName PRA.Collect { [pscustomobject]@{ Name = 'G1'; SamAccountName = 'g1'; DistinguishedName = 'CN=G1'; DisplayName = 'G1'; Guid = '11111111-aaaa-4aaa-8aaa-000000000001'; Members = @('CN=admin', 'CN=boss', 'CN=domain-admins') } }
+        Mock Get-Recipient -ModuleName PRA.Collect {
+            if ($Identity -eq 'CN=admin') { [pscustomobject]@{ RecipientTypeDetails = 'UserMailbox'; PrimarySmtpAddress = 'admin@contoso.com' } } else { throw 'not found' }
+        }
+        Mock Get-PcmDirectoryObject -ModuleName PRA.Collect {
+            $rid = @{ 'CN=admin' = 500; 'CN=boss' = 1105; 'CN=domain-admins' = 512 }[$DistinguishedName]
+            $name = $DistinguishedName -replace '^CN=', ''
+            [pscustomobject]@{ Class = $(if ($name -eq 'domain-admins') { 'Group' } else { 'User' }); Name = $name; Sam = ''; Upn = "$name@contoso.com"; Smtp = "$name@contoso.com"; DisplayName = ''; Dn = $DistinguishedName
+                Guid = ('aaaaaaaa-0000-4000-8000-{0:D12}' -f $rid); Sid = ('S-1-5-21-1000-2000-3000-{0}' -f $rid) }
+        }
+        Mock Write-PcmLog -ModuleName PRA.Collect { }
+        $result = Get-PcmTargetGroup -Context (New-ExclusionContext $null)
+        @($result.Members | ForEach-Object { [string]$_.member_name }) | Should -Be @('boss')
+        @($result.Warnings).Count | Should -Be 1
+        $result.Warnings[0] | Should -Match '1 built-in or privileged account\(s\) with a mailbox are skipped.*admin@contoso\.com'
+        Should -Invoke Write-PcmLog -ModuleName PRA.Collect -Times 1 -Exactly -ParameterFilter { $Level -eq 'Detail' -and $Message -match '2 built-in or privileged member\(s\) skipped.*1 of them with a mailbox' }
+    }
+
+    It 'tells an object that does not exist by its HRESULT, whatever the language of the message (<Culture>)' -ForEach @(@{ Culture = 'en-US' }, @{ Culture = 'fr-FR' }) {
+        Use-Culture $Culture {
+            $hresult = [int]0x80072030
+            $french = "Il n'y a pas d'objet de ce type sur le serveur."
+            $direct = try { throw [System.Runtime.InteropServices.COMException]::new($french, $hresult) } catch { $_ }
+            Test-PcmNotFoundError -ErrorRecord $direct | Should -BeTrue
+            $inner = try { throw [System.InvalidOperationException]::new('Echec de la lecture.', [System.Runtime.InteropServices.COMException]::new($french, $hresult)) } catch { $_ }
+            Test-PcmNotFoundError -ErrorRecord $inner | Should -BeTrue
+            $other = try { throw [System.Runtime.InteropServices.COMException]::new("Le serveur n'est pas operationnel.", [int]0x8007203A) } catch { $_ }
+            Test-PcmNotFoundError -ErrorRecord $other | Should -BeFalse
+            $script:adsiException = [System.Runtime.InteropServices.COMException]::new($french, $hresult)
+            Mock New-Object -ModuleName PRA.Collect -ParameterFilter { $TypeName -eq 'System.DirectoryServices.DirectoryEntry' } { throw $script:adsiException }
+            $context = New-ExclusionContext $null
+            Get-PcmDirectoryObject -Context $context -DistinguishedName 'CN=gone,DC=contoso,DC=com' -Strict | Should -BeNullOrEmpty
+            @(Get-PcmUnreadableObjectWarning -Context $context).Count | Should -Be 0
+        }
     }
 
     It 'warns once, with the count, about the mailboxes of accounts with adminCount = 1, and keeps every mailbox' {

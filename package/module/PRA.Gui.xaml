@@ -1,4 +1,4 @@
-﻿<!-- Native WPF resources: the Fluent theme of PowerShell 7.5 and later. Guided console: Setup, Task, Verify, Run, Next steps. -->
+﻿<!-- Native WPF resources: the Fluent theme of PowerShell 7.6 and later. Guided console: Setup, Task, Verify, Run, Next steps. -->
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="PRA Cloud Mailbox" Width="1480" Height="940" MinWidth="1180" MinHeight="680" WindowStartupLocation="CenterScreen"
         FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="14" UseLayoutRounding="True" SnapsToDevicePixels="True"

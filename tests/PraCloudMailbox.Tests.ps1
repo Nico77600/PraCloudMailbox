@@ -3,7 +3,7 @@
     PRA Cloud Mailbox - offline tests (Pester 5+). No Exchange, Active Directory or cloud access: the
     Exchange cmdlets are synthetic functions, the cloud rules are pure functions.
 .DESCRIPTION
-    Run in PowerShell 7.5 or later:
+    Run in PowerShell 7.6 or later:
         pwsh -NoProfile -File .\tests\Invoke-TestGate.ps1
 .NOTES
     Author  : Nicolas Fabert
@@ -20,11 +20,13 @@ BeforeAll {
     Import-Module (Join-Path $script:Root 'module\PRA.Common.psm1') -Force
     Import-Module (Join-Path $script:Root 'module\PRA.Store.psm1') -Force
     Import-Module (Join-Path $script:Root 'module\PRA.Collect.psm1') -Force
+    Mock ConvertTo-PcmAccountSid -ModuleName PRA.Collect { '' }
     Import-Module (Join-Path $script:Root 'module\PRA.Cloud.psm1') -Force
     . (Join-Path $PSScriptRoot 'GraphRequestContext.Fake.ps1')
     . (Join-Path $PSScriptRoot 'DeserializedFixture.ps1')
     $script:Pwsh = Join-Path $PSHOME 'pwsh.exe'
-    $script:RemoteStubs = $global:PcmRemoteStubs
+    . (Join-Path $PSScriptRoot 'OfflineDirectory.ps1')
+    $script:RemoteStubs = $global:PcmRemoteStubs + "`r`n" + $global:PcmOfflineDirectoryStubs
 
     function script:New-TestConfig {
         param([hashtable]$Override = @{})
