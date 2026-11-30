@@ -167,10 +167,10 @@ switch ($Stage) {
             Write-Output ('Bill of materials written and checked: {0} files, {1} packages.' -f @($document.files).Count, @($document.packages).Count)
             # The built package, zipped under its release folder name, must be the source committed at HEAD (no difference is allowed).
             $packageVersion = [string](Import-PowerShellDataFile -LiteralPath (Join-Path $destination 'PraCloudMailbox.psd1')).ModuleVersion
-            $stage = Join-Path $zipFolder ('PraCloudMailbox-' + $packageVersion)
-            Copy-Item -LiteralPath $destination -Destination $stage -Recurse
+            $releaseFolder = Join-Path $zipFolder ('PraCloudMailbox-' + $packageVersion)
+            Copy-Item -LiteralPath $destination -Destination $releaseFolder -Recurse
             $comparedZip = Join-Path $zipFolder ('PraCloudMailbox-' + $packageVersion + '.zip')
-            [IO.Compression.ZipFile]::CreateFromDirectory($stage, $comparedZip, [IO.Compression.CompressionLevel]::Optimal, $true)
+            [IO.Compression.ZipFile]::CreateFromDirectory($releaseFolder, $comparedZip, [IO.Compression.CompressionLevel]::Optimal, $true)
             $compareTool = Resolve-RepositoryFile 'tools/Compare-ReleaseSource.ps1'
             $comparisonReport = Join-Path $OutputDirectory 'release-source-comparison.json'
             $comparison = @(& (Join-Path $PSHOME 'pwsh.exe') -NoProfile -NonInteractive -File $compareTool -ZipPath $comparedZip -Commit HEAD -RepositoryPath $root -OutputPath $comparisonReport)
