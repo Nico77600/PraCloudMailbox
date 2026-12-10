@@ -2,16 +2,16 @@
 
 The folder `lib\sqlite` contains two unmodified binaries, checked by SHA-256:
 
-- **System.Data.SQLite 2.0.4** (`netstandard2.0`), taken from the nuget.org package `System.Data.SQLite` 2.0.4
-  (https://www.nuget.org/packages/System.Data.SQLite/2.0.4; package SHA-256 `5D5AA9ACF03599C0EDFCE25DE9B4D10B3C40A1F2D551F4A91DDDBCCCE58A2F59`).
-- **SQLite 3.54.1**, the official Windows x64 library `sqlite3.dll` of `sqlite-dll-win-x64-3540100.zip` from https://www.sqlite.org/download.html
-  (archive SHA3-256 `c2d09c8babb9399277055c057c97a53f1ffd7c5f11d0c1f2118ffdfa39f2daa4`, as published on that page), renamed `e_sqlite3.dll`,
+- **System.Data.SQLite 2.0.5** (`netstandard2.0`), taken from the nuget.org package `System.Data.SQLite` 2.0.5
+  (https://www.nuget.org/packages/System.Data.SQLite/2.0.5; package SHA-256 `9D4AA5149A80D215FC2D1BEDFA7936E5AAFF96ECB9D55270D9C4D6109B0D7C90`).
+- **SQLite 3.55.0**, the official Windows x64 library `sqlite3.dll` of `sqlite-dll-win-x64-3550000.zip` from https://www.sqlite.org/download.html
+  (archive SHA3-256 `5f7a30b2c16df8173222e9f2d32713ee894c0b8bc71e378d5880043ed3820a14`, as published on that page), renamed `e_sqlite3.dll`,
   the name that System.Data.SQLite 2.x loads.
 
 | File | Used by | SHA-256 |
 |---|---|---|
-| `netstandard2.0\System.Data.SQLite.dll` | PowerShell 7 (Collect, Check, Convert, Recover) | `C3F6F8F947B4834285A55A9A9C9F874895B14E41657B6E82AF7DDDCD7237E0F2` |
-| `netstandard2.0\x64\e_sqlite3.dll` | PowerShell 7 (Collect, Check, Convert, Recover) | `4B59D3CDED9DC1608544160F3B4B10AC974C6AC0D6FFC23064E5F4C8DBD05AEA` |
+| `netstandard2.0\System.Data.SQLite.dll` | PowerShell 7 (Collect, Check, Convert, Recover) | `9FFB8DB934C51DA4CD62645207A713D1C7BDC59DFCA39EE2583D80C48DF8BF27` |
+| `netstandard2.0\x64\e_sqlite3.dll` | PowerShell 7 (Collect, Check, Convert, Recover) | `1F6993A4EB45403B6BF7145A1F08193634AEA21B69B84EE8CE5CE2861E7AC94D` |
 
 **License**: System.Data.SQLite and SQLite are in the **public domain** — https://system.data.sqlite.org and
 https://www.sqlite.org/copyright.html.

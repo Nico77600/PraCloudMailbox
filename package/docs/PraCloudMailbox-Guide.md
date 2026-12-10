@@ -308,7 +308,7 @@ To upgrade an installed tool, replace the **whole package folder**, `lib` includ
 | `PraCloudMailbox.psd1`, `PraCloudMailbox.psm1` | the module manifest (the single source of the tool version) and the root module |
 | `PackageIntegrity.psd1` | the signed SHA256 inventory of every stable file |
 | `module\` | `PRA.Common` (console, log, configuration, reports), `PRA.Store` (SQLite), `PRA.Collect` (Exchange, remote session), `PRA.Cloud` (Graph, Exchange Online, holds, Entra Connect), `PRA.Gui` and its parts (the console), `Test-PackageIntegrity.ps1` (the verifier) |
-| `lib\sqlite\` | System.Data.SQLite 2.0.4 for PowerShell 7 (`netstandard2.0`) and the official SQLite 3.54.1 library (`x64\e_sqlite3.dll`), x64 |
+| `lib\sqlite\` | System.Data.SQLite 2.0.5 for PowerShell 7 (`netstandard2.0`) and the official SQLite 3.55.0 library (`x64\e_sqlite3.dll`), x64 |
 | `config\` | the configuration, `Targets.sample.csv`, `EntraConnect.sample.ps1` (Entra Connect `Script` mode) |
 | `templates\` | the HTML report template |
 | `docs\` | the two guides (Markdown and HTML) and their pictures |
@@ -799,7 +799,7 @@ Exit codes: `0` done, `1` failed (or an object is not ready for Check, or the ru
 | `Invoke-PraCloudMailbox.ps1` | entry script: parameters, edition check, the package integrity bootstrap, the run context, the four actions (`Invoke-PcmCollect`, `Invoke-PcmCheck`, `Invoke-PcmCheckBatch`, `Invoke-PcmConvert`, `Invoke-PcmRecover`) and their helpers (targets, licence need, assessment of the current state, journal) |
 | `PraCloudMailbox.psd1`, `PraCloudMailbox.psm1` | the manifest (the single source of the tool version, read by `Get-PcmToolVersion`) and the root module that loads `PRA.Common` and `PRA.Store` |
 | `module\PRA.Common.psm1` | console theme, banner, steps, summary card, log, configuration (`Import-PcmConfiguration`), audit (log + transcript), private creation of the data, log and report folders, results and reports (`Complete-PcmRun`), the global report (`templates\GlobalReport.template.html`), the cloud module report |
-| `module\PRA.Store.psm1` | SQLite (System.Data.SQLite 2.0.4 and SQLite 3.54.1 in `lib\sqlite`; the module loads the engine by its full path and turns foreign keys on at every open): snapshot schema 3, journal schema 3; older stores remain readable; the `.sha256` helpers |
+| `module\PRA.Store.psm1` | SQLite (System.Data.SQLite 2.0.5 and SQLite 3.55.0 in `lib\sqlite`; the module loads the engine by its full path and turns foreign keys on at every open): snapshot schema 3, journal schema 3; older stores remain readable; the `.sha256` helpers |
 | `module\PRA.Collect.psm1` | Collect (remote Exchange session): scope, mailboxes, permissions, groups expanded, contacts and distribution groups, target groups |
 | `module\PRA.Cloud.psm1` | cloud: connections (certificate or interactive), Graph with retries, tenant facts, readiness rules (`Get-PcmReadiness`, pure functions), the follow-up of a batch, source of authority, licences, permissions, case hold, Entra Connect operations |
 | `module\PRA.Gui.psm1`, `PRA.Gui.*.ps1`, `PRA.Gui.xaml` | the console (`-Gui`): the five pages, the state read from the files, the runs in a child process (chapter 13.1) |
