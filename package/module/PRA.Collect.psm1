@@ -1076,6 +1076,20 @@ function Get-PcmDelegateListLink {
     finally { $entry.Dispose() }
 }
 
+function Get-PcmInheritedSendAsWarning {
+    <# The one warning about the SendAs holders of a shared mailbox that come only from an inherited entry of its security descriptor: how many they are, why they are not reproduced, where the list is and what to do. #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][int]$Count, [int]$Unresolved = 0)
+    $advice = 'Grant SendAs in Exchange Online after the conversion to the ones that must keep it (Add-RecipientPermission -Identity <mailbox> -Trustee <user> -AccessRights SendAs).'
+    if ($Count -eq 0) {
+        return ('{0}: {1} inherited SendAs entr{2} could not be resolved, so the SendAs holders that come only from inheritance on premises are not known; they are not reproduced in Exchange Online (only the entries of the object itself are). {3}' -f $Name, $Unresolved, $(if ($Unresolved -gt 1) { 'ies' } else { 'y' }), $advice)
+    }
+    $tail = if ($Unresolved -gt 0) { ' {0} inherited entr{1} could not be resolved: the holders behind {2} are not counted.' -f $Unresolved, $(if ($Unresolved -gt 1) { 'ies' } else { 'y' }), $(if ($Unresolved -gt 1) { 'them' } else { 'it' }) } else { '' }
+    return (('{0}: {1} SendAs holder{2} come{3} only from inheritance on premises and {4} not reproduced in Exchange Online (only the entries of the object itself are). The list is in the log, on the line PERMISSIONS INHERITED SENDAS of this object. {5}' -f
+        $Name, $Count, $(if ($Count -gt 1) { 's' } else { '' }), $(if ($Count -gt 1) { '' } else { 's' }), $(if ($Count -gt 1) { 'are' } else { 'is' }), $advice) + $tail)
+}
+
 function Get-PcmSharedPermission {
     <#
     .SYNOPSIS
@@ -1100,9 +1114,16 @@ function Get-PcmSharedPermission {
         $aceSid = if ($ace.PSObject.Properties['UserSid'] -and $ace.UserSid) { [string]$ace.UserSid } else { '' }
         [void]$entries.Add(@{ Right = 'FullAccess'; Trustee = [string]$ace.User; Sid = $aceSid })
     }
+    $inheritedSendAs = [System.Collections.Generic.List[object]]::new()
     foreach ($ace in @(Get-ADPermission -Identity $identity -ErrorAction Stop @dc)) {
-        if ($ace.IsInherited) { continue }
         if (-not (@($ace.ExtendedRights | ForEach-Object { [string]$_ }) -match 'Send-As')) { continue }
+        if ($ace.IsInherited) {
+            if (-not $ace.Deny) {
+                $inheritedSid = if ($ace.PSObject.Properties['UserSid'] -and $ace.UserSid) { [string]$ace.UserSid } else { '' }
+                [void]$inheritedSendAs.Add(@{ Trustee = [string]$ace.User; Sid = $inheritedSid })
+            }
+            continue
+        }
         if ($ace.Deny) {
             [void]$warnings.Add(('{0}: explicit Deny SendAs ACE for {1} is not reproduced in Exchange Online' -f $Mailbox.PrimarySmtpAddress, [string]$ace.User))
             continue
@@ -1155,6 +1176,43 @@ function Get-PcmSharedPermission {
                 }
             } catch { [void]$warnings.Add(('{0}: members of group {1} not read ({2})' -f $Mailbox.PrimarySmtpAddress, $resolved.Name, $_.Exception.Message)) }
         }
+    }
+    $inheritedOnly = [System.Collections.Generic.List[string]]::new()
+    $inheritedKnown = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $inheritedUnresolved = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $canLog = [bool](Get-Command Write-PcmLog -ErrorAction SilentlyContinue)
+    foreach ($item in $inheritedSendAs) {
+        $trustee = [string]$item.Trustee
+        $sid = [string]$item.Sid
+        if (-not $sid -and $trustee -match '^S-1-\d+(?:-\d+)+\z') { $sid = $trustee }
+        try {
+            if (Test-PcmExcludedTrustee -Context $Context -Trustee $trustee -TrusteeSid $sid) { continue }
+            $resolved = Resolve-PcmTrustee -Context $Context -Trustee $trustee
+            if (Test-PcmBuiltInObject -Context $Context -Object $resolved) { continue }
+            if ($resolved.Guid -and $resolved.Guid -eq $mailboxGuid) { continue }
+            if (-not $resolved.Resolved) {
+                $key = if ($sid) { $sid } else { $trustee }
+                if (-not $seenPair.ContainsKey('SendAs|' + $trustee.ToLowerInvariant()) -and $inheritedUnresolved.Add($key) -and $canLog) {
+                    Write-PcmLog -Context $Context -Message ('PERMISSIONS INHERITED SENDAS UNRESOLVED | {0} | {1} | {2}' -f $Mailbox.SamAccountName, $key, $resolved.Note) -Level Detail
+                }
+                continue
+            }
+            if ($seenPair.ContainsKey('SendAs|' + $resolved.Guid) -or -not $inheritedKnown.Add([string]$resolved.Guid)) { continue }
+            $label = foreach ($candidate in @($resolved.Upn, $resolved.Smtp, $resolved.Name, $sid, $trustee)) { if ($candidate) { [string]$candidate; break } }
+            [void]$inheritedOnly.Add($label)
+        } catch {
+            if ($inheritedUnresolved.Add($(if ($sid) { $sid } else { $trustee })) -and $canLog) {
+                Write-PcmLog -Context $Context -Message ('PERMISSIONS INHERITED SENDAS UNRESOLVED | {0} | {1} | {2}' -f $Mailbox.SamAccountName, $(if ($sid) { $sid } else { $trustee }), $_.Exception.Message) -Level Detail
+            }
+        }
+    }
+    if ($inheritedOnly.Count -or $inheritedUnresolved.Count) {
+        $holders = [string[]]@(([System.Collections.Generic.HashSet[string]]::new([string[]]$inheritedOnly.ToArray(), [StringComparer]::OrdinalIgnoreCase)))
+        [Array]::Sort($holders, [StringComparer]::OrdinalIgnoreCase)
+        if ($holders.Count -and $canLog) {
+            Write-PcmLog -Context $Context -Message ('PERMISSIONS INHERITED SENDAS | {0} | ({1}) | {2}' -f $Mailbox.SamAccountName, $holders.Count, ($holders -join ', ')) -Level Detail
+        }
+        [void]$warnings.Add((Get-PcmInheritedSendAsWarning -Name ([string]$Mailbox.PrimarySmtpAddress) -Count $holders.Count -Unresolved $inheritedUnresolved.Count))
     }
     return @{ Permissions = $permissions.ToArray(); Members = $members.ToArray(); Warnings = $warnings.ToArray() }
 }
@@ -1606,7 +1664,7 @@ function Register-PcmCollectTask {
 
 Export-ModuleMember -Function Connect-PcmExchange, Disconnect-PcmExchange, Get-PcmRecipientType, Get-PcmScopeMailbox, Get-PcmGroupMemberDn,
     ConvertTo-PcmImmutableId, ConvertTo-PcmSizeBytes, ConvertTo-PcmMailboxRecord, Test-PcmBuiltInSid, Test-PcmBuiltInObject, Test-PcmBuiltInExclusionOn, Get-PcmPrivilegedMailboxWarning, Get-PcmUnreadableObjectWarning, Add-PcmUnreadableObject, Find-PcmAdminCountGuid, Test-PcmExcludedTrustee, Resolve-PcmTrustee,
-    Get-PcmDelegateListLink, Get-PcmSharedPermission, Get-PcmContact, Get-PcmDistributionGroup, Get-PcmResourceSettings, Get-PcmTargetGroup, Find-PcmExchangeGroup, Get-PcmDirectoryObject, Get-PcmDomainIdentity, Get-PcmLdapPath, Test-PcmNotFoundError,
+    Get-PcmDelegateListLink, Get-PcmInheritedSendAsWarning, Get-PcmSharedPermission, Get-PcmContact, Get-PcmDistributionGroup, Get-PcmResourceSettings, Get-PcmTargetGroup, Find-PcmExchangeGroup, Get-PcmDirectoryObject, Get-PcmDomainIdentity, Get-PcmLdapPath, Test-PcmNotFoundError,
     Test-PcmElevated, Test-PcmInteractiveHost, Test-PcmScheduleWindow, Get-PcmPowerShellLoggingWarning, Hide-PcmPassword, Get-PcmScheduleSetting, Get-PcmDirectoryAccount, Get-PcmScheduleAccount, Test-PcmExchangeAccess,
     Test-PcmDomainController, Export-PcmUserRight, Test-PcmBatchLogonRight, Get-PcmScheduledCollectTask, Register-PcmCollectTask
 

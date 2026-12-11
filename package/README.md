@@ -74,7 +74,7 @@ Output folders: `Store.Path`, `Store.BackupFolder`, `Store.JournalPath`, `Loggin
 | `module\` | Modules, WPF console (`PRA.Gui*.ps1`, `PRA.Gui.xaml`) and the integrity verifier. |
 | `config\` | Configuration to fill in, the CSV sample and the Entra Connect script sample. |
 | `templates\` | HTML report templates: the report of a run and the global report of a batch. |
-| `lib\sqlite\` | System.Data.SQLite 2.0.4 and the official SQLite 3.54.1 library (public domain) for PowerShell 7. |
+| `lib\sqlite\` | System.Data.SQLite 2.0.5 and the official SQLite 3.55.0 library (public domain) for PowerShell 7. |
 | `docs\` | User guide and administrator guide, Markdown and self-contained HTML, with images. |
 | `PraCloudMailbox.psd1`, `PraCloudMailbox.psm1` | Module manifest and root module (loaded by the script). |
 | `PackageIntegrity.psd1` | Owner-signed manifest of the stable files. |

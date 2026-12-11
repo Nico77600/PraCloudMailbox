@@ -7,8 +7,8 @@
     permissions, and optionally the contacts and distribution groups. The cloud actions read the last
     complete snapshot, when Exchange and Active Directory are gone.
 
-    One file, one engine: System.Data.SQLite 2.0.4 (public domain), netstandard2.0 build for PowerShell 7,
-    with the official SQLite 3.54.1 x64 library (lib\sqlite\netstandard2.0\x64\e_sqlite3.dll).
+    One file, one engine: System.Data.SQLite 2.0.5 (public domain), netstandard2.0 build for PowerShell 7,
+    with the official SQLite 3.55.0 x64 library (lib\sqlite\netstandard2.0\x64\e_sqlite3.dll).
 
     A snapshot is written inside its own rows with the status Running, then marked Complete at the end:
     an interrupted Collect never replaces the last good snapshot. Old snapshots are pruned (Store.KeepSnapshots)
@@ -176,7 +176,7 @@ $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'PRA.Common.psm1') -ErrorAction Stop
 $script:SchemaVersion = 3
 $script:SqliteLoaded = $false
-$script:SqliteWrapperVersion = [version]'2.0.4.0'
+$script:SqliteWrapperVersion = [version]'2.0.5.0'
 $script:SqliteHashCache = [hashtable]::new([StringComparer]::OrdinalIgnoreCase)
 
 # Snapshot schema 2 adds optional resource settings and schema 3 the groups captured as run targets (target_group, target_member); older snapshots remain readable.

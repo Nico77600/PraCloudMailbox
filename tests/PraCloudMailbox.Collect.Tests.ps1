@@ -685,3 +685,132 @@ Describe 'Collect: the remote session to Exchange' {
         $script:sessionLog | Should -Contain 'removed'
     }
 }
+
+Describe 'Release 2.3.0 - SendAs holders that come only from inheritance, at Collect' -Tag 'Release230D' {
+    BeforeEach {
+        $script:shared = New-FixtureMailbox -Sam 'compta' -Type SharedMailbox
+        $script:inheritedLog = Join-Path $TestDrive ('collect-{0}.log' -f [guid]::NewGuid().ToString('N'))
+        $script:sendAs = @(
+            @{ User = 'CONTOSO\alice'; Sid = 'S-1-5-21-100-200-300-1105'; Inherited = $false; Deny = $false; Right = 'Send-As' }
+            @{ User = 'CONTOSO\ALICE'; Sid = 'S-1-5-21-100-200-300-1105'; Inherited = $true; Deny = $false; Right = 'Send-As' }
+            @{ User = 'CONTOSO\bob'; Sid = 'S-1-5-21-100-200-300-1106'; Inherited = $true; Deny = $false; Right = 'Send-As' }
+            @{ User = 'contoso\BOB'; Sid = 'S-1-5-21-100-200-300-1106'; Inherited = $true; Deny = $false; Right = 'Send-As' }
+            @{ User = 'CONTOSO\finance'; Sid = 'S-1-5-21-100-200-300-1107'; Inherited = $true; Deny = $false; Right = 'Send-As' }
+            @{ User = 'CONTOSO\dave'; Sid = 'S-1-5-21-100-200-300-1108'; Inherited = $true; Deny = $true; Right = 'Send-As' }
+            @{ User = 'CONTOSO\erin'; Sid = 'S-1-5-21-100-200-300-1109'; Inherited = $true; Deny = $false; Right = 'Receive-As' }
+            @{ User = 'BUILTIN\Administrateurs'; Sid = 'S-1-5-32-544'; Inherited = $true; Deny = $false; Right = 'Send-As' }
+            @{ User = 'CONTOSO\Domaenen-Admins'; Sid = 'S-1-5-21-100-200-300-512'; Inherited = $true; Deny = $false; Right = 'Send-As' }
+            @{ User = 'CONTOSO\Systeme local'; Sid = 'S-1-5-18'; Inherited = $true; Deny = $false; Right = 'Send-As' }
+            @{ User = 'CONTOSO\ghost'; Sid = 'S-1-5-21-100-200-300-9999'; Inherited = $true; Deny = $false; Right = 'Send-As' }
+            @{ User = 'CONTOSO\boom'; Sid = 'S-1-5-21-100-200-300-9998'; Inherited = $true; Deny = $false; Right = 'Send-As' }
+        )
+        Mock Get-MailboxPermission -ModuleName PRA.Collect { @() }
+        Mock Get-PcmDelegateListLink -ModuleName PRA.Collect { @() }
+        Mock Get-ADPermission -ModuleName PRA.Collect {
+            Use-Fixture $script:Kind @(foreach ($ace in $script:sendAs) {
+                    $item = [pscustomobject]@{ User = (New-FixturePrincipal $ace.User); ExtendedRights = (New-FixtureMulti @((New-FixturePrincipal $ace.Right))); IsInherited = $ace.Inherited; Deny = $ace.Deny }
+                    if ($ace.Sid) { $item | Add-Member -NotePropertyName UserSid -NotePropertyValue $ace.Sid }
+                    $item
+                })
+        }
+        Mock Resolve-PcmTrustee -ModuleName PRA.Collect {
+            $known = @{
+                'CONTOSO\alice' = @{ Kind = 'User'; Guid = '11111111-aaaa-4aaa-8aaa-0000000000a1'; Upn = 'alice@contoso.com'; Smtp = 'alice@contoso.com'; Name = 'alice' }
+                'CONTOSO\bob' = @{ Kind = 'User'; Guid = '11111111-aaaa-4aaa-8aaa-0000000000b1'; Upn = 'bob@contoso.com'; Smtp = 'bob@contoso.com'; Name = 'bob' }
+                'CONTOSO\finance' = @{ Kind = 'Group'; Guid = '11111111-aaaa-4aaa-8aaa-0000000000f1'; Upn = $null; Smtp = 'finance@contoso.com'; Name = 'finance' }
+            }
+            if ([string]$Trustee -eq 'CONTOSO\boom') { throw 'SYNTHETIC: the directory cannot read this trustee.' }
+            $entry = $known[[string]$Trustee]
+            if ($entry) { [pscustomobject]@{ Resolved = $true; Guid = $entry.Guid; Kind = $entry.Kind; Upn = $entry.Upn; Smtp = $entry.Smtp; Name = $entry.Name; Dn = ('CN={0},OU=PRA,DC=contoso,DC=com' -f $entry.Name); Note = '' } }
+            else { [pscustomobject]@{ Resolved = $false; Guid = $null; Kind = 'Unknown'; Upn = $null; Smtp = $null; Name = $null; Dn = $null; Note = 'not found (deleted account or orphan SID)' } }
+        }
+        Mock Get-Group -ModuleName PRA.Collect { throw "Group $Identity not found" }
+        $script:getContext = {
+            $config = New-TestConfig
+            $context = New-TestContext -Config $config
+            $context.LogFile = $script:inheritedLog
+            $context
+        }
+    }
+    It 'gives one warning with the count, lists the holders in the log, counts the unresolved entries, and reproduces nothing from inheritance (<Kind>)' -ForEach @(@{ Kind = 'Live' }, @{ Kind = 'Deserialized' }) {
+        $script:Kind = $Kind
+        $result = Get-PcmSharedPermission -Context (& $script:getContext) -Mailbox (Use-Fixture $script:Kind $script:shared)
+        @($result.Permissions | ForEach-Object { '{0}|{1}' -f $_.access_right, $_.trustee }) | Should -Be @('SendAs|CONTOSO\alice')
+        @($result.Warnings).Count | Should -Be 1
+        $result.Warnings[0] | Should -BeExactly 'compta@contoso.com: 2 SendAs holders come only from inheritance on premises and are not reproduced in Exchange Online (only the entries of the object itself are). The list is in the log, on the line PERMISSIONS INHERITED SENDAS of this object. Grant SendAs in Exchange Online after the conversion to the ones that must keep it (Add-RecipientPermission -Identity <mailbox> -Trustee <user> -AccessRights SendAs). 2 inherited entries could not be resolved: the holders behind them are not counted.'
+        $log = [IO.File]::ReadAllText($script:inheritedLog)
+        $log | Should -Match '\[DETAIL\] PERMISSIONS INHERITED SENDAS \| compta \| \(2\) \| bob@contoso\.com, finance@contoso\.com'
+        ([regex]::Matches($log, 'PERMISSIONS INHERITED SENDAS UNRESOLVED \| compta \| S-1-5-21-100-200-300-9999 \| not found')).Count | Should -Be 1
+        ([regex]::Matches($log, 'PERMISSIONS INHERITED SENDAS UNRESOLVED \| compta \| S-1-5-21-100-200-300-9998 \| SYNTHETIC: the directory cannot read this trustee\.')).Count | Should -Be 1
+        $log | Should -Not -Match 'Administrateurs|Domaenen|Systeme|dave|erin'
+    }
+    It 'says so in the singular for one holder and gives no unresolved sentence when everything resolves' {
+        $script:Kind = 'Live'
+        $script:sendAs = @(
+            @{ User = 'CONTOSO\alice'; Sid = 'S-1-5-21-100-200-300-1105'; Inherited = $true; Deny = $false; Right = 'Send-As' }
+        )
+        $result = Get-PcmSharedPermission -Context (& $script:getContext) -Mailbox $script:shared
+        @($result.Permissions).Count | Should -Be 0
+        $result.Warnings | Should -Be @('compta@contoso.com: 1 SendAs holder comes only from inheritance on premises and is not reproduced in Exchange Online (only the entries of the object itself are). The list is in the log, on the line PERMISSIONS INHERITED SENDAS of this object. Grant SendAs in Exchange Online after the conversion to the ones that must keep it (Add-RecipientPermission -Identity <mailbox> -Trustee <user> -AccessRights SendAs).')
+        [IO.File]::ReadAllText($script:inheritedLog) | Should -Match '\[DETAIL\] PERMISSIONS INHERITED SENDAS \| compta \| \(1\) \| alice@contoso\.com'
+    }
+    It 'warns about unresolved inherited entries alone, without a list line, and never stops the run' {
+        $script:Kind = 'Live'
+        $script:sendAs = @(
+            @{ User = 'CONTOSO\ghost'; Sid = ''; Inherited = $true; Deny = $false; Right = 'Send-As' }
+            @{ User = 'CONTOSO\ghost2'; Sid = ''; Inherited = $true; Deny = $false; Right = 'Send-As' }
+        )
+        $result = Get-PcmSharedPermission -Context (& $script:getContext) -Mailbox $script:shared
+        @($result.Warnings).Count | Should -Be 1
+        $result.Warnings[0] | Should -BeLike 'compta@contoso.com: 2 inherited SendAs entries could not be resolved, so the SendAs holders that come only from inheritance on premises are not known*'
+        $log = [IO.File]::ReadAllText($script:inheritedLog)
+        $log | Should -Not -Match 'PERMISSIONS INHERITED SENDAS \|'
+        $log | Should -Match 'PERMISSIONS INHERITED SENDAS UNRESOLVED \| compta \| CONTOSO\\ghost \|'
+        $log | Should -Match 'PERMISSIONS INHERITED SENDAS UNRESOLVED \| compta \| CONTOSO\\ghost2 \|'
+    }
+    It 'gives no inherited warning and no log line when every inherited holder also has an explicit entry or is built in' {
+        $script:Kind = 'Live'
+        $script:sendAs = @(
+            @{ User = 'CONTOSO\alice'; Sid = 'S-1-5-21-100-200-300-1105'; Inherited = $false; Deny = $false; Right = 'Send-As' }
+            @{ User = 'contoso\Alice'; Sid = 'S-1-5-21-100-200-300-1105'; Inherited = $true; Deny = $false; Right = 'Send-As' }
+            @{ User = 'BUILTIN\Administrateurs'; Sid = 'S-1-5-32-544'; Inherited = $true; Deny = $false; Right = 'Send-As' }
+            @{ User = 'CONTOSO\Domaenen-Admins'; Sid = 'S-1-5-21-100-200-300-512'; Inherited = $true; Deny = $false; Right = 'Send-As' }
+        )
+        $result = Get-PcmSharedPermission -Context (& $script:getContext) -Mailbox $script:shared
+        @($result.Warnings).Count | Should -Be 0
+        (Test-Path -LiteralPath $script:inheritedLog) | Should -BeFalse
+    }
+    It 'keeps the rows of the snapshot the same whether inherited entries exist or not' {
+        $script:Kind = 'Live'
+        $with = Get-PcmSharedPermission -Context (& $script:getContext) -Mailbox $script:shared
+        $script:sendAs = @($script:sendAs | Where-Object { -not $_.Inherited })
+        $without = Get-PcmSharedPermission -Context (& $script:getContext) -Mailbox $script:shared
+        ConvertTo-Comparable $with.Permissions | Should -BeExactly (ConvertTo-Comparable $without.Permissions)
+        ConvertTo-Comparable $with.Members | Should -BeExactly (ConvertTo-Comparable $without.Members)
+    }
+    It 'identifies the built-in trustees by SID in any Windows language and under the <Culture> culture' -ForEach @(@{ Culture = 'fr-FR' }, @{ Culture = 'tr-TR' }, @{ Culture = 'de-DE' }) {
+        $script:Kind = 'Live'
+        $script:sendAs = @(
+            @{ User = 'BUILTIN\Administrateurs'; Sid = 'S-1-5-32-544'; Inherited = $true; Deny = $false; Right = 'Send-As' }
+            @{ User = 'CONTOSO\Domaenen-Admins'; Sid = 'S-1-5-21-100-200-300-512'; Inherited = $true; Deny = $false; Right = 'Send-As' }
+            @{ User = 'CONTOSO\Systeme local'; Sid = 'S-1-5-18'; Inherited = $true; Deny = $false; Right = 'Send-As' }
+            @{ User = 'CONTOSO\BOB'; Sid = 'S-1-5-21-100-200-300-1106'; Inherited = $true; Deny = $false; Right = 'Send-As' }
+        )
+        $previous = [Threading.Thread]::CurrentThread.CurrentCulture
+        try {
+            [Threading.Thread]::CurrentThread.CurrentCulture = [Globalization.CultureInfo]::GetCultureInfo($Culture)
+            $result = Get-PcmSharedPermission -Context (& $script:getContext) -Mailbox $script:shared
+        } finally { [Threading.Thread]::CurrentThread.CurrentCulture = $previous }
+        @($result.Warnings).Count | Should -Be 1
+        $result.Warnings[0] | Should -BeLike 'compta@contoso.com: 1 SendAs holder comes only from inheritance*'
+        [IO.File]::ReadAllText($script:inheritedLog) | Should -Match '\[DETAIL\] PERMISSIONS INHERITED SENDAS \| compta \| \(1\) \| bob@contoso\.com'
+    }
+    It 'does not read the localized name of an inherited trustee to decide, it translates the name only when the entry carries no SID' {
+        $script:Kind = 'Live'
+        $script:sendAs = @(@{ User = 'CONTOSO\Administrateurs du domaine local'; Sid = ''; Inherited = $true; Deny = $false; Right = 'Send-As' })
+        Mock ConvertTo-PcmAccountSid -ModuleName PRA.Collect { 'S-1-5-32-544' }
+        $result = Get-PcmSharedPermission -Context (& $script:getContext) -Mailbox $script:shared
+        @($result.Warnings).Count | Should -Be 0
+        Should -Invoke Resolve-PcmTrustee -ModuleName PRA.Collect -Times 0 -Exactly
+    }
+}

@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    SQLite library of the package: System.Data.SQLite 2.0.4 with the official SQLite 3.54.1 engine (offline; synthetic data only).
+    SQLite library of the package: System.Data.SQLite 2.0.5 with the official SQLite 3.55.0 engine (offline; synthetic data only).
 .DESCRIPTION
     Checks the files of lib\sqlite against the hashes of THIRD-PARTY-NOTICES.md, the engine and the wrapper that a process really loads, the loader (the engine is loaded by its
     full path; another System.Data.SQLite or engine is accepted only when identical), foreign keys after every open, and the read-only and missing-file semantics of Open-PcmStore. The stores of the frozen 2.1.1
@@ -61,11 +61,11 @@ Describe 'Release 2.2.0 - the SQLite files of the package' -Tag 'Release220Sqlit
         @(Get-ChildItem -LiteralPath $library -Recurse -File | ForEach-Object { $_.FullName.Substring($library.Length + 1) } | Sort-Object) -join '|' |
             Should -BeExactly 'netstandard2.0\System.Data.SQLite.dll|netstandard2.0\x64\e_sqlite3.dll|README.txt'
     }
-    It 'carries the versions of System.Data.SQLite 2.0.4 and SQLite 3.54.1 in the file properties' {
+    It 'carries the versions of System.Data.SQLite 2.0.5 and SQLite 3.55.0 in the file properties' {
         $managed = Get-Item -LiteralPath (Join-Path $script:Source 'lib\sqlite\netstandard2.0\System.Data.SQLite.dll')
-        $managed.VersionInfo.FileVersion | Should -BeExactly '2.0.4.0'
-        [Reflection.AssemblyName]::GetAssemblyName($managed.FullName).Version | Should -Be ([version]'2.0.4.0')
-        (Get-Item -LiteralPath (Join-Path $script:Source 'lib\sqlite\netstandard2.0\x64\e_sqlite3.dll')).VersionInfo.FileVersion | Should -BeExactly '3.54.1'
+        $managed.VersionInfo.FileVersion | Should -BeExactly '2.0.5.0'
+        [Reflection.AssemblyName]::GetAssemblyName($managed.FullName).Version | Should -Be ([version]'2.0.5.0')
+        (Get-Item -LiteralPath (Join-Path $script:Source 'lib\sqlite\netstandard2.0\x64\e_sqlite3.dll')).VersionInfo.FileVersion | Should -BeExactly '3.55.0'
     }
     It 'matches the SHA-256 that THIRD-PARTY-NOTICES.md and the README of the folder publish' -ForEach @(
         @{ Notice = 'netstandard2.0\System.Data.SQLite.dll'; Relative = 'lib\sqlite\netstandard2.0\System.Data.SQLite.dll' }
@@ -77,8 +77,8 @@ Describe 'Release 2.2.0 - the SQLite files of the package' -Tag 'Release220Sqlit
     }
     It 'names the sources of both files and the SHA3-256 that sqlite.org publishes for the engine archive' {
         $notice = [IO.File]::ReadAllText((Join-Path $script:Source 'THIRD-PARTY-NOTICES.md'))
-        foreach ($text in 'System.Data.SQLite 2.0.4', 'SQLite 3.54.1', 'sqlite-dll-win-x64-3540100.zip', 'c2d09c8babb9399277055c057c97a53f1ffd7c5f11d0c1f2118ffdfa39f2daa4',
-            '5D5AA9ACF03599C0EDFCE25DE9B4D10B3C40A1F2D551F4A91DDDBCCCE58A2F59', 'https://www.nuget.org/packages/System.Data.SQLite/2.0.4', 'https://www.sqlite.org/download.html') {
+        foreach ($text in 'System.Data.SQLite 2.0.5', 'SQLite 3.55.0', 'sqlite-dll-win-x64-3550000.zip', '5f7a30b2c16df8173222e9f2d32713ee894c0b8bc71e378d5880043ed3820a14',
+            '9D4AA5149A80D215FC2D1BEDFA7936E5AAFF96ECB9D55270D9C4D6109B0D7C90', 'https://www.nuget.org/packages/System.Data.SQLite/2.0.5', 'https://www.sqlite.org/download.html') {
             $notice | Should -Match ([regex]::Escape($text))
         }
         $notice | Should -Not -Match 'SQLite\.Interop|1\.0\.119'
@@ -86,13 +86,13 @@ Describe 'Release 2.2.0 - the SQLite files of the package' -Tag 'Release220Sqlit
 }
 
 Describe 'Release 2.2.0 - the engine and the wrapper that the process loads' -Tag 'Release220Sqlite' {
-    It 'reports SQLite 3.54.1, wrapper 2.0.4, and loads the engine of the package from its x64 folder' {
+    It 'reports SQLite 3.55.0, wrapper 2.0.5, and loads the engine of the package from its x64 folder' {
         $cn = Open-PcmStore -Path (Join-Path $script:Work 'engine.db') -Root $script:Root
         try {
-            Invoke-PcmSql $cn 'SELECT sqlite_version()' -As Scalar | Should -BeExactly '3.54.1'
+            Invoke-PcmSql $cn 'SELECT sqlite_version()' -As Scalar | Should -BeExactly '3.55.0'
             $assembly = [AppDomain]::CurrentDomain.GetAssemblies() | Where-Object { $_.GetName().Name -eq 'System.Data.SQLite' }
             @($assembly).Count | Should -Be 1
-            @($assembly)[0].GetName().Version | Should -Be ([version]'2.0.4.0')
+            @($assembly)[0].GetName().Version | Should -Be ([version]'2.0.5.0')
             $native = @(Get-NativeModule)
             $native.Count | Should -Be 1
             [IO.Path]::GetFileName([IO.Path]::GetDirectoryName($native[0].FileName)) | Should -BeExactly 'x64'
@@ -113,7 +113,7 @@ try { Import-PcmSqlite -Root $Root; 'NO-ERROR' } catch { 'ERROR: ' + $_.Exceptio
         $result.Text | Should -Match 'ERROR: Another System\.Data\.SQLite \(1\.0\.119\.0'
         $result.Text | Should -Match 'new one'
     }
-    It 'accepts a System.Data.SQLite 2.0.4 that the process already holds from another folder when the file is identical, and works with it' {
+    It 'accepts a System.Data.SQLite 2.0.5 that the process already holds from another folder when the file is identical, and works with it' {
         $result = Invoke-Child @'
 $other = Join-Path $Work 'same-wrapper'
 $null = New-Item -ItemType Directory -Path $other -Force
@@ -133,11 +133,11 @@ $assembly = @([AppDomain]::CurrentDomain.GetAssemblies() | Where-Object { $_.Get
         $line = @($result.Text -split "`r?`n" | Where-Object { $_ -like 'RESULT|*' })
         $line.Count | Should -Be 1 -Because $result.Text
         $part = $line[0].Split('|')
-        $part[1] | Should -BeExactly '3.54.1'
+        $part[1] | Should -BeExactly '3.55.0'
         $part[2] | Should -Be '1'
         $part[3] | Should -BeLike '*\same-wrapper\System.Data.SQLite.dll'
     }
-    It 'refuses a System.Data.SQLite 2.0.4 that the process already holds from another folder when the bytes differ, and names both paths' {
+    It 'refuses a System.Data.SQLite 2.0.5 that the process already holds from another folder when the bytes differ, and names both paths' {
         $result = Invoke-Child @'
 $other = Join-Path $Work 'other-wrapper'
 $null = New-Item -ItemType Directory -Path $other -Force
@@ -177,7 +177,7 @@ $module = @([Diagnostics.Process]::GetCurrentProcess().Modules | Where-Object { 
         $line = @($result.Text -split "`r?`n" | Where-Object { $_ -like 'RESULT|*' })
         $line.Count | Should -Be 1 -Because $result.Text
         $part = $line[0].Split('|')
-        $part[1] | Should -BeExactly '3.54.1'
+        $part[1] | Should -BeExactly '3.55.0'
         $expected = (Get-FileHash -LiteralPath (Join-Path $script:Root 'lib\sqlite\netstandard2.0\x64\e_sqlite3.dll') -Algorithm SHA256).Hash
         $files = @($part[3].Split(';'))
         @($files | Where-Object { $_ -like '*\same-engine\e_sqlite3.dll' }).Count | Should -Be 1
@@ -267,7 +267,7 @@ $module = @([Diagnostics.Process]::GetCurrentProcess().Modules | Where-Object { 
         $line = @($result.Text -split "`r?`n" | Where-Object { $_ -like 'RESULT|*' })
         $line.Count | Should -Be 1 -Because $result.Text
         $part = $line[0].Split('|')
-        $part[1] | Should -BeExactly '3.54.1'
+        $part[1] | Should -BeExactly '3.55.0'
         $part[2] | Should -Be '1'
         $part[3] | Should -BeLike '*\decoy-root\lib\sqlite\netstandard2.0\x64\e_sqlite3.dll'
     }

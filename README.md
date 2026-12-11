@@ -226,7 +226,7 @@ Every run also writes a log, a PowerShell transcript, a CSV and an HTML report; 
 |---|---|
 | Scenario | Hybrid Exchange organisation synchronised by **Entra Connect**. After the disaster: AD restored from a backup (same objectGUID), Exchange, and Entra Connect **2.5.76.0** or later |
 | PowerShell | **PowerShell 7.6** (`pwsh.exe`) for every action, Collect included, and for the console. Windows PowerShell 5.1 and PowerShell 7.5 or earlier are refused before any code runs |
-| Collect host | A dedicated domain-joined computer with PowerShell 7.6+ that reaches an Exchange server (`Exchange.Server`, remote Exchange PowerShell with Kerberos) and a domain user in *View-Only Organization Management*. Nothing else to install (SQLite 3.54.1 is bundled) |
+| Collect host | A dedicated domain-joined computer with PowerShell 7.6+ that reaches an Exchange server (`Exchange.Server`, remote Exchange PowerShell with Kerberos) and a domain user in *View-Only Organization Management*. Nothing else to install (SQLite 3.55.0 is bundled) |
 | Cloud admin server | A separate non-domain-joined server that does not depend on the on-premises AD, PowerShell 7.6+, `Microsoft.Graph.Authentication` 2.41.1+ and `ExchangeOnlineManagement` 3.10.1+ |
 | Licences and holds | A licence group with an Exchange Online plan (or the Kiosk plan of the Teams licence, or direct licences), free units for the shared mailboxes (one per mailbox of a wave), an eDiscovery case hold policy, a retention policy for the inactive shared mailboxes |
 | Console | Windows 10/11 or Windows Server 2016+, PowerShell 7.6+ (Fluent theme). Windows Terminal for emoji and colours in the command line |
