@@ -1308,7 +1308,7 @@ function Invoke-PcmCollect {
         IncludeRoom = $config.Scope.IncludeRoom; IncludeEquipment = $config.Scope.IncludeEquipment } | ConvertTo-Json -Compress
     $sizeProblem = Get-PcmCollectSizeProblem -Count $records.Count -ScopeJson $scopeJson
     $kindCounts = @{}
-    foreach ($group in @($byKind)) { $kindCounts[[string]$group.Name] = [int]$group.Count }
+    foreach ($kindGroup in @($byKind)) { $kindCounts[[string]$kindGroup.Name] = [int]$kindGroup.Count }
     foreach ($coverageWarning in @(Get-PcmCollectCoverageWarning -Count $records.Count -ByKind $kindCounts -ScopeJson $scopeJson)) {
         Write-PcmLog -Context $context -Message $coverageWarning -Level Warning
     }

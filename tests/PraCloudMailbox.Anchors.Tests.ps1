@@ -1064,4 +1064,13 @@ Describe 'Release 2.2.0 - Collect records the domain in the snapshot' -Tag 'Rele
         } finally { Close-PcmStore $cn }
         Should -Invoke Write-PcmLog -Times 1 -Exactly -ParameterFilter { $Level -eq 'Warning' -and $Message -match 'domain SID and DNS root could not be read \(the server is not operational\).*Exchange\.DomainController' }
     }
+
+    It 'proposes the Apply command of a Preview without any object selector of its own' {
+        Mock Get-PcmDomainIdentity { [pscustomobject]@{ Sid = 'S-1-5-21-111-222-333'; DnsRoot = 'contoso.com'; Problem = '' } }
+        Start-CollectTest
+        $context.Mode = 'Preview'
+        Invoke-PcmCollect
+        @($context.NextSteps).Count | Should -Be 1
+        $context.NextSteps[0] | Should -BeExactly '.\Invoke-PraCloudMailbox.ps1 -Action Collect -Mode Apply'
+    }
 }
