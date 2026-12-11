@@ -1818,3 +1818,195 @@ Describe 'Console: the folders of a run are created private, and a failure is re
         { & $script:Gui { param($p) Initialize-PcmGuiFolder $p } (Join-Path $TestDrive 'gui|bad') } | Should -Throw '*cannot be created*'
     }
 }
+
+Describe 'Release 2.3.0 - Protection light of the Setup page (read only, no key content, no network)' -Tag 'Release230H' {
+    BeforeAll {
+        $script:Modules = @([pscustomobject]@{ Name = 'Microsoft.Graph.Authentication'; Version = [version]'2.41.1' }, [pscustomobject]@{ Name = 'ExchangeOnlineManagement'; Version = [version]'3.10.1' })
+        $script:Snapshot = [pscustomobject]@{ Path = 'D:\PRA\snap.db'; Exists = $true; Id = 42; Taken = '2026-11-11 22:00'; AgeHours = 14.0; MaxAgeDays = 2; Error = '' }
+        $script:Journal = [pscustomobject]@{ Path = 'D:\PRA\journal.db'; Exists = $true; Batches = 1; Error = '' }
+        $script:CertificateOk = [pscustomobject]@{ Certificate = [pscustomobject]@{ Subject = 'CN=PRA-Cloud-App'; NotAfter = [datetime]::Now.AddDays(230); HasPrivateKey = $true }; Store = 'CurrentUser' }
+        $script:Pwsh = [pscustomobject]@{ Ok = $true; Path = 'C:\Program Files\PowerShell\7\pwsh.exe'; Version = '7.6.10'; Problem = '' }
+        $script:KeyDir = Join-Path $TestDrive 'protection-keys'
+        $null = New-Item -ItemType Directory -Path $script:KeyDir -Force
+        foreach ($file in 'snap.key', 'seal.key', 'primary.key', 'recovery.key') { [IO.File]::WriteAllBytes((Join-Path $script:KeyDir $file), [byte[]](1, 2, 3)) }
+        $script:Missing = Join-Path $script:KeyDir 'absent.key'
+        $script:PrimaryThumbprint = 'AABBCCDDEEFF00112233445566778899AABBCCDD'
+        $script:RecoveryThumbprint = '11223344556677889900AABBCCDDEEFF11223344'
+        $script:Finder = {
+            param($Thumbprint)
+            $key = ([string]$Thumbprint).ToUpperInvariant()
+            if ($key -eq $script:PrimaryThumbprint) { return [pscustomobject]@{ Certificate = [pscustomobject]@{ Subject = 'CN=PCM-Storage'; HasPrivateKey = $true }; Store = 'LocalMachine' } }
+            if ($key -eq $script:RecoveryThumbprint) { return [pscustomobject]@{ Certificate = [pscustomobject]@{ Subject = 'CN=PCM-Recovery'; HasPrivateKey = $false }; Store = 'CurrentUser' } }
+            return $null
+        }
+        $script:Clean = [pscustomobject]@{ Findings = @(); NotAssessed = @(); Checked = 9; Blocking = @() }
+        $exposed = [pscustomobject]@{ Role = 'data folder'; Path = 'D:\PRA\data'; Class = 'Data'; Kind = 'Write'; Sids = [string[]]@('S-1-5-32-545'); Names = [string[]]@('Utilisateurs'); Inherited = $true
+            Fix = 'icacls "D:\PRA\data" /inheritance:d && icacls "D:\PRA\data" /remove:g *S-1-5-32-545' }
+        $script:Exposed = [pscustomobject]@{ Findings = @($exposed); NotAssessed = @(); Checked = 9; Blocking = @($exposed) }
+        $module = [pscustomobject]@{ Role = 'PowerShell folder'; Path = 'C:\PS'; Class = 'Module'; Kind = 'Write'; Sids = [string[]]@('S-1-5-32-545'); Names = [string[]]@('Users'); Inherited = $true; Fix = 'icacls "C:\PS" /remove:g *S-1-5-32-545' }
+        $script:ModuleOnly = [pscustomobject]@{ Findings = @($module); NotAssessed = @('report folder \\srv\x: share ACL not assessable from here'); Checked = 9; Blocking = @() }
+        function script:New-ProtectionConfig {
+            param([hashtable]$Storage = @{}, [hashtable]$Snapshot = @{}, [hashtable]$Journal = @{}, [hashtable]$Security = @{})
+            $config = @{
+                Storage = @{ Protect = 'Off'; KeyFile = ''; RecoveryKeyFile = ''; CertificateThumbprint = ''; RecoveryCertificateThumbprint = '' }
+                Snapshot = @{ Authenticate = $false; RequireAuthentication = $false; KeyFile = '' }
+                Journal = @{ Seal = $false; RequireSeal = $false; KeyFile = ''; ChainEvents = $false }
+                Security = @{ RequireProtectedFolders = $false }
+            }
+            foreach ($pair in @(@('Storage', $Storage), @('Snapshot', $Snapshot), @('Journal', $Journal), @('Security', $Security))) { foreach ($key in $pair[1].Keys) { $config[$pair[0]][$key] = $pair[1][$key] } }
+            return $config
+        }
+        function script:Get-Protection {
+            param($Config, $Exposure = $script:Clean, $Find = $script:Finder)
+            & $script:Gui { param($c, $e, $f) Get-PcmGuiProtectionLight -Config $c -Exposure $e -FindCertificate $f } $Config $Exposure $Find
+        }
+        $script:KeyFileOn = @{ Protect = 'KeyFile'; KeyFile = (Join-Path $script:KeyDir 'primary.key'); RecoveryKeyFile = (Join-Path $script:KeyDir 'recovery.key') }
+        $script:CertificateOn = @{ Protect = 'Certificate'; CertificateThumbprint = $script:PrimaryThumbprint; RecoveryCertificateThumbprint = $script:RecoveryThumbprint }
+    }
+
+    It 'is grey and says that the optional protections are off when everything optional is off (never red, never a push)' {
+        $light = Get-Protection (New-ProtectionConfig)
+        $light.Name | Should -BeExactly 'Protection'
+        $light.Status | Should -BeExactly 'Info'
+        $light.Ok | Should -BeTrue
+        $light.Detail | Should -BeLike 'Optional protections are off.*'
+        $lines = @($light.Detail -split "`n")
+        $lines | Should -Contain 'Encryption at rest (Storage.Protect): off.'
+        $lines | Should -Contain 'Snapshot authentication (Snapshot.Authenticate): off.'
+        $lines | Should -Contain 'Journal seal (Journal.Seal): off.'
+        ($lines -join '|') | Should -BeLike '*Folder permissions (Security.RequireProtectedFolders: off): no location of the tool or of its data is exposed.*'
+        $lines[-1] | Should -BeLike '*Administrator guide, section 7 (Collect), "Protect the snapshot"*user guide*'
+    }
+    It 'is green when the protections that are on are usable: key files, certificates (primary with its private key), authentication, seal and required folders' {
+        $keys = Get-Protection (New-ProtectionConfig -Storage $script:KeyFileOn -Snapshot @{ Authenticate = $true; KeyFile = (Join-Path $script:KeyDir 'snap.key') } -Journal @{ Seal = $true; RequireSeal = $true; KeyFile = (Join-Path $script:KeyDir 'seal.key') } -Security @{ RequireProtectedFolders = $true })
+        $keys.Status | Should -BeExactly 'Ok'
+        $keys.Detail | Should -BeLike 'The protections that are on are usable.*'
+        $keys.Detail | Should -BeLike '*primary key file found*recovery key file found*'
+        $keys.Detail | Should -BeLike '*Journal seal (Journal.Seal): on, required; key file found*'
+        $certificate = Get-Protection (New-ProtectionConfig -Storage $script:CertificateOn)
+        $certificate.Status | Should -BeExactly 'Ok'
+        $certificate.Detail | Should -BeLike '*primary certificate AABBCC...CCDD found with its private key; recovery certificate 112233...3344 found (its private key stays offline)*'
+        (Get-Protection (New-ProtectionConfig -Security @{ RequireProtectedFolders = $true })).Status | Should -BeExactly 'Ok'
+    }
+    It 'is orange when a protection is on and its key or certificate is missing (<Case>)' -ForEach @(
+        @{ Case = 'primary key file'; Storage = @{ Protect = 'KeyFile'; KeyFile = 'MISSING'; RecoveryKeyFile = 'recovery.key' }; Like = '*primary key file not found*Needs attention.*' }
+        @{ Case = 'recovery key file'; Storage = @{ Protect = 'KeyFile'; KeyFile = 'primary.key'; RecoveryKeyFile = 'MISSING' }; Like = '*recovery key file not found*Needs attention.*' }
+        @{ Case = 'key file not set'; Storage = @{ Protect = 'KeyFile'; KeyFile = ''; RecoveryKeyFile = 'recovery.key' }; Like = '*primary key file is not set*' }
+        @{ Case = 'primary certificate not in the stores'; Storage = @{ Protect = 'Certificate'; CertificateThumbprint = 'FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF'; RecoveryCertificateThumbprint = 'R' }; Like = '*primary certificate FFFFFF...FFFF not found in Cert:\CurrentUser\My or Cert:\LocalMachine\My*' }
+        @{ Case = 'primary certificate without private key'; Storage = @{ Protect = 'Certificate'; CertificateThumbprint = 'R'; RecoveryCertificateThumbprint = 'R' }; Like = '*primary certificate*found without its private key*' }
+        @{ Case = 'unknown mode'; Storage = @{ Protect = 'Vault' }; Like = '*the value "Vault" is not Off, KeyFile or Certificate*' }) {
+        $resolved = @{}
+        foreach ($key in $Storage.Keys) {
+            $value = [string]$Storage[$key]
+            $resolved[$key] = switch ($value) { 'MISSING' { $script:Missing } 'R' { $script:RecoveryThumbprint } default { if ($value -like '*.key') { Join-Path $script:KeyDir $value } else { $value } } }
+        }
+        $light = Get-Protection (New-ProtectionConfig -Storage $resolved)
+        $light.Status | Should -BeExactly 'Warn'
+        $light.Ok | Should -BeTrue
+        $light.Detail | Should -BeLike 'A protection needs attention.*'
+        $light.Detail | Should -BeLike $Like
+    }
+    It 'is orange when the recovery certificate is not in the stores, and when the key file of the authentication or of the seal is missing' {
+        (Get-Protection (New-ProtectionConfig -Storage @{ Protect = 'Certificate'; CertificateThumbprint = $script:PrimaryThumbprint; RecoveryCertificateThumbprint = 'FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF' })).Status | Should -BeExactly 'Warn'
+        $auth = Get-Protection (New-ProtectionConfig -Snapshot @{ Authenticate = $true; KeyFile = $script:Missing })
+        $auth.Status | Should -BeExactly 'Warn'
+        $auth.Detail | Should -BeLike '*Snapshot authentication (Snapshot.Authenticate): on; key file not found*Needs attention.*'
+        $seal = Get-Protection (New-ProtectionConfig -Journal @{ RequireSeal = $true; KeyFile = '' })
+        $seal.Status | Should -BeExactly 'Warn'
+        $seal.Detail | Should -BeLike '*Journal seal (Journal.Seal): on, required; key file is not set*'
+    }
+    It 'is orange when folders are exposed while RequireProtectedFolders is off, even with everything else off, and shows the icacls command with the SID' {
+        $light = Get-Protection (New-ProtectionConfig) $script:Exposed
+        $light.Status | Should -BeExactly 'Warn'
+        $light.Detail | Should -BeLike '*1 location(s) of the tool or of its data are exposed: data folder D:\PRA\data: *S-1-5-32-545 (Utilisateurs). Needs attention.*'
+        $light.Detail | Should -BeLike '*To remove these rights, for example: icacls "D:\PRA\data" /inheritance:d && icacls "D:\PRA\data" /remove:g *S-1-5-32-545*'
+    }
+    It 'is red only when RequireProtectedFolders is on and the folders are exposed (an Apply would refuse), and that light blocks nothing by itself' {
+        $light = Get-Protection (New-ProtectionConfig -Security @{ RequireProtectedFolders = $true }) $script:Exposed
+        $light.Status | Should -BeExactly 'Fail'
+        $light.Ok | Should -BeFalse
+        $light.Detail | Should -BeLike 'Security.RequireProtectedFolders is on and the folders are exposed: an Apply would stop.*An Apply would stop.*'
+        $detect = Get-PcmGuiPrerequisite -Request @{ Edition = 'Core'; Version = '7.6.10'; Modules = $script:Modules; Snapshot = $script:Snapshot; Journal = $script:Journal; Certificate = $script:CertificateOk; Thumbprint = 'AA'; AppId = 'id'
+            ExchangeServer = 'EX01.contoso.com'; Pwsh = $script:Pwsh; Task = [pscustomobject]@{ Found = $false; Text = '' }
+            Protection = @{ Config = (New-ProtectionConfig -Security @{ RequireProtectedFolders = $true }); Root = 'D:\PRA'; Exposure = $script:Exposed } }
+        @($detect.Lights | ForEach-Object { $_.Name }) | Should -Be @('PowerShell 7.6', 'Cloud modules', 'Sign-in: certificate', 'Snapshot', 'Journal', 'Protection', 'Daily Collect')
+        ($detect.Lights | Where-Object { $_.Name -eq 'Protection' }).Status | Should -BeExactly 'Fail'
+        $detect.CanCloudBase | Should -BeTrue
+        $detect.CanCollect | Should -BeTrue
+    }
+    It 'does not colour a finding of the PowerShell folders (warned in the log only), and says that a share cannot be assessed' {
+        $light = Get-Protection (New-ProtectionConfig) $script:ModuleOnly
+        $light.Status | Should -BeExactly 'Info'
+        $light.Detail | Should -BeLike '*1 PowerShell or module location(s) are warned about in the log of a run only.*1 location(s) cannot be assessed from here*'
+    }
+    It 'reads the configuration without regard to letter case (<Protect>)' -ForEach @(@{ Protect = 'keyfile' }, @{ Protect = 'KEYFILE' }, @{ Protect = ' KeyFile ' }) {
+        $config = @{ storage = @{ protect = $Protect; keyfile = (Join-Path $script:KeyDir 'PRIMARY.KEY'); recoverykeyfile = (Join-Path $script:KeyDir 'Recovery.Key') }; security = @{ requireprotectedfolders = $true } }
+        $light = Get-Protection $config
+        $light.Status | Should -BeExactly 'Ok'
+        $light.Detail | Should -BeLike '*Storage.Protect = KeyFile*'
+        $cert = Get-Protection (New-ProtectionConfig -Storage @{ Protect = 'CERTIFICATE'; CertificateThumbprint = $script:PrimaryThumbprint.ToLowerInvariant(); RecoveryCertificateThumbprint = $script:RecoveryThumbprint.ToLowerInvariant() })
+        $cert.Status | Should -BeExactly 'Ok'
+    }
+    It 'only looks whether a key file exists: a file with any content is found, a folder is not a key file, and no file is changed' {
+        $odd = Join-Path $script:KeyDir 'odd.key'
+        [IO.File]::WriteAllText($odd, 'not 32 bytes, not even binary')
+        $stamp = ([IO.FileInfo]::new($odd)).LastWriteTimeUtc
+        $hash = (Get-FileHash -LiteralPath $odd).Hash
+        (Get-Protection (New-ProtectionConfig -Snapshot @{ Authenticate = $true; KeyFile = $odd })).Status | Should -BeExactly 'Ok'
+        ([IO.FileInfo]::new($odd)).LastWriteTimeUtc | Should -Be $stamp
+        (Get-FileHash -LiteralPath $odd).Hash | Should -BeExactly $hash
+        (Get-Protection (New-ProtectionConfig -Snapshot @{ Authenticate = $true; KeyFile = $script:KeyDir })).Status | Should -BeExactly 'Warn'
+        $text = [IO.File]::ReadAllText((Join-Path $script:Root 'module\PRA.Gui.Detect.ps1'))
+        $body = [regex]::Match($text, '(?s)function Get-PcmGuiProtectionLight \{.*?\r?\n\}\r?\n').Value
+        $body | Should -Not -BeNullOrEmpty
+        $body | Should -Not -Match 'ReadAll|Read-PcmAuthKey|Get-Content|Invoke-WebRequest|Invoke-RestMethod|Connect-|Get-Mg|Read-Host|Set-|New-Item|Remove-Item|Out-File'
+    }
+    It 'turns a failure of the detection into an orange light with the reason, and never throws (<Case>)' -ForEach @(
+        @{ Case = 'the certificate lookup fails'; Reason = '*boom of the store*' }
+        @{ Case = 'the exposure answer is not readable'; Reason = '*could not be read*' }
+        @{ Case = 'the tool folder is not known'; Reason = '*the tool folder is not known*' }) {
+        $light = switch ($Case) {
+            'the certificate lookup fails' { Get-Protection (New-ProtectionConfig -Storage $script:CertificateOn) $script:Clean { param($t) throw 'boom of the store' } }
+            'the exposure answer is not readable' { Get-Protection (New-ProtectionConfig) ([pscustomobject]@{ Nothing = 1 }) }
+            default { & $script:Gui { param($c) Get-PcmGuiProtectionLight -Config $c } (New-ProtectionConfig) }
+        }
+        $light.Name | Should -BeExactly 'Protection'
+        $light.Status | Should -BeExactly 'Warn'
+        $light.Detail | Should -BeLike $Reason
+    }
+    It 'reads the folder exposure with the engine function (real answer, no network): the light answers at once and never throws' {
+        $config = $script:State.Config
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        $light = & $script:Gui { param($c, $r) Get-PcmGuiProtectionLight -Config $c -Root $r -Refresh } $config $script:Tool
+        $watch.Stop()
+        $light.Name | Should -BeExactly 'Protection'
+        $light.Status | Should -BeIn @('Ok', 'Info', 'Warn', 'Fail')
+        $light.Detail | Should -BeLike '*Folder permissions (Security.RequireProtectedFolders: *'
+        $watch.Elapsed.TotalSeconds | Should -BeLessThan 30
+    }
+    It 'gives the same answer under fr-FR (SIDs and invariant text: no translated name decides, no culture formats a number)' {
+        $saved = [Threading.Thread]::CurrentThread.CurrentCulture, [Threading.Thread]::CurrentThread.CurrentUICulture
+        try {
+            $fr = [Globalization.CultureInfo]::GetCultureInfo('fr-FR')
+            [Threading.Thread]::CurrentThread.CurrentCulture = $fr; [Threading.Thread]::CurrentThread.CurrentUICulture = $fr
+            $off = Get-Protection (New-ProtectionConfig)
+            $off.Status | Should -BeExactly 'Info'
+            $off.Detail | Should -BeLike 'Optional protections are off.*'
+            $green = Get-Protection (New-ProtectionConfig -Storage $script:CertificateOn -Journal @{ Seal = $true; KeyFile = (Join-Path $script:KeyDir 'seal.key') } -Security @{ RequireProtectedFolders = $true })
+            $green.Status | Should -BeExactly 'Ok'
+            (Get-Protection (New-ProtectionConfig -Storage @{ Protect = 'KeyFile'; KeyFile = $script:Missing; RecoveryKeyFile = $script:Missing })).Status | Should -BeExactly 'Warn'
+            $red = Get-Protection (New-ProtectionConfig -Security @{ RequireProtectedFolders = $true }) $script:Exposed
+            $red.Status | Should -BeExactly 'Fail'
+            $red.Detail | Should -BeLike '*/remove:g *S-1-5-32-545*'
+            $config = $script:State.Config
+            (& $script:Gui { param($c, $r) Get-PcmGuiProtectionLight -Config $c -Root $r -Refresh } $config $script:Tool).Status | Should -BeIn @('Ok', 'Info', 'Warn', 'Fail')
+        } finally { [Threading.Thread]::CurrentThread.CurrentCulture = $saved[0]; [Threading.Thread]::CurrentThread.CurrentUICulture = $saved[1] }
+    }
+    It 'adds the light to the detection only when the request carries a configuration, and the window asks for it with its configuration and its tool folder' {
+        $detect = Get-PcmGuiPrerequisite -Request @{ Edition = 'Core'; Version = '7.6.10'; Modules = $script:Modules; Snapshot = $script:Snapshot; Pwsh = $script:Pwsh; Task = [pscustomobject]@{ Found = $false; Text = '' } }
+        @($detect.Lights | Where-Object { $_.Name -eq 'Protection' }).Count | Should -Be 0
+        $source = [IO.File]::ReadAllText((Join-Path $script:Root 'module\PRA.Gui.psm1'))
+        $source | Should -Match '\$request\.Protection = @\{ Config = \$config; Root = \[string\]\$g\.State\.Root \}'
+        $source | Should -Match "Test-PcmGuiOrdinalIn \`$light\.Name @\('Snapshot', 'Protection'\)"
+    }
+}

@@ -477,6 +477,7 @@ function Invoke-PcmGuiDetection {
         $request.Snapshot = Get-PcmGuiSnapshotInfo -State $g.State
         $request.Journal = [pscustomobject]@{ Path = [string]$config.Store.JournalPath; Exists = [bool]$g.State.JournalExists; Batches = @($g.State.Batches).Count; Error = [string]$g.State.JournalError }
         $request.AcceptedHostTopology = [bool](Get-PcmValue (Get-PcmValue $config 'Security' @{}) 'AcceptedHostTopology' $false)
+        $request.Protection = @{ Config = $config; Root = [string]$g.State.Root }
     }
     if ($Refresh) { $request.Refresh = $true; Stop-PcmGuiProbe }
     $g.Detect = & $g.Probe $request
@@ -668,7 +669,7 @@ function Get-PcmGuiBlocker {
     if (-not (Test-PcmGuiCanCloud)) {
         $reason = ''
         if (Test-PcmGuiNetworkDown) { $net = @($g.Detect.Lights | Where-Object { Test-PcmGuiOrdinal $_.Name $script:GuiNetLight }); $reason = if ($net.Count) { [string]$net[0].Detail } else { 'Microsoft 365 is not reachable from this computer.' } }
-        else { foreach ($light in $g.Detect.Lights) { if ((Test-PcmGuiOrdinal $light.Status 'Fail') -and -not (Test-PcmGuiOrdinal $light.Name 'Snapshot')) { $reason = [string]$light.Detail; break } } }
+        else { foreach ($light in $g.Detect.Lights) { if ((Test-PcmGuiOrdinal $light.Status 'Fail') -and -not (Test-PcmGuiOrdinalIn $light.Name @('Snapshot', 'Protection'))) { $reason = [string]$light.Detail; break } } }
         if (-not $reason) { $reason = 'a prerequisite is missing.' }
         return ('This computer cannot run the cloud actions yet: {0} Fix it on the Setup page, or run this on the cloud admin server.' -f $reason)
     }
