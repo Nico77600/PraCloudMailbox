@@ -1,4 +1,4 @@
-﻿# What this computer can do: the lights of the Setup page (PowerShell, cloud modules, Microsoft 365, sign-in, snapshot, journal, Exchange) and the role
+﻿# What this computer can do: the lights of the Setup page (PowerShell, cloud modules, Microsoft 365, sign-in, snapshot, journal, protection, Exchange) and the role
 # that follows (Collect, cloud actions, both or nothing). Nothing is imported, connected or changed here. Dot-sourced by PRA.Gui.psm1.
 
 $script:GuiM365Hosts = @('login.microsoftonline.com', 'outlook.office365.com')
@@ -67,13 +67,157 @@ function Get-PcmGuiSignInLight {
     return @{ Name = $name; Status = $status; Ok = $true; Detail = $detail }
 }
 
+$script:GuiExposureCache = $null
+$script:GuiProtectionGuide = 'Read more in the Administrator guide, section 7 (Collect), "Protect the snapshot", and in the user guide, "Protect the snapshot".'
+
+function Get-PcmGuiFolderExposure {
+    <# The folder exposure that the engine computes (Get-PcmFolderExposure), read only. The answer is kept for a minute, or until -Refresh. #>
+    param([Parameter(Mandatory)][string]$Root, [Parameter(Mandatory)][hashtable]$Config, [switch]$Refresh)
+    $key = '{0}|{1}' -f $Root, [string](Get-PcmValue $Config '_Path' '')
+    $cache = $script:GuiExposureCache
+    if (-not $Refresh -and $cache -and [string]::Equals([string]$cache.Key, $key, [StringComparison]::OrdinalIgnoreCase) -and ([datetime]::UtcNow - $cache.At).TotalSeconds -lt 60) { return $cache.Answer }
+    $answer = Get-PcmFolderExposure -Root $Root -Config $Config
+    $script:GuiExposureCache = @{ Key = $key; At = [datetime]::UtcNow; Answer = $answer }
+    return $answer
+}
+
+function Format-PcmGuiExposureFinding {
+    <# One exposed location as text: its role and path, then the accounts by SID, with the display name when there is one. #>
+    param([Parameter(Mandatory)]$Finding)
+    $who = @(for ($i = 0; $i -lt @($Finding.Sids).Count; $i++) { '*' + $Finding.Sids[$i] + $(if (@($Finding.Names).Count -gt $i -and $Finding.Names[$i]) { ' (' + $Finding.Names[$i] + ')' } else { '' }) }) -join ', '
+    return ('{0} {1}: {2}' -f $Finding.Role, $Finding.Path, $who)
+}
+
+function Get-PcmGuiProtectionLight {
+    <#
+        The light of the optional protections of the configuration in use, read only: encryption at rest (Storage.Protect), snapshot authentication (Snapshot.Authenticate), journal seal
+        (Journal.Seal), Security.RequireProtectedFolders and the folder permissions the engine computes. Only the presence of a key file or of a certificate is looked at, never its content.
+        Ok when what is on is usable, Info when everything optional is off, Warn when a protection is on without its key or certificate (or folders are exposed while the protection is not
+        required, or the detection failed), Fail only when RequireProtectedFolders is on and the folders are exposed. Returns Name, Status, Ok and Detail; never throws.
+        -Exposure, -FindCertificate (thumbprint to Certificate and Store) are for tests and pictures.
+    #>
+    param([AllowNull()][object]$Config, [string]$Root = '', [AllowNull()][object]$Exposure = $null, [scriptblock]$FindCertificate, [switch]$Refresh)
+    $name = 'Protection'
+    try {
+        $lines = [Collections.Generic.List[string]]::new()
+        $problems = 0
+        $on = 0
+        $find = $FindCertificate
+        $short = { param([string]$Thumbprint) $clean = ($Thumbprint -replace '\s', '').ToUpperInvariant(); if ($clean.Length -gt 12) { $clean.Substring(0, 6) + '...' + $clean.Substring($clean.Length - 4) } else { $clean } }
+        $checkFile = {
+            param([string]$Label, [string]$Path)
+            if (-not $Path) { return @{ Ok = $false; Text = ('{0} is not set' -f $Label) } }
+            $exists = $false
+            try { $exists = [IO.File]::Exists($Path) } catch { $null = $_ }
+            if ($exists) { return @{ Ok = $true; Text = ('{0} found ({1})' -f $Label, $Path) } }
+            return @{ Ok = $false; Text = ('{0} not found ({1})' -f $Label, $Path) }
+        }
+        $checkCertificate = {
+            param([string]$Label, [string]$Thumbprint, [bool]$NeedKey)
+            if (-not $Thumbprint) { return @{ Ok = $false; Text = ('{0} is not set' -f $Label) } }
+            $found = if ($find) { & $find $Thumbprint } else { Find-PcmGuiCertificate -Thumbprint $Thumbprint }
+            if (-not $found) { return @{ Ok = $false; Text = ('{0} {1} not found in Cert:\CurrentUser\My or Cert:\LocalMachine\My' -f $Label, (& $short $Thumbprint)) } }
+            if ($NeedKey) {
+                if (-not [bool]$found.Certificate.HasPrivateKey) { return @{ Ok = $false; Text = ('{0} {1} found without its private key' -f $Label, (& $short $Thumbprint)) } }
+                return @{ Ok = $true; Text = ('{0} {1} found with its private key' -f $Label, (& $short $Thumbprint)) }
+            }
+            return @{ Ok = $true; Text = ('{0} {1} found (its private key stays offline)' -f $Label, (& $short $Thumbprint)) }
+        }
+
+        $storage = Get-PcmValue $Config 'Storage' @{}
+        $mode = ([string](Get-PcmValue $storage 'Protect' 'Off')).Trim()
+        if (-not $mode -or [string]::Equals($mode, 'Off', [StringComparison]::OrdinalIgnoreCase)) {
+            $lines.Add('Encryption at rest (Storage.Protect): off.')
+        } elseif ([string]::Equals($mode, 'KeyFile', [StringComparison]::OrdinalIgnoreCase)) {
+            $on++
+            $primary = & $checkFile 'primary key file' ([string](Get-PcmValue $storage 'KeyFile' ''))
+            $recovery = & $checkFile 'recovery key file' ([string](Get-PcmValue $storage 'RecoveryKeyFile' ''))
+            $bad = -not ($primary.Ok -and $recovery.Ok)
+            if ($bad) { $problems++ }
+            $lines.Add(('Encryption at rest (Storage.Protect = KeyFile): {0}; {1}.{2}' -f $primary.Text, $recovery.Text, $(if ($bad) { ' Needs attention.' } else { '' })))
+        } elseif ([string]::Equals($mode, 'Certificate', [StringComparison]::OrdinalIgnoreCase)) {
+            $on++
+            $primary = & $checkCertificate 'primary certificate' ([string](Get-PcmValue $storage 'CertificateThumbprint' '')) $true
+            $recovery = & $checkCertificate 'recovery certificate' ([string](Get-PcmValue $storage 'RecoveryCertificateThumbprint' '')) $false
+            $bad = -not ($primary.Ok -and $recovery.Ok)
+            if ($bad) { $problems++ }
+            $lines.Add(('Encryption at rest (Storage.Protect = Certificate): {0}; {1}.{2}' -f $primary.Text, $recovery.Text, $(if ($bad) { ' Needs attention.' } else { '' })))
+        } else {
+            $on++; $problems++
+            $lines.Add(('Encryption at rest (Storage.Protect): the value "{0}" is not Off, KeyFile or Certificate. Needs attention.' -f $mode))
+        }
+
+        $snapshot = Get-PcmValue $Config 'Snapshot' @{}
+        $authenticate = [bool](Get-PcmValue $snapshot 'Authenticate' $false)
+        $authRequired = [bool](Get-PcmValue $snapshot 'RequireAuthentication' $false)
+        if ($authenticate -or $authRequired) {
+            $on++
+            $key = & $checkFile 'key file' ([string](Get-PcmValue $snapshot 'KeyFile' ''))
+            if (-not $key.Ok) { $problems++ }
+            $lines.Add(('Snapshot authentication (Snapshot.Authenticate): on{0}; {1}.{2}' -f $(if ($authRequired) { ', required' } else { '' }), $key.Text, $(if (-not $key.Ok) { ' Needs attention.' } else { '' })))
+        } else { $lines.Add('Snapshot authentication (Snapshot.Authenticate): off.') }
+
+        $journal = Get-PcmValue $Config 'Journal' @{}
+        $seal = [bool](Get-PcmValue $journal 'Seal' $false)
+        $sealRequired = [bool](Get-PcmValue $journal 'RequireSeal' $false)
+        if ($seal -or $sealRequired) {
+            $on++
+            $key = & $checkFile 'key file' ([string](Get-PcmValue $journal 'KeyFile' ''))
+            if (-not $key.Ok) { $problems++ }
+            $lines.Add(('Journal seal (Journal.Seal): on{0}; {1}.{2}' -f $(if ($sealRequired) { ', required' } else { '' }), $key.Text, $(if (-not $key.Ok) { ' Needs attention.' } else { '' })))
+        } else { $lines.Add('Journal seal (Journal.Seal): off.') }
+
+        $require = [bool](Get-PcmValue (Get-PcmValue $Config 'Security' @{}) 'RequireProtectedFolders' $false)
+        if ($require) { $on++ }
+        $requireText = if ($require) { 'on' } else { 'off' }
+        $exposureError = ''
+        if ($null -eq $Exposure) {
+            try {
+                if (-not $Root) { throw 'the tool folder is not known' }
+                $Exposure = Get-PcmGuiFolderExposure -Root $Root -Config $Config -Refresh:$Refresh
+            } catch { $exposureError = $_.Exception.Message }
+        }
+        $blocking = 0; $fix = ''
+        if ($exposureError) {
+            $problems++
+            $lines.Add(('Folder permissions (Security.RequireProtectedFolders: {0}): could not be read ({1}). Needs attention.' -f $requireText, $exposureError))
+        } else {
+            $blockingFindings = @($Exposure.Blocking)
+            $blocking = $blockingFindings.Count
+            $others = @($Exposure.Findings).Count - $blocking
+            $notAssessed = @($Exposure.NotAssessed).Count
+            $extra = ''
+            if ($others -gt 0) { $extra += (' {0} PowerShell or module location(s) are warned about in the log of a run only.' -f $others) }
+            if ($notAssessed -gt 0) { $extra += (' {0} location(s) cannot be assessed from here (network share or unreadable permissions).' -f $notAssessed) }
+            if ($blocking -eq 0) {
+                $lines.Add(('Folder permissions (Security.RequireProtectedFolders: {0}): no location of the tool or of its data is exposed.{1}' -f $requireText, $extra))
+            } else {
+                $shown = @($blockingFindings | Select-Object -First 3 | ForEach-Object { Format-PcmGuiExposureFinding $_ }) -join '; '
+                if ($blocking -gt 3) { $shown += ('; and {0} more' -f ($blocking - 3)) }
+                $fix = [string]$blockingFindings[0].Fix
+                if (-not $require) { $problems++ }
+                $lines.Add(('Folder permissions (Security.RequireProtectedFolders: {0}): {1} location(s) of the tool or of its data are exposed: {2}.{3}{4}' -f $requireText, $blocking, $shown, $extra, $(if ($require) { ' An Apply would stop.' } else { ' Needs attention.' })))
+                if ($fix) { $lines.Add(('To remove these rights, for example: {0}' -f $fix)) }
+            }
+        }
+
+        if ($require -and $blocking -gt 0) { $status = 'Fail'; $headline = 'Security.RequireProtectedFolders is on and the folders are exposed: an Apply would stop.' }
+        elseif ($problems -gt 0) { $status = 'Warn'; $headline = 'A protection needs attention.' }
+        elseif ($on -gt 0) { $status = 'Ok'; $headline = 'The protections that are on are usable.' }
+        else { $status = 'Info'; $headline = 'Optional protections are off.' }
+        return @{ Name = $name; Status = $status; Ok = ($status -ne 'Fail'); Detail = ($headline + "`n" + ($lines -join "`n") + "`n" + $script:GuiProtectionGuide) }
+    } catch {
+        return @{ Name = $name; Status = 'Warn'; Ok = $true; Detail = ('The protections could not be read: {0}' -f $_.Exception.Message) + "`n" + $script:GuiProtectionGuide }
+    }
+}
+
 function Get-PcmGuiPrerequisite {
     <#
     .SYNOPSIS
         What this computer can do, from what is installed here: the lights of the Setup page and the capabilities behind them. Microsoft 365 and Exchange are not tested here (the window
         does it in the background, with Add-PcmGuiProbeLight).
     .PARAMETER Request
-        MinExoVersion, AcceptedModuleHash, DisableWam, SignIn, Thumbprint, AppId, Tenant, ExchangeServer, Snapshot (Path, Exists, Id, Taken, AgeHours, MaxAgeDays, Error), Journal (Path, Exists, Batches, Error),
+        MinExoVersion, AcceptedModuleHash, DisableWam, SignIn, Thumbprint, AppId, Tenant, ExchangeServer, Snapshot (Path, Exists, Id, Taken, AgeHours, MaxAgeDays, Error), Journal (Path, Exists, Batches, Error), Protection (Config, Root, and for the tests Exposure, FindCertificate),
         Refresh, and for the tests Edition, Version, Pwsh (the engine of the actions: Ok, Path, Version), Certificate, Modules, Task.
     .OUTPUTS
         Lights (Name, Status Ok/Warn/Fail/NA/Info, Detail), CanCollect (PowerShell 7.6 and Exchange.Server set), CanCloudBase (everything but Microsoft 365).
@@ -130,6 +274,11 @@ function Get-PcmGuiPrerequisite {
         if ($journal.Error) { & $light 'Journal' 'Fail' ('{0} cannot be read: {1}' -f $journal.Path, $journal.Error) }
         elseif (-not $journal.Exists) { & $light 'Journal' 'Ok' ('{0} does not exist yet: the first Convert creates it.' -f $journal.Path) }
         else { & $light 'Journal' 'Ok' ('{0} found. {1}.' -f $journal.Path, $(if ([int]$journal.Batches -eq 1) { '1 batch recorded' } else { '{0} batches recorded' -f [int]$journal.Batches })) }
+    }
+    $protection = & $get 'Protection' $null
+    if ($protection) {
+        $protectionLight = Get-PcmGuiProtectionLight -Config (Get-PcmValue $protection 'Config' $null) -Root ([string](Get-PcmValue $protection 'Root' '')) -Exposure (Get-PcmValue $protection 'Exposure' $null) -FindCertificate (Get-PcmValue $protection 'FindCertificate' $null) -Refresh:$refresh
+        & $light $protectionLight.Name $protectionLight.Status $protectionLight.Detail
     }
     $task = & $get 'Task' $null
     if ($null -eq $task) { $task = Get-PcmGuiCollectTask -Refresh:$refresh }
