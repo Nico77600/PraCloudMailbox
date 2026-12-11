@@ -183,6 +183,12 @@ $script:PcmNativePath = $null
 # Minimum versions of the cloud modules (Exo.MinModuleVersion in the configuration can only raise the Exchange one).
 $script:MinGraphVersion = '2.41.1'
 $script:MinExoVersion = '3.10.1'
+# Files of a Microsoft module that Microsoft publishes unsigned, pinned by SHA-256 for the versions that the tool knows. Key: module name, version and path inside the module folder.
+$script:PcmPinnedModuleFileHash = @{
+    'microsoft.graph.authentication|2.41.1|dependencies\core\microsoft.graph.authentication.loader.dll' = '0A76238CDB6A063C6005ED3E0C608031ADE9D609DC6527D056E5540C4057888E'
+    'microsoft.graph.authentication|2.41.2|dependencies\core\microsoft.graph.authentication.loader.dll' = 'FF5AD3B7E53047D15ECC85B6F78EC6E48B877EA453D537E57658CFD0B5EB9695'
+    'microsoft.graph.authentication|2.42.0|dependencies\core\microsoft.graph.authentication.loader.dll' = '40A453271746C64DC82BB7DB1CBFF66626EE4E64B1052453642855AEDBE44E69'
+}
 $script:TranscriptOwner = $null
 # The window runs the tool in a child process and follows it through this file of events (one JSON object per
 # line); it asks for a stop with the file PRA_STOP_FILE (see Write-PcmEvent, Test-PcmStopRequest).
@@ -479,6 +485,117 @@ function Find-PcmRecord {
     return $null
 }
 
+function Get-PcmPinnedModuleFileHash {
+    <# The SHA-256 that is pinned for a file of a module that Microsoft publishes unsigned, or '' when none is pinned for this version of the module. #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)][string]$Module, [Parameter(Mandatory)][string]$Version, [Parameter(Mandatory)][string]$Relative)
+    $key = (($Module + '|' + $Version + '|' + $Relative)).ToLowerInvariant()
+    if ($script:PcmPinnedModuleFileHash.ContainsKey($key)) { return [string]$script:PcmPinnedModuleFileHash[$key] }
+    return ''
+}
+
+function Get-PcmAcceptedModuleHash {
+    <# The SHA-256 values of Security.AcceptedModuleFileHashes in a configuration (an empty list when the key or the section is missing). #>
+    [CmdletBinding()]
+    [OutputType([string[]])]
+    param([AllowNull()][object]$Config)
+    $security = Get-PcmValue $Config 'Security' @{}
+    $listed = Get-PcmValue $security 'AcceptedModuleFileHashes' @()
+    return [string[]]@(@($listed) | Where-Object { $_ })
+}
+
+function Get-PcmPinnedModuleVersion {
+    <# The versions of a module for which a file that Microsoft publishes unsigned is pinned. #>
+    [CmdletBinding()]
+    [OutputType([string[]])]
+    param([Parameter(Mandatory)][string]$Module)
+    $versions = [Collections.Generic.List[version]]::new()
+    foreach ($key in $script:PcmPinnedModuleFileHash.Keys) {
+        if (-not ([string]$key).StartsWith(($Module + '|'), [StringComparison]::OrdinalIgnoreCase)) { continue }
+        $version = [version](([string]$key).Split('|')[1])
+        if (-not $versions.Contains($version)) { $versions.Add($version) }
+    }
+    $versions.Sort()
+    return [string[]]@(foreach ($version in $versions) { $version.ToString() })
+}
+
+function Get-PcmGraphLoaderFinding {
+    <#
+    .SYNOPSIS
+        Whether the one file that Microsoft publishes unsigned in Microsoft.Graph.Authentication (the loader) is one the tool accepts for this version of the module.
+    .DESCRIPTION
+        Read only. Usable: there is no such file, it carries a valid signature, its SHA-256 is the one pinned for the version, or it is listed in AcceptedHash. A file that cannot be read
+        is not usable (Reason says why), so that an older version can be chosen. Pinned is the SHA-256 that is pinned for the version ('' when none is). The full check of the module
+        (Test-PcmModuleSignature) still runs before anything is imported.
+    #>
+    [CmdletBinding()]
+    param([string]$ModuleBase = '', [string]$Module = 'Microsoft.Graph.Authentication', [Parameter(Mandatory)][string]$Version, [string[]]$AcceptedHash = @())
+    $relative = 'Dependencies\Core\Microsoft.Graph.Authentication.Loader.dll'
+    $answer = [pscustomobject]@{ Usable = $true; Pinned = ''; Relative = $relative; Sha256 = ''; ModuleBase = $ModuleBase; Reason = '' }
+    if (-not $ModuleBase) { return $answer }
+    $file = Join-Path $ModuleBase $relative
+    if (-not [IO.File]::Exists($file)) { return $answer }
+    try { if (Test-PcmSameText ([string](Microsoft.PowerShell.Security\Get-AuthenticodeSignature -LiteralPath $file -ErrorAction Stop).Status) 'Valid') { return $answer } } catch { $null = $_ }
+    try { $answer.Sha256 = ([string](Get-FileHash -LiteralPath $file -Algorithm SHA256 -ErrorAction Stop).Hash).ToUpperInvariant() }
+    catch { $answer.Usable = $false; $answer.Reason = 'its file {0} could not be read ({1}), so the tool cannot check it' -f $relative, $_.Exception.Message; return $answer }
+    $answer.Pinned = Get-PcmPinnedModuleFileHash -Module $Module -Version $Version -Relative $relative
+    $accepted = @(@($AcceptedHash) | Where-Object { Test-PcmSameText $_ $answer.Sha256 }).Count -gt 0
+    $answer.Usable = [bool](($answer.Pinned -and (Test-PcmSameText $answer.Sha256 $answer.Pinned)) -or $accepted)
+    return $answer
+}
+
+function Get-PcmUnsignedFileAdvice {
+    <#
+    .SYNOPSIS
+        What to tell the operator about the unsigned file of a module that the tool does not accept: a version that the tool pins whose file differs (delete a copy that was not installed, or reinstall), a file that cannot be read, or a version that it does not know (install a pinned version, or list the SHA-256 after checking the file).
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)][string]$Module, [Parameter(Mandatory)][string]$Version, [Parameter(Mandatory)][string]$Relative, [string]$Sha256 = '', [string]$Pinned = '', [string]$ModuleBase = '', [string]$Reason = '')
+    $install = { param([string]$Wanted) 'Install-Module {0} -RequiredVersion {1} -Force -Scope CurrentUser' -f $Module, $Wanted }
+    $where = if ($ModuleBase) { ' in ' + $ModuleBase } else { '' }
+    if (-not $Sha256) {
+        return ('{0} {1}{2}: {3}. Check the rights on that folder, or reinstall the module from the PowerShell Gallery and run the same command again: {4}.' -f $Module, $Version, $where, $(if ($Reason) { $Reason } else { 'its file ' + $Relative + ' could not be read, so the tool cannot check it' }), (& $install $Version))
+    }
+    if ($Pinned) {
+        $folder = if ($ModuleBase) { 'the folder ' + $ModuleBase } else { 'that copy' }
+        return ('The file {0} of {1} {2}{3} differs from the one that Microsoft published for this version (its SHA-256 is {4}, the published one is {5}). If you did not install this copy yourself, for example a copy placed earlier in $env:PSModulePath than the installed one, delete {6}: installing the module again does not remove it. Otherwise reinstall the module from the PowerShell Gallery, in a window opened as administrator when it is installed for every user, then run the same command again: {7}.' -f $Relative, $Module, $Version, $where, $Sha256, $Pinned, $folder, (& $install $Version))
+    }
+    $pinnedVersion = @(Get-PcmPinnedModuleVersion -Module $Module)
+    if (-not $pinnedVersion.Count) {
+        return ('The file {0} of {1} {2}{3} is published unsigned and its SHA-256 is {4}, which this version of the tool does not know. After you have checked that this file is the one Microsoft published, add its SHA-256 to Security.AcceptedModuleFileHashes in the configuration file.' -f $Relative, $Module, $Version, $where, $Sha256)
+    }
+    return ('The file {0} of {1} {2}{3} is published unsigned and its SHA-256 is {4}, which this version of the tool does not know. Either install a version of the module that the tool pins ({1} {5}): {6}, or, after you have checked that this file is the one Microsoft published, add its SHA-256 to Security.AcceptedModuleFileHashes in the configuration file.' -f $Relative, $Module, $Version, $where, $Sha256, ($pinnedVersion -join ', '), (& $install ([string]$pinnedVersion[-1])))
+}
+
+function Write-PcmGraphSkippedNotice {
+    <#
+    .SYNOPSIS
+        Says, once per version and folder, that an installed Microsoft Graph version above the one that is used was left out. A pinned version whose file differs from the one Microsoft published is a Warning (shown, counted, in the report) that names the folder and says to delete a copy that was not installed; an unknown version or a file that cannot be read is a Detail line.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Context, [AllowEmptyCollection()][object[]]$Skipped = @(), [Parameter(Mandatory)][string]$UsedVersion)
+    if (-not $Context.ContainsKey('_PcmGraphSkippedNoted')) { $Context['_PcmGraphSkippedNoted'] = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase) }
+    foreach ($item in @($Skipped)) {
+        if ($null -eq $item -or [version][string]$item.Version -le [version]$UsedVersion) { continue }
+        $base = [string](Get-PcmValue $item 'ModuleBase' '')
+        if (-not $Context['_PcmGraphSkippedNoted'].Add(([string]$item.Version + '|' + $base))) { continue }
+        $sha = [string](Get-PcmValue $item 'Sha256' ''); $pinned = [string](Get-PcmValue $item 'Pinned' ''); $reason = [string](Get-PcmValue $item 'Reason' '')
+        $where = if ($base) { ' found in ' + $base } else { '' }
+        if ($pinned -and $sha) {
+            $folder = if ($base) { 'the folder ' + $base } else { 'that copy' }
+            $null = Write-PcmLog -Context $Context -Level Warning -Message ('Microsoft Graph {0}{1} is not used: its file {2} is not the one that Microsoft published for this version (its SHA-256 is {3}, the published one is {4}). If you did not install this copy yourself, for example a copy placed earlier in $env:PSModulePath than the installed one, delete {5}. Microsoft Graph {6} is used instead.' -f $item.Version, $where, $item.Relative, $sha, $pinned, $folder, $UsedVersion)
+        }
+        elseif ($reason) {
+            $null = Write-PcmLog -Context $Context -Level Detail -Message ('Microsoft Graph {0}{1} is not used: {2}. Microsoft Graph {3} is used instead.' -f $item.Version, $where, $reason, $UsedVersion)
+        }
+        else {
+            $null = Write-PcmLog -Context $Context -Level Detail -Message ('Microsoft Graph {0} is installed but not used: the file {1} of Microsoft.Graph.Authentication {0} is not known to this version of the tool (SHA-256 {2}); Microsoft Graph {3} is used instead.' -f $item.Version, $item.Relative, $sha, $UsedVersion)
+        }
+    }
+}
+
 function Get-PcmCloudModuleReport {
     <#
     .SYNOPSIS
@@ -494,11 +611,13 @@ function Get-PcmCloudModuleReport {
         The installed modules (Get-Module -ListAvailable); read here when not given.
     .PARAMETER Loaded
         The Microsoft Graph modules already loaded in this session (Get-Module); read here when not given.
+    .PARAMETER AcceptedHash
+        Security.AcceptedModuleFileHashes: the SHA-256 values of the unsigned loader file of Microsoft.Graph.Authentication that the operator accepts besides the pinned ones.
     .OUTPUTS
-        Ok, Messages (one per problem), Graph (Ok, Version, Message) and Exo (Ok, Version, Message).
+        Ok, Messages (one per problem), Graph (Ok, Version, Message, Skipped) and Exo (Ok, Version, Message). The Graph version is the highest installed one whose unsigned loader is pinned or accepted; the versions left out are in Skipped.
     #>
     [CmdletBinding()]
-    param([string]$MinGraph = $script:MinGraphVersion, [string]$MinExo = $script:MinExoVersion, [object[]]$Available, [object[]]$Loaded)
+    param([string]$MinGraph = $script:MinGraphVersion, [string]$MinExo = $script:MinExoVersion, [object[]]$Available, [object[]]$Loaded, [string[]]$AcceptedHash = @())
     if (-not $PSBoundParameters.ContainsKey('Available')) {
         $Available = @(Get-Module -ListAvailable -Name 'Microsoft.Graph.Authentication', 'ExchangeOnlineManagement' -SkipEditionCheck -ErrorAction SilentlyContinue)
     }
@@ -527,7 +646,7 @@ function Get-PcmCloudModuleReport {
         if ($null -eq $module -or -not ([string]$module.Name).StartsWith('Microsoft.Graph', [StringComparison]::OrdinalIgnoreCase)) { continue }
         if (-not $loadedVersions.Contains([version]$module.Version)) { $loadedVersions.Add([version]$module.Version) }
     }
-    $graph = [ordered]@{ Ok = $false; Version = ''; Message = '' }
+    $graph = [ordered]@{ Ok = $false; Version = ''; Message = ''; Skipped = @() }
     if ($loadedVersions.Count -gt 1) {
         $graph.Message = 'Microsoft Graph: several versions are loaded in this PowerShell session ({0}). Close this window and start the tool in a new PowerShell 7 window.' -f (& $texts $loadedVersions)
     }
@@ -535,7 +654,23 @@ function Get-PcmCloudModuleReport {
         $graph.Message = 'Microsoft Graph {0} is already loaded in this PowerShell session, but the tool needs version {1} or later. Close this window, update the module with: {2} ({3}), then start the tool in a new PowerShell 7 window.' -f $loadedVersions[0], $MinGraph, $graphCommand, $scopeHint
     }
     elseif ($loadedVersions.Count -eq 1) { $graph.Ok = $true; $graph.Version = $loadedVersions[0].ToString() }
-    elseif ($recent.Count) { $graph.Ok = $true; $graph.Version = $recent[0].ToString() }
+    elseif ($recent.Count) {
+        # The highest version that the tool can use: its unsigned loader is pinned or accepted by the operator. A higher version that is not is skipped, and said.
+        $skipped = [Collections.Generic.List[object]]::new()
+        $usable = $null
+        foreach ($version in $recent) {
+            $authModule = @(@($Available) | Where-Object { $null -ne $_ -and (Test-PcmSameText ([string]$_.Name) 'Microsoft.Graph.Authentication') -and [version]$_.Version -eq $version }) | Select-Object -First 1
+            $finding = Get-PcmGraphLoaderFinding -ModuleBase ([string](Get-PcmValue $authModule 'ModuleBase' '')) -Version $version.ToString() -AcceptedHash @($AcceptedHash)
+            if ($finding.Usable) { $usable = $version; break }
+            $skipped.Add([pscustomobject]@{ Version = $version.ToString(); Relative = $finding.Relative; Sha256 = $finding.Sha256; Pinned = $finding.Pinned; ModuleBase = $finding.ModuleBase; Reason = $finding.Reason })
+        }
+        $graph.Skipped = @($skipped.ToArray())
+        if ($null -ne $usable) { $graph.Ok = $true; $graph.Version = $usable.ToString() }
+        else {
+            $first = $skipped[0]
+            $graph.Message = 'Microsoft Graph: ' + (Get-PcmUnsignedFileAdvice -Module 'Microsoft.Graph.Authentication' -Version $first.Version -Relative $first.Relative -Sha256 $first.Sha256 -Pinned $first.Pinned -ModuleBase $first.ModuleBase -Reason $first.Reason) + $(if ($skipped.Count -gt 1) { ' ({0} other installed version(s) have the same problem: {1}.)' -f ($skipped.Count - 1), (($skipped | Select-Object -Skip 1 | ForEach-Object { $_.Version }) -join ', ') } else { '' })
+        }
+    }
     else {
         $graph.Message = 'Microsoft.Graph.Authentication: {0}; the tool needs version {1} or later. Run: {2} ({3}).' -f $(if ($auth.Count) { 'found ' + (& $texts $auth) } else { 'not installed' }), $MinGraph, $graphCommand, $scopeHint
     }
@@ -841,6 +976,17 @@ function ConvertTo-PcmSafeText {
     return $clean
 }
 
+function ConvertTo-PcmBatchArgument {
+    <# A batch ID as the value of -Batch in a command to copy. Bare only when PowerShell reads it back as the same text (a hexadecimal word that starts with a letter), otherwise a single-quoted literal. #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([AllowEmptyString()][string]$Value)
+    if ($Value -match '^[a-fA-F][0-9a-fA-F]*\z') { return $Value }
+    $escaped = $Value.Replace("'", "''")
+    foreach ($code in @(0x2018, 0x2019, 0x201A, 0x201B)) { $quote = [string][char]$code; $escaped = $escaped.Replace($quote, $quote + $quote) }
+    return "'" + $escaped + "'"
+}
+
 function Get-PcmRecoverWaveSize {
     <# Shared mailboxes rolled back together by Recover: Recover.WaveSize, or Licensing.Shared.Parallel when it is absent, empty or 0. #>
     param([Parameter(Mandatory)][object]$Config)
@@ -1115,7 +1261,7 @@ function Get-PcmDefaultConfiguration {
         Storage = @{ Protect='Off'; KeyFile=''; RecoveryKeyFile=''; CertificateThumbprint=''; RecoveryCertificateThumbprint='' }
         Cleanup = @{ MinGenerations=10; MinDays=90 }
         Cloud = @{ TenantId=''; Organization=''; AppId=''; CertificateThumbprint=''; DefaultUsageLocation=''; SignIn='Certificate'; UserPrincipalName='' }
-        Exo = @{ MinModuleVersion='3.10.1' }
+        Exo = @{ MinModuleVersion='3.10.1'; DisableWAM=$false }
         Polling = @{ IntervalSeconds=20; MailboxTimeoutMinutes=30; SyncTimeoutMinutes=30; HoldTimeoutMinutes=30; CallTimeoutMinutes=5 }
         Licensing = @{
             Users = @{ Mode='Group'; GroupId=''; SkuPartNumber='' }
@@ -1125,7 +1271,7 @@ function Get-PcmDefaultConfiguration {
         Retention = @{ TagAttribute='CustomAttribute1'; TagValue='Converted'; HoldPolicy=''; HoldPolicyLimit=1000 }
         Resources = @{ LicensingGroupId=''; OnPremisesRoutingDomain=''; OnPremisesReady=$false; AllowUnprotectedDeletion=$false; Parallel=100 }
         EntraConnect = @{ Mode='Remoting'; Server=''; ScriptPath=''; CredentialPath=''; MinVersion='2.5.76.0' }
-        Security = @{ AcceptedHostTopology=$false; TypedConsents=$false; RequireProtectedFolders=$false; AcceptedWriterSids=@() }
+        Security = @{ AcceptedHostTopology=$false; TypedConsents=$false; RequireProtectedFolders=$false; AcceptedWriterSids=@(); AcceptedModuleFileHashes=@() }
         Logging = @{ Folder='.\logs'; TimestampOffset=$false; WindowsEvents='Off' }
         Report = @{ Enabled=$true; Folder='.\reports' }
         Console = @{ NetworkProbes='Auto' }
@@ -1478,6 +1624,10 @@ function Import-PcmConfiguration {
         if (-not (@($acceptedSids | Where-Object { Test-PcmSameText $_ $sid }).Count)) { $acceptedSids.Add($sid) }
     }
     $config.Security.AcceptedWriterSids = $acceptedSids.ToArray()
+    $config.Security.AcceptedModuleFileHashes = [string[]]@(foreach ($acceptedHash in @($config.Security.AcceptedModuleFileHashes)) {
+            if ($acceptedHash -isnot [string] -or $acceptedHash.Trim() -notmatch '^[0-9A-Fa-f]{64}\z') { throw 'Configuration: Security.AcceptedModuleFileHashes must be a list of SHA-256 values (64 hexadecimal characters).' }
+            $acceptedHash.Trim().ToUpperInvariant()
+        })
     $winEvents = Resolve-PcmOfficialValue ([string]$config.Logging.WindowsEvents) @('Off', 'Auto')
     if (-not $winEvents) { throw 'Configuration: Logging.WindowsEvents must be Off or Auto.' }
     $config.Logging.WindowsEvents = $winEvents
@@ -1981,13 +2131,15 @@ function Read-PcmGlobalReportData {
 function ConvertTo-PcmCsvCell {
     <#
     .SYNOPSIS
-        Neutralises a spreadsheet formula in one text cell: a value that starts with = + - @ TAB or CR gets a leading
-        apostrophe (the rule of the CSV export of the HTML report). Values that do not start so are unchanged.
+        Makes one text cell safe to open and to print: every control character (ESC, bell, backspace, line breaks, the C1 range) and the bidirectional marks become a visible <0xNN> placeholder, as in the console and the log,
+        and a value that starts with = + - @ TAB or CR gets a leading apostrophe (the rule of the CSV export of the HTML report) so that a spreadsheet does not run it as a formula.
     #>
     [CmdletBinding()]
     [OutputType([string])]
     param([AllowNull()][AllowEmptyString()][string]$Value)
-    if ($null -ne $Value -and $Value -match '^(?:[=+\-@\t\r]|[\s\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]+[=+\-@])') { return "'" + $Value }
+    if ($null -eq $Value) { return $Value }
+    $Value = ConvertTo-PcmSafeText $Value 0
+    if ($Value -match '^(?:[=+\-@\t\r]|[\s\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]+[=+\-@])') { return "'" + $Value }
     return $Value
 }
 
@@ -2003,6 +2155,19 @@ function ConvertTo-PcmCsvRow {
         $copy[$property.Name] = if ($property.Value -is [string]) { ConvertTo-PcmCsvCell $property.Value } else { $property.Value }
     }
     return [pscustomobject]$copy
+}
+
+function Write-PcmConsoleNotice {
+    <# Writes one line to the screen of the console of this process (CONOUT$) even when the standard streams are redirected, as in the engine child of the window, whose own console would otherwise stay blank. A process without a console writes nothing. #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][AllowEmptyString()][string]$Text)
+    try {
+        $stream = [IO.File]::Open('CONOUT$', [IO.FileMode]::Open, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
+        try {
+            $bytes = [Text.Encoding]::UTF8.GetBytes($Text + "`r`n")
+            $stream.Write($bytes, 0, $bytes.Length); $stream.Flush()
+        } finally { $stream.Dispose() }
+    } catch { Write-Verbose ('No console to write to: ' + $_.Exception.Message) }
 }
 
 function Read-PcmCsvText {
@@ -3045,7 +3210,7 @@ function Write-PcmApplyEnded {
 }
 #endregion
 
-Export-ModuleMember -Function ConvertFrom-PcmJson, Get-PcmValue, Format-PcmDuration, Add-PcmIssue, Write-PcmLog, Write-PcmItem, Write-PcmProgress, Get-PcmDurationEstimate, Get-PcmRecoverWaveSize, ConvertTo-PcmSafeText,
+Export-ModuleMember -Function ConvertFrom-PcmJson, ConvertTo-PcmBatchArgument, Get-PcmAcceptedModuleHash, Get-PcmUnsignedFileAdvice, Write-PcmGraphSkippedNotice, Get-PcmPinnedModuleFileHash, Write-PcmConsoleNotice, Get-PcmValue, Format-PcmDuration, Add-PcmIssue, Write-PcmLog, Write-PcmItem, Write-PcmProgress, Get-PcmDurationEstimate, Get-PcmRecoverWaveSize, ConvertTo-PcmSafeText,
     Write-PcmBanner, Write-PcmStep, Write-PcmPlan, Write-PcmStepState, Write-PcmStepCount, Write-PcmSummary, Write-PcmHost, Resolve-PcmPath, Import-PcmConfiguration, Get-PcmConfigurationWarning, Initialize-PcmAudit, Get-PcmOutcome, Complete-PcmRun,
     Write-PcmEvent, Test-PcmStopRequest, Request-PcmOperator, Get-PcmOperatorIdentity, Get-PcmToolVersion, Get-PcmEngineReport, Test-PcmSameText, Get-PcmDistinctText, Resolve-PcmOfficialValue, Get-PcmCloudModuleReport,
     Get-PcmReportHtml, Write-PcmReportHtml, Read-PcmReportData, Read-PcmGlobalReportData, ConvertTo-PcmHtmlText, Get-PcmGlobalModel, Write-PcmGlobalReport, Write-PcmGlobalReportHtml, Write-PcmGlobalReportCsv, Write-PcmGlobalEventsCsv, Format-PcmUtcText,

@@ -629,6 +629,217 @@ function Get-PcmHostTopologyWarning {
     return "This computer is joined to Active Directory and holds the private key of the cloud application certificate (Cloud.CertificateThumbprint): a compromise of the on-premises domain can reach this certificate before a disaster. Recommended topology: run Collect on a domain-joined host and keep the cloud application certificate on a separate, non-domain-joined cloud admin server (or import it only during a disaster). Set Security.AcceptedHostTopology = `$true in the configuration file to silence this warning."
 }
 
+function Get-PcmFileSignatureFact {
+    <# What the module check needs from the signature of one file: Status (the name of the enumeration: Valid, NotSigned, HashMismatch...), Signer (the simple name of the signer certificate) and Root (the thumbprint of the root certificate of its chain). Read with the signature cmdlet of Microsoft.PowerShell.Security; the chain is built without a revocation check, only to find its root (the trust itself is the Valid status). #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Path)
+    $status = 'Unknown'; $signer = ''; $root = ''
+    try {
+        $signature = Microsoft.PowerShell.Security\Get-AuthenticodeSignature -LiteralPath $Path -ErrorAction Stop
+        $status = [string]$signature.Status
+        $certificate = $signature.SignerCertificate
+        if ($null -ne $certificate) {
+            $signer = $certificate.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
+            $chain = New-Object Security.Cryptography.X509Certificates.X509Chain
+            try {
+                $chain.ChainPolicy.RevocationMode = [Security.Cryptography.X509Certificates.X509RevocationMode]::NoCheck
+                [void]$chain.Build($certificate)
+                if ($chain.ChainElements.Count) { $root = [string]$chain.ChainElements[$chain.ChainElements.Count - 1].Certificate.Thumbprint }
+            }
+            finally { $chain.Dispose() }
+        }
+    }
+    catch { $status = 'Unreadable' }
+    return [pscustomobject]@{ Status = $status; Signer = [string]$signer; Root = $root }
+}
+
+function Test-PcmModuleSignature {
+    <# Checks the files of a module folder (ExchangeOnlineManagement, Microsoft.Graph.Authentication) that PowerShell 7 runs or loads: every script and data file (.psd1, .psm1, .ps1, .ps1xml) and every .dll outside the reference assemblies (a folder named ref), the .NET Framework copies (a folder named netFramework, or Dependencies\Desktop) that only Windows PowerShell loads. Each must have a Valid signature whose certificate chain ends at a Microsoft root certificate (the thumbprints of the Microsoft root certificate authorities of 2010 and 2011, the ECC roots of 2017 and 2018 and the identity verification root of 2020). Two files are accepted on another ground, each by its name and in its place: Newtonsoft.Json.dll signed by the .NET Foundation (the name of its certificate is read as data), and Dependencies\Core\Microsoft.Graph.Authentication.Loader.dll, which Microsoft publishes unsigned and whose SHA-256 must be the one pinned for the version of the module (Get-PcmPinnedModuleFileHash) or one listed in Security.AcceptedModuleFileHashes (-AcceptedHash). The answer also lists such files that it refuses (UnknownFiles: Relative, Sha256). Returns Ok, Checked (the number of files) and Problems (the first ones, 'relative path: status'). #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$ModuleBase, [string]$Module = '', [string]$Version = '', [string[]]$AcceptedHash = @())
+    $unknown = [Collections.Generic.List[object]]::new()
+    $roots = @('3B1EFD3A66EA28B16697394703A72CA340A05BD5', '8F43288AD272F3103B6FB1428485EA3014C0BCFE', '999A64C37FF47D9FAB95F14769891460EEC4C3C5', '06F1AA330B927B753A40E68CDF22E34BCBEF3352', 'F40042E2E5F7E8EF8189FED15519AECE42C3BFA2')
+    $problems = [Collections.Generic.List[string]]::new()
+    $checked = 0
+    $base = [IO.Path]::GetFullPath($ModuleBase).TrimEnd('\')
+    foreach ($file in [IO.Directory]::EnumerateFiles($base, '*', [IO.SearchOption]::AllDirectories)) {
+        $extension = [IO.Path]::GetExtension($file)
+        $isScript = $false
+        foreach ($known in @('.psd1', '.psm1', '.ps1', '.ps1xml')) { if ($extension.Equals($known, [StringComparison]::OrdinalIgnoreCase)) { $isScript = $true } }
+        $relative = $file.Substring($base.Length).TrimStart('\')
+        if (-not $isScript) {
+            if (-not $extension.Equals('.dll', [StringComparison]::OrdinalIgnoreCase)) { continue }
+            $segments = $relative.Split('\')
+            $skip = $false
+            for ($index = 0; $index -lt $segments.Count - 1; $index++) {
+                if ($segments[$index].Equals('ref', [StringComparison]::OrdinalIgnoreCase) -or $segments[$index].Equals('netFramework', [StringComparison]::OrdinalIgnoreCase)) { $skip = $true }
+                if ($index -gt 0 -and $segments[$index].Equals('Desktop', [StringComparison]::OrdinalIgnoreCase) -and $segments[$index - 1].Equals('Dependencies', [StringComparison]::OrdinalIgnoreCase)) { $skip = $true }
+            }
+            if ($skip) { continue }
+        }
+        $checked++
+        $fact = Get-PcmFileSignatureFact -Path $file
+        $valid = Test-PcmSameText ([string]$fact.Status) 'Valid'
+        $trusted = $valid -and (@($roots | Where-Object { Test-PcmSameText $_ ([string]$fact.Root) }).Count -gt 0)
+        if (-not $trusted -and $valid -and (Test-PcmSameText ([IO.Path]::GetFileName($file)) 'Newtonsoft.Json.dll') -and (Test-PcmSameText ([string]$fact.Signer) 'Json.NET (.NET Foundation)')) { $trusted = $true }
+        if (-not $trusted -and (Test-PcmSameText ([string]$fact.Status) 'NotSigned') -and (Test-PcmSameText $relative 'Dependencies\Core\Microsoft.Graph.Authentication.Loader.dll')) {
+            # Published unsigned: accepted only when its SHA-256 is the one pinned for this version of the module, or one that the operator accepted.
+            $hash = ''
+            try { $hash = [string](Get-FileHash -LiteralPath $file -Algorithm SHA256 -ErrorAction Stop).Hash } catch { $hash = '' }
+            $pinned = if ($Module -and $Version) { Get-PcmPinnedModuleFileHash -Module $Module -Version $Version -Relative $relative } else { '' }
+            $listed = $hash -and (@(@($AcceptedHash) | Where-Object { Test-PcmSameText $_ $hash }).Count -gt 0)
+            if ($hash -and (($pinned -and (Test-PcmSameText $hash $pinned)) -or $listed)) { $trusted = $true }
+            elseif ($hash) { $unknown.Add([pscustomobject]@{ Relative = $relative; Sha256 = $hash.ToUpperInvariant() }) }
+        }
+        if (-not $trusted) { $problems.Add(('{0}: {1}' -f $relative, $(if ($valid) { 'signed by a publisher that is not Microsoft' } else { [string]$fact.Status }))) }
+    }
+    return [pscustomobject]@{ Ok = ($problems.Count -eq 0 -and $checked -gt 0); Checked = $checked; Problems = @($problems | Select-Object -First 5); ProblemCount = $problems.Count; UnknownFiles = @($unknown.ToArray()) }
+}
+
+function Get-PcmModuleCandidate {
+    <# The installed copies of a module (Get-Module -ListAvailable), in the order in which PowerShell 7 finds them in the module path. #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Name)
+    return @(Get-Module -ListAvailable -Name $Name -SkipEditionCheck -ErrorAction SilentlyContinue)
+}
+
+function Get-PcmVerifiedModule {
+    <# The copy of a module that the tool may import by its full path: the highest installed version at -MinimumVersion or later, or exactly -RequiredVersion, and when several folders hold that version, the first one in the module path (the one that PowerShell would import by name). All the files of that folder must have a valid Microsoft signature (see Test-PcmModuleSignature). The answer is kept for the run. A module that is missing or not validly signed stops the run with an error and Next steps, before anything is imported or sent to Microsoft 365: a copy of the same name and version placed earlier in the module path, in a folder that a user can write to, would otherwise run inside the tool. #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Context, [Parameter(Mandatory)][string]$Name, [version]$MinimumVersion, [version]$RequiredVersion)
+    $pickKey = ('{0}|{1}|{2}' -f $Name, $MinimumVersion, $RequiredVersion).ToLowerInvariant()
+    if (-not $Context.ContainsKey('ModulePicked')) { $Context['ModulePicked'] = @{} }
+    if ($Context['ModulePicked'].ContainsKey($pickKey)) { return $Context['ModulePicked'][$pickKey] }
+    $pick = $null
+    foreach ($candidate in @(Get-PcmModuleCandidate -Name $Name)) {
+        $version = [version]$candidate.Version
+        if ($null -ne $RequiredVersion) { if ($version -eq [version]$RequiredVersion) { $pick = $candidate; break } }
+        elseif ($version -ge $MinimumVersion -and ($null -eq $pick -or $version -gt [version]$pick.Version)) { $pick = $candidate }
+    }
+    $install = if ($null -ne $RequiredVersion) { 'Install-Module {0} -RequiredVersion {1} -Force -Scope AllUsers' -f $Name, $RequiredVersion } else { 'Install-Module {0} -MinimumVersion {1} -Force -Scope AllUsers' -f $Name, $MinimumVersion }
+    if ($null -eq $pick) {
+        $wanted = if ($null -ne $RequiredVersion) { [string]$RequiredVersion } else { '{0} or later' -f $MinimumVersion }
+        $Context['NextSteps'] = @(('Install {0} {1} from the PowerShell Gallery (the tool never installs modules): {2}, in a window opened as administrator, then run the same command again.' -f $Name, $wanted, $install))
+        $Context['NextOnFailure'] = $true
+        $Context['ModuleAdvice'] = @($Context['NextSteps'])
+        throw ('{0} {1} is not installed, and the tool checks the signature of a module before it imports it. No sign-in or call was made with it.' -f $Name, $wanted)
+    }
+    $module = $pick
+    $key = ([string]$module.Path).ToLowerInvariant()
+    if (-not $Context.ContainsKey('ModuleVerified')) { $Context['ModuleVerified'] = @{} }
+    if (-not $Context['ModuleVerified'].ContainsKey($key)) { $Context['ModuleVerified'][$key] = Test-PcmModuleSignature -ModuleBase ([string]$module.ModuleBase) -Module $Name -Version ([string]$module.Version) -AcceptedHash @(Get-PcmAcceptedModuleHash -Config (Get-PcmValue $Context 'Config' @{})) }
+    $check = $Context['ModuleVerified'][$key]
+    if (-not $check.Ok) {
+        $Context['NextSteps'] = @(('Install the module again from the PowerShell Gallery and do not edit its files: {0}, in a window opened as administrator. If the folder named in the error is a copy that you did not install (one that sits earlier in the module path than the installed copy), delete it; the folders that PowerShell searches are listed by $env:PSModulePath. Then run the same command again.' -f $install),
+            'If a file of Microsoft is reported as not valid only because this computer does not trust the Microsoft root certificates, fix that first: the tool cannot judge a module that Windows does not trust.')
+        $unknownFiles = @($check.UnknownFiles)
+        if ($unknownFiles.Count) {
+            $unknownFile = $unknownFiles[0]
+            $Context['NextSteps'] = @($Context['NextSteps']) + @(Get-PcmUnsignedFileAdvice -Module $Name -Version ([string]$module.Version) -Relative $unknownFile.Relative -Sha256 $unknownFile.Sha256 -Pinned (Get-PcmPinnedModuleFileHash -Module $Name -Version ([string]$module.Version) -Relative $unknownFile.Relative) -ModuleBase ([string]$module.ModuleBase))
+        }
+        $Context['NextOnFailure'] = $true
+        $Context['ModuleAdvice'] = @($Context['NextSteps'])
+        throw ('{0} {1} ({2}) is not validly signed by Microsoft: {3} problem(s) in {4} file(s), first: {5}. The tool imports only a module whose files it has checked itself, so that a copy of the same name and version placed earlier in the module path cannot run in it. The module was not imported and no sign-in or call was made with it.' -f $Name, $module.Version, [string]$module.ModuleBase, $check.ProblemCount, $check.Checked, (@($check.Problems) -join '; '))
+    }
+    $answer = [pscustomobject]@{ Name = $Name; ManifestPath = [string]$module.Path; ModuleBase = [string]$module.ModuleBase; Version = [string]$module.Version; MinimumVersion = $(if ($null -ne $MinimumVersion) { [string]$MinimumVersion } else { '' }) }
+    $Context['ModulePicked'][$pickKey] = $answer
+    return $answer
+}
+
+function Get-PcmExoVerifiedModule {
+    <# The ExchangeOnlineManagement that this run may import by its full path: the highest installed version at Exo.MinModuleVersion or later, whose files have been checked (see Get-PcmVerifiedModule). #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Context)
+    $exo = Get-PcmValue $Context.Config 'Exo' @{}
+    $minimum = [version][string](Get-PcmValue $exo 'MinModuleVersion' $script:MinExoVersion)
+    if ($minimum -lt [version]$script:MinExoVersion) { $minimum = [version]$script:MinExoVersion }
+    return (Get-PcmVerifiedModule -Context $Context -Name 'ExchangeOnlineManagement' -MinimumVersion $minimum)
+}
+
+function Import-PcmVerifiedModule {
+    <# Imports a module returned by Get-PcmVerifiedModule by its full manifest path and refuses to go on when the module that is loaded is not that folder (or when another copy of the same name is loaded too). #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$Module)
+    Import-Module -Name ([string]$Module.ManifestPath) -ErrorAction Stop
+    $loaded = @(Get-Module -Name ([string]$Module.Name))
+    if ($loaded.Count -ne 1 -or -not (Test-PcmSameText ([string]$loaded[0].ModuleBase) ([string]$Module.ModuleBase))) {
+        throw ('The {0} module that is loaded is not the one that the tool checked ({1}). Close this window and start the tool in a new PowerShell 7 window.' -f $Module.Name, $Module.ModuleBase)
+    }
+}
+
+function Import-PcmGraphModule {
+    <# Takes the highest Microsoft.Graph.Authentication version that the tool can use (its unsigned loader is pinned or accepted), says which higher versions it leaves out, imports the checked copy of that version by its full path and puts back a Graph sign-in option that an earlier cut-short sign-in left changed. #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Context)
+    $minimumExo = [string](Get-PcmValue (Get-PcmValue $Context.Config 'Exo' @{}) 'MinModuleVersion' $script:MinExoVersion)
+    $modules = Get-PcmCloudModuleReport -MinExo $minimumExo -AcceptedHash @(Get-PcmAcceptedModuleHash -Config $Context.Config)
+    if (-not $modules.Graph.Ok) { throw $modules.Graph.Message }
+    $graphVersion = [version]$modules.Graph.Version
+    $skipped = Get-PcmValue $modules.Graph 'Skipped' @()
+    Write-PcmGraphSkippedNotice -Context $Context -Skipped @($skipped) -UsedVersion $graphVersion.ToString()
+    Import-PcmVerifiedModule -Module (Get-PcmVerifiedModule -Context $Context -Name 'Microsoft.Graph.Authentication' -RequiredVersion $graphVersion)
+    Restore-PcmGraphOption -Context $Context
+}
+
+function Get-PcmGraphOptionMarkerPath {
+    <# The file that keeps the value of the Microsoft Graph option DisableLoginByWAM from before a sign-in of this tool, next to the file of the option itself (the .mg folder of the profile of the user; GraphOptionFolder of the context puts it elsewhere). #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([hashtable]$Context = @{})
+    $folder = [string](Get-PcmValue $Context 'GraphOptionFolder' '')
+    if (-not $folder) { $folder = Join-Path ([Environment]::GetFolderPath('UserProfile')) '.mg' }
+    return (Join-Path $folder 'pcm-graphoption-restore.json')
+}
+
+function Write-PcmGraphOptionMarker {
+    <# Keeps the value to put back, before the option is changed: a console window that is closed during the sign-in never runs the code that puts it back. A failure is a Detail line, never a stop. #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Context, [Parameter(Mandatory)][bool]$Previous)
+    $path = Get-PcmGraphOptionMarkerPath -Context $Context
+    try {
+        $null = New-Item -ItemType Directory -Path (Split-Path $path -Parent) -Force -ErrorAction Stop
+        [IO.File]::WriteAllText($path, ([ordered]@{ Previous = $Previous } | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding($false)))
+    }
+    catch { $null = Write-PcmLog -Context $Context -Message ('The value of the Microsoft Graph option DisableLoginByWAM could not be kept before the sign-in ({0}): if this window is closed during the sign-in, put the option back with Set-MgGraphOption -DisableLoginByWAM ${1}.' -f $_.Exception.Message, $Previous) -Level Detail }
+}
+
+function Remove-PcmGraphOptionMarker {
+    <# Deletes the marker once the option is back to its value. #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Context)
+    try { [IO.File]::Delete((Get-PcmGraphOptionMarkerPath -Context $Context)) } catch { $null = $_ }
+}
+
+function Restore-PcmGraphOption {
+    <# A marker exists only when a sign-in of this tool is cut short before it puts the Microsoft Graph option DisableLoginByWAM back: the option goes back to the value that the marker keeps, then the marker is deleted. #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Context)
+    $path = Get-PcmGraphOptionMarkerPath -Context $Context
+    if (-not [IO.File]::Exists($path)) { return }
+    $previous = $null
+    try { $previous = (Get-PcmValue ([IO.File]::ReadAllText($path) | ConvertFrom-PcmJson) 'Previous' $null) } catch { $previous = $null }
+    if ($previous -isnot [bool]) {
+        Remove-PcmGraphOptionMarker -Context $Context
+        $null = Write-PcmLog -Context $Context -Message ('The file {0} did not hold the value of the Microsoft Graph option DisableLoginByWAM: it was deleted and the option was left as it is.' -f $path) -Level Detail
+        return
+    }
+    try {
+        Set-MgGraphOption -DisableLoginByWAM $previous
+        Remove-PcmGraphOptionMarker -Context $Context
+        $null = Write-PcmLog -Context $Context -Message ('The Microsoft Graph option DisableLoginByWAM was put back to {0}: an earlier sign-in of this tool was cut short before it could do it.' -f $previous) -Level Detail
+    }
+    catch { $null = Write-PcmLog -Context $Context -Message ('The Microsoft Graph option DisableLoginByWAM could not be put back to {0} from {1}: {2}' -f $previous, $path, $_.Exception.Message) -Level Detail }
+}
+
+function Show-PcmSignInNotice {
+    <# Tells the person where an interactive sign-in is waiting: one line in the console of the engine that the window started in its own console (PCM_OWN_CONSOLE; its standard streams are redirected, so nothing else would show there). #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Service, [Parameter(Mandatory)][bool]$Browser)
+    if ([string]$env:PCM_OWN_CONSOLE -ne '1') { return }
+    if ($Browser) { Write-PcmConsoleNotice ('{0} sign-in: complete it on the Microsoft page that opens in your browser (Exo.DisableWAM = $true). This window waits for you; close it to cancel the run.' -f $Service) }
+    else { Write-PcmConsoleNotice ('{0} sign-in: a Microsoft sign-in window may open and can be hidden behind other windows: look for it in the taskbar. Exo.DisableWAM = $true signs in through the browser instead. This window waits for you; close it to cancel the run.' -f $Service) }
+}
+
 function Connect-PcmCloud {
     <#
     .SYNOPSIS
@@ -647,7 +858,9 @@ function Connect-PcmCloud {
     Write-PcmCertificateWarning -Context $Context -Thumbprint ([string]$cloud.CertificateThumbprint)
     if ($certificate.NotAfter -lt (Get-Date).AddDays(30)) { $Context['CertificateWarning'] = "The certificate expires on $($certificate.NotAfter.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture))." }
     if ($Context['Approval'] -isnot [scriptblock]) { throw 'The run gives no approval for its changes: it cannot sign in to the cloud. Nothing was done.' }
-    Import-Module Microsoft.Graph.Authentication -MinimumVersion $script:MinGraphVersion -ErrorAction Stop
+    # The Exchange Online module is checked before anything is signed in to, so that a refused copy stops the run before the Graph sign-in too.
+    $exoModule = Get-PcmExoVerifiedModule -Context $Context
+    Import-PcmGraphModule -Context $Context
     try {
         Set-PcmWriteApproval -Approval $Context['Approval']
         Start-PcmCallGuard -Context $Context
@@ -656,7 +869,7 @@ function Connect-PcmCloud {
         Enter-PcmCall -Call 'Connect-MgGraph'
         try { Connect-MgGraph -ClientId $cloud.AppId -TenantId $cloud.TenantId -CertificateThumbprint $cloud.CertificateThumbprint -ContextScope Process -NoWelcome -ErrorAction Stop } finally { Exit-PcmCall }
         Assert-PcmGraphTransport
-        Import-Module ExchangeOnlineManagement -MinimumVersion ([string](Get-PcmValue (Get-PcmValue $Context.Config 'Exo' @{}) 'MinModuleVersion' $script:MinExoVersion)) -ErrorAction Stop
+        Import-PcmVerifiedModule -Module $exoModule
         Assert-PcmNoExoSession
         Enter-PcmCall -Call 'Connect-ExchangeOnline'
         try {
@@ -702,25 +915,55 @@ function Connect-PcmCloudInteractive {
         throw 'Cloud.SignIn = Interactive needs a window where you can sign in, and this PowerShell was started with -NonInteractive. Open PowerShell 7 normally (without -NonInteractive) and run the same command again.'
     }
     if ($Context['Approval'] -isnot [scriptblock]) { throw 'The run gives no approval for its changes: it cannot sign in to the cloud. Nothing was done.' }
-    Import-Module Microsoft.Graph.Authentication -MinimumVersion $script:MinGraphVersion -ErrorAction Stop
+    # Exo.DisableWAM is the one opt-in for the browser sign-in: Exchange Online gets -DisableWAM, Microsoft Graph gets its own option.
+    $disableWam = Get-PcmValue (Get-PcmValue $Context.Config 'Exo' @{}) 'DisableWAM' $false
+    if ($disableWam -isnot [bool]) { throw 'Exo.DisableWAM must be $true or $false.' }
+    # The Exchange Online module is checked before anything is signed in to, so that a refused copy stops the run before the Graph sign-in too.
+    $exoModule = Get-PcmExoVerifiedModule -Context $Context
+    Import-PcmGraphModule -Context $Context
     try {
         Set-PcmWriteApproval -Approval $Context['Approval']
         Start-PcmCallGuard -Context $Context
         Initialize-PcmGraphTransport -Context $Context
         $Context['GraphConnected'] = $true
-        if (Get-Command Set-MgGraphOption -ErrorAction SilentlyContinue) { try { $null = Set-MgGraphOption -EnableLoginByWAM $true -ErrorAction Stop } catch { $null = $_ } }
         $scopes = @(Get-PcmDelegatedScope -Config $Context.Config)
         # A person answers the sign-in window: its limit is longer than the one of a call.
         $signInSeconds = [Math]::Max((Get-PcmCallTimeoutSecond -Config $Context.Config), $script:CallGuardInteractiveSeconds)
+        # The Graph option is kept by the module in the profile of the user: it is read, set for this sign-in only, and put back after it.
+        $wamChanged = $false; $wamPrevious = $false
+        $wamPrevious = [bool](Get-PcmValue (Get-MgGraphOption) 'DisableLoginByWAM' $false)
+        $wamWanted = $disableWam
+        if ([bool]$wamPrevious -ne [bool]$disableWam) {
+            # A marker that is still there keeps the value of an earlier sign-in that could not be put back: it is never overwritten, and the option is left as it is for this run.
+            $markerPath = Get-PcmGraphOptionMarkerPath -Context $Context
+            if ([IO.File]::Exists($markerPath)) {
+                $wamWanted = $wamPrevious
+                $null = Write-PcmLog -Context $Context -Level Detail -Message ('The Microsoft Graph option DisableLoginByWAM is left as it is for this sign-in: the file {0} still keeps the value to put back from an earlier sign-in, and it is not overwritten. Delete it, or put the option back with Set-MgGraphOption -DisableLoginByWAM, once you have checked the value.' -f $markerPath)
+            }
+            else { Write-PcmGraphOptionMarker -Context $Context -Previous $wamPrevious; Set-MgGraphOption -DisableLoginByWAM $disableWam; $wamChanged = $true }
+        }
+        Show-PcmSignInNotice -Service 'Microsoft Graph' -Browser $wamWanted
         Enter-PcmCall -Call 'Connect-MgGraph' -Seconds $signInSeconds
-        try { Connect-MgGraph -Scopes $scopes -TenantId $cloud.TenantId -ContextScope Process -NoWelcome -ErrorAction Stop } finally { Exit-PcmCall }
+        try { Connect-MgGraph -Scopes $scopes -TenantId $cloud.TenantId -ContextScope Process -NoWelcome -ErrorAction Stop }
+        finally {
+            Exit-PcmCall
+            if ($wamChanged) {
+                try { Set-MgGraphOption -DisableLoginByWAM $wamPrevious; Remove-PcmGraphOptionMarker -Context $Context }
+                catch { $null = Write-PcmLog -Context $Context -Message ('The Microsoft Graph option DisableLoginByWAM could not be put back to {0} (it is kept in the .mg folder of your profile): {1}' -f $wamPrevious, $_.Exception.Message) -Level Warning }
+            }
+        }
         Assert-PcmGraphTransport
         $account = [string](Get-PcmValue (Get-MgContext) 'Account' '')
-        Import-Module ExchangeOnlineManagement -MinimumVersion ([string](Get-PcmValue (Get-PcmValue $Context.Config 'Exo' @{}) 'MinModuleVersion' $script:MinExoVersion)) -ErrorAction Stop
+        Import-PcmVerifiedModule -Module $exoModule
         $connect = @{ ShowBanner = $false; CommandName = @(Get-PcmExoCommandName -Context $Context); ErrorAction = 'Stop' }
         $hint = if ([string]$cloud['UserPrincipalName']) { [string]$cloud['UserPrincipalName'] } else { $account }
         if ($hint) { $connect.UserPrincipalName = $hint }
+        if ($disableWam) {
+            if (-not (Get-Command Connect-ExchangeOnline -ErrorAction Stop).Parameters.ContainsKey('DisableWAM')) { throw 'Exo.DisableWAM is not supported by this ExchangeOnlineManagement.' }
+            $connect.DisableWAM = $true
+        }
         Assert-PcmNoExoSession
+        Show-PcmSignInNotice -Service 'Exchange Online' -Browser $disableWam
         Enter-PcmCall -Call 'Connect-ExchangeOnline' -Seconds $signInSeconds
         try { Connect-ExchangeOnline @connect } finally { Exit-PcmCall; Save-PcmExoConnectionId -Context $Context }
         $Context['ExoConnected'] = $true
@@ -2012,6 +2255,40 @@ function Test-PcmRecipientNotFound {
     return ([string]$ErrorRecord.FullyQualifiedErrorId -cmatch '(?:^|,)(?:Microsoft\.Exchange\.Configuration\.Tasks\.)?ManagementObjectNotFoundException(?:,|$)|\[FailureCategory=Cmdlet-ManagementObjectNotFoundException\]')
 }
 
+function Test-PcmCloudX500Value {
+    <# True for the X500 address of a cloud mailbox as it is written on premises (X500:<LegacyExchangeDN>): the X500 type, an X.500 DN that starts with /o=, at most 2048 characters, no control character. #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param([AllowNull()][AllowEmptyString()][string]$Value)
+    if ([string]::IsNullOrEmpty($Value) -or $Value.Length -gt 2048) { return $false }
+    if (-not $Value.StartsWith('X500:/o=', [StringComparison]::OrdinalIgnoreCase) -or $Value.Length -le 8) { return $false }
+    foreach ($character in $Value.ToCharArray()) { if ([char]::IsControl($character)) { return $false } }
+    return $true
+}
+
+function Get-PcmCloudLegacyDn {
+    <#
+    .SYNOPSIS
+        The X500 address (X500:<LegacyExchangeDN>) of the cloud mailbox of a shared mailbox whose identity was deleted: read from the inactive mailbox, read only.
+    .DESCRIPTION
+        Best effort: a mailbox that cannot be read, that is not unique or whose DN is not an X.500 DN of a bounded length gives an empty X500 and a Note, never an error.
+        X500 is the value to add to the proxy addresses of the object on premises.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$MailboxGuid)
+    $answer = [pscustomobject]@{ X500 = ''; Note = '' }
+    $parsed = [guid]::Empty
+    if (-not [guid]::TryParse($MailboxGuid, [ref]$parsed) -or $parsed -eq [guid]::Empty) { $answer.Note = 'the cloud mailbox GUID is not known'; return $answer }
+    try {
+        $mailboxes = @(Get-Mailbox -InactiveMailboxOnly -Identity $parsed.ToString() -ErrorAction Stop)
+        if ($mailboxes.Count -ne 1) { $answer.Note = 'the inactive mailbox is not unique'; return $answer }
+        $candidate = 'X500:' + [string](Get-PcmValue $mailboxes[0] 'LegacyExchangeDN' '')
+        if (Test-PcmCloudX500Value $candidate) { $answer.X500 = $candidate } else { $answer.Note = 'the LegacyExchangeDN of the inactive mailbox is not an X.500 address' }
+    }
+    catch { $answer.Note = ([string]$_.Exception.Message -replace '[\r\n]+', ' ') }
+    return $answer
+}
+
 function Get-PcmLegacyRecipient {
     [CmdletBinding()]
     param([Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$LegacyDN)
@@ -2029,6 +2306,30 @@ function Get-PcmLegacyRecipient {
             throw 'Resource legacy identity lookup returned a non-exact recipient; absence is not verified.'
         }
         $recipient
+    }
+}
+
+function Get-PcmRecipientByQuotedKey {
+    <#
+    .SYNOPSIS
+        The Exchange Online recipients that carry a resource key (smtp:address or alias:name) whose value holds an apostrophe. Read through the identity, never through a filter (the filter of the REST cmdlets refuses a quote);
+        what the identity returns is compared whole with the key, the letter case ignored, so that only a recipient that really carries the key is kept. An absent recipient is an empty answer.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Key)
+    if ($Key.StartsWith('x500:')) { return @(Get-PcmLegacyRecipient -LegacyDN $Key.Substring(5)) }
+    $identity = ''
+    if ($Key.StartsWith('smtp:')) { $identity = $Key.Substring(5) }
+    elseif ($Key.StartsWith('alias:')) { $identity = $Key.Substring(6) }
+    else { throw ('Resource key {0} holds an apostrophe and its type cannot be read without a filter; absence is not verified.' -f $Key) }
+    if ([string]::IsNullOrWhiteSpace($identity) -or $identity -match '[\x00-\x1f]') { throw 'Resource key is empty or holds a control character; absence is not verified.' }
+    $found = [System.Collections.Generic.List[object]]::new()
+    try { Get-Recipient -Identity $identity -IncludeSoftDeletedRecipients -ErrorAction Stop | ForEach-Object { $found.Add($_) } }
+    catch { if ($found.Count -or -not (Test-PcmRecipientNotFound -ErrorRecord $_)) { throw } }
+    foreach ($recipient in $found) {
+        $candidate = @(('smtp:' + [string](Get-PcmValue $recipient 'PrimarySmtpAddress' '')), ('alias:' + [string](Get-PcmValue $recipient 'Alias' ''))) +
+            @((Get-PcmValue $recipient 'EmailAddresses' @()) | ForEach-Object { [string]$_ })
+        if (@($candidate | Where-Object { Test-PcmSameText $_ $Key }).Count) { $recipient }
     }
 }
 
@@ -2100,6 +2401,11 @@ function Get-PcmResourceInventory {
     $filters = [System.Collections.Generic.List[string]]::new()
     $clauses = [System.Collections.Generic.List[string]]::new()
     foreach ($key in $keys) {
+        # The REST cmdlets of Exchange Online refuse a quote inside the value of a -Filter, doubled or not: a key that holds an apostrophe is read through an identity below, never through a filter.
+        if ($key.Contains("'")) {
+            if ($key.StartsWith('x500:') -and [string]::IsNullOrWhiteSpace($key.Substring(5))) { throw 'Resource legacy identity is empty; absence is not verified.' }
+            continue
+        }
         $predicates = if ($key.StartsWith('alias:')) {
             "(Alias -eq '{0}')" -f $key.Substring(6).Replace("'", "''")
         } else {
@@ -2117,7 +2423,8 @@ function Get-PcmResourceInventory {
         }
     }
     if ($clauses.Count) { $filters.Add(($clauses -join ' -or ')) }
-    if (-not $filters.Count) { throw 'Resource inventory has no selected keys; absence is not verified.' }
+    $quotedKeys = @($keys | Where-Object { $_.Contains("'") })
+    if (-not $filters.Count -and -not $quotedKeys.Count) { throw 'Resource inventory has no selected keys; absence is not verified.' }
     $immutableIds = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($record in $Records) {
         $immutableId = [string](Get-PcmValue $record 'immutable_id' '')
@@ -2137,7 +2444,16 @@ function Get-PcmResourceInventory {
             $recipients.Add($recipient)
         }
     }
-    foreach ($key in @($keys | Where-Object { $_.StartsWith('x500:') })) {
+    foreach ($key in $quotedKeys) {
+        foreach ($recipient in @(Get-PcmRecipientByQuotedKey -Key $key)) {
+            $identity = [string](Get-PcmValue $recipient 'Guid' '')
+            if (-not $identity) { $identity = [string](Get-PcmValue $recipient 'ExternalDirectoryObjectId' '') }
+            if ($identity -and $seen.ContainsKey($identity)) { continue }
+            if ($identity) { $seen[$identity] = $true }
+            $recipients.Add($recipient)
+        }
+    }
+    foreach ($key in @($keys | Where-Object { $_.StartsWith('x500:') -and -not $_.Contains("'") })) {
         foreach ($recipient in @(Get-PcmLegacyRecipient -LegacyDN $key.Substring(5))) {
             $identity = [string](Get-PcmValue $recipient 'Guid' '')
             if (-not $identity) { $identity = [string](Get-PcmValue $recipient 'ExternalDirectoryObjectId' '') }
@@ -2518,7 +2834,13 @@ function Get-PcmResourceCloudRoomList {
             }
         } else { $groups = @(Get-DistributionGroup -Identity ([string]$Intent.cloudGuid) -ErrorAction Stop) }
     } else {
-        $groups = @(Get-DistributionGroup -Filter ("PrimarySmtpAddress -eq '{0}'" -f ([string]$List.PrimarySmtpAddress).Replace("'", "''")) -ResultSize Unlimited -ErrorAction Stop)
+        $listAddress = [string]$List.PrimarySmtpAddress
+        if ($listAddress.Contains("'")) {
+            # The filter of the REST cmdlets refuses a quote: the group is read through its identity and its whole address is compared, the letter case ignored.
+            try { $groups = @(Get-DistributionGroup -Identity $listAddress -ErrorAction Stop | Where-Object { Test-PcmSameText ([string](Get-PcmValue $_ 'PrimarySmtpAddress' '')) $listAddress }) }
+            catch { if (Test-PcmRecipientNotFound -ErrorRecord $_) { $groups = @() } else { throw } }
+        }
+        else { $groups = @(Get-DistributionGroup -Filter ("PrimarySmtpAddress -eq '{0}'" -f $listAddress) -ResultSize Unlimited -ErrorAction Stop) }
     }
     if ($groups.Count -eq 0) {
         if ($Intent -and $Intent.cloudGuid) { throw 'Journal-owned room list is missing; never replace its identity.' }
@@ -3552,7 +3874,7 @@ function Invoke-PcmEntraConnect {
             } catch {
                 if ($_.Exception.Message -match 'PCM-ENTRA-BUSY') {
                     $batch = [string](Get-PcmValue $Context 'ConvertBatchId' '')
-                    throw ('Entra Connect is busy with another synchronization cycle: wait for it to finish, then run Recover -Batch {0} again.' -f $(if ($batch) { $batch } else { '<id>' }))
+                    throw ('Entra Connect is busy with another synchronization cycle: wait for it to finish, then run Recover -Batch {0} again.' -f $(if ($batch) { ConvertTo-PcmBatchArgument $batch } else { '<id>' }))
                 }
                 throw
             }
@@ -3768,7 +4090,7 @@ Export-ModuleMember -Function Get-PcmRunningPipeline, Get-PcmCallTimeout, Get-Pc
     Test-PcmSharedGrant, Test-PcmBatchExpectation, Get-PcmDelegatedScope, Test-PcmNonInteractiveProcess, Test-PcmGroupReadRole, Get-PcmAdminRole, Get-PcmRoleNeed, Test-PcmAdminRole, Find-PcmEntraGroup, Get-PcmEntraGroupMember, Get-PcmExoCommandName,
     Test-PcmNativeResource, Get-PcmResourceIntent, Get-PcmResourceProtectionMode, Assert-PcmUnprotectedResource, Assert-PcmResourceOrganizationUnheld, Test-PcmUnprotectedResourceDeleted, Get-PcmUnprotectedRecoverCollisions, Get-PcmUnprotectedDeletionProgress, Assert-PcmUnprotectedDeletionRepeatable, Get-PcmResourceAddresses, Get-PcmResourceInventory, Get-PcmResourceCollisions,
     Get-PcmOwnedResource, Read-PcmResourceSettings, Test-PcmResourceConfigurationReadiness, Get-PcmResourceGroup, Test-PcmResourceLicence, Set-PcmResourceProvisioningDisabled, Set-PcmResourceConfiguration, Enable-PcmResourceBooking, Set-PcmResourceRoomListMembership, Get-PcmResourceRoute,
-    Get-PcmResourceKeys, ConvertTo-PcmRoomListRecord, Get-PcmResourceCloudRoomList, Test-PcmRoomListCreationReadiness, Set-PcmRoomListConfiguration,
+    Get-PcmResourceKeys, Get-PcmCloudLegacyDn, ConvertTo-PcmRoomListRecord, Get-PcmResourceCloudRoomList, Test-PcmRoomListCreationReadiness, Set-PcmRoomListConfiguration,
     Get-PcmMailboxPlanId, Get-PcmFreeUnit, Get-PcmSkuSpelling, Get-PcmSharedUnitCount, Test-PcmTenantReadiness, Get-PcmCloudState, Get-PcmReadiness, Get-PcmTrusteeFinding,
     Get-PcmCloudStateSet, Get-PcmExoStateSet, Get-PcmSyncBehaviorSet, Invoke-PcmGraphBatch, Get-PcmGraphUserSet, Test-PcmEntraGuid, Get-PcmAnchorUserSet, Get-PcmAnchorFinding, ConvertFrom-PcmMailboxLocation, Test-PcmNetworkFailure,
     Wait-PcmCondition, Get-PcmExoState, Get-PcmPostSyncDifference, Set-PcmSourceOfAuthority, Get-PcmSourceOfAuthority, Set-PcmUsageLocation, Set-PcmGroupMember,

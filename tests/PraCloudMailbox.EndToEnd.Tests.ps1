@@ -2345,7 +2345,7 @@ Describe 'Convert and Recover end to end (fake tenant)' -Skip:($PSVersionTable.P
         $journal = Get-E2EJournal $context.BatchId
         $journal.Batch.status | Should -Be 'Complete'
         @($journal.Items | ForEach-Object { $_.status }) | Should -Be @('Done', 'Done', 'Done')
-        $context.NextSteps -join ' ' | Should -Match "Recover -Batch $($context.BatchId)"
+        $context.NextSteps -join ' ' | Should -Match "Recover -Batch '?$($context.BatchId)"
     }
 
     It 'retries the temporary licence refused just after the usageLocation change' {
@@ -2460,8 +2460,8 @@ Describe 'Convert and Recover end to end (fake tenant)' -Skip:($PSVersionTable.P
         { Invoke-PcmConvert } | Should -Throw "*alice@contoso.com is already converted by Convert batch ${convertBatch}: nothing was changed*"
         $context.NoChangeMade | Should -BeTrue
         $context.NextOnFailure | Should -BeTrue
-        ($context.NextSteps -join ' ') | Should -Match "-Action Convert -Mode Apply -Batch $convertBatch"
-        ($context.NextSteps -join ' ') | Should -Match "-Action Recover -Batch $convertBatch"
+        ($context.NextSteps -join ' ') | Should -Match "-Action Convert -Mode Apply -Batch '?$convertBatch"
+        ($context.NextSteps -join ' ') | Should -Match "-Action Recover -Batch '?$convertBatch"
         @($global:PraFake.Calls).Count | Should -Be $calls
         Close-E2E
 
@@ -2998,7 +2998,7 @@ Describe 'Convert and Recover end to end (fake tenant)' -Skip:($PSVersionTable.P
         (Get-E2ERow 'compta@contoso.com').FinalStatus | Should -Be 'Error'
         (Get-E2ERow 'rh@contoso.com').FinalStatus | Should -Be 'Error'
         (Get-E2ERow 'rh@contoso.com').Detail | Should -Match 'Licensing\.Shared\.KeepFree'
-        (Get-E2ERow 'rh@contoso.com').Detail | Should -Match "Convert -Batch $($context.BatchId)"
+        (Get-E2ERow 'rh@contoso.com').Detail | Should -Match "Convert -Batch '?$($context.BatchId)"
         $rh.CloudManaged | Should -BeFalse
         @($global:PraFake.Calls | Where-Object { $_ -match "rh@|$($rh.Id)" }) | Should -BeNullOrEmpty
     }
@@ -3284,7 +3284,7 @@ Describe 'Convert and Recover end to end (fake tenant)' -Skip:($PSVersionTable.P
             $bob.CloudManaged | Should -BeFalse
             @($global:PraFake.Calls | Where-Object { $_ -match 'Set-MailUser bob@|assignLicense' }) | Should -BeNullOrEmpty
             (Get-E2EJournal $convert).Batch.status | Should -Be 'Partial'
-            $context.NextSteps -join ' ' | Should -Match "Convert -Mode Apply -Batch $convert"
+            $context.NextSteps -join ' ' | Should -Match "Convert -Mode Apply -Batch '?$convert"
             Close-E2E
 
             Remove-Item -LiteralPath $stop
@@ -3717,7 +3717,7 @@ Describe 'Convert and Recover end to end (fake tenant)' -Skip:($PSVersionTable.P
         (Get-E2ERow 'compta@contoso.com').Detail | Should -Match 'permissions of the snapshot present'
         $global:PraFake.Calls.Count | Should -Be $calls
         $context.NextSteps[0] | Should -Match "Every object of batch $convert is provisioned"
-        $context.NextSteps[1] | Should -Match "-Action Recover -Batch $convert$"
+        $context.NextSteps[1] | Should -Match "-Action Recover -Batch '?$convert'?$"
         $context.BatchId | Should -Be $convert
     }
     It 'reports an object that is not provisioned yet, then waits for it with the Polling settings (no -Once) and sees it provisioned' -Tag 'FollowUp' {
@@ -3734,7 +3734,7 @@ Describe 'Convert and Recover end to end (fake tenant)' -Skip:($PSVersionTable.P
         (Get-E2ERow 'alice@contoso.com').Detail | Should -Match 'expected Provisioned: no cloud mailbox yet \(Exchange Online shows MailUser\)'
         (Get-E2ERow 'bob@contoso.com').FinalStatus | Should -Be 'Success'
         $context.NextSteps[0] | Should -Match '1 object\(s\) are not provisioned yet'
-        $context.NextSteps[1] | Should -Match "-Action Check -Batch $convert -Expect Provisioned -Once$|-Action Check -Batch $convert -Expect Provisioned$"
+        $context.NextSteps[1] | Should -Match "-Action Check -Batch '?$convert'? -Expect Provisioned -Once$|-Action Check -Batch '?$convert'? -Expect Provisioned$"
         $context.NextSteps[1] | Should -Not -Match '-Once'
         @($context.FollowUp | Where-Object { -not $_.Met }).Count | Should -Be 1
         Close-E2E
@@ -3767,7 +3767,7 @@ Describe 'Convert and Recover end to end (fake tenant)' -Skip:($PSVersionTable.P
             Start-E2E -Action Check -Batch $given -Expect deprovisioned -Once
             Invoke-PcmCheckBatch
             @($context.Rows | ForEach-Object { $_.FinalStatus } | Sort-Object -Unique) | Should -Be @('Success') -Because (($context.Rows | ForEach-Object { $_.Detail }) -join ' | ')
-            $context.NextSteps[1] | Should -Match "-Action Check -Batch $given -Expect Retained( -Once)?$"
+            $context.NextSteps[1] | Should -Match "-Action Check -Batch '?$given'? -Expect Retained( -Once)?$"
             Close-E2E
             Start-E2E -Action Check -Batch $given -Expect RETAINED -Once
             Invoke-PcmCheckBatch

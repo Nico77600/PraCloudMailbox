@@ -29,7 +29,7 @@
     # Functions called by Invoke-PraCloudMailbox.ps1, the window and the other modules. The other functions stay internal.
     FunctionsToExport     = @(
         # Console, log, configuration, reports and shared helpers (PRA.Common)
-        'ConvertFrom-PcmJson', 'Get-PcmValue', 'Format-PcmDuration', 'Add-PcmIssue', 'Write-PcmLog', 'Write-PcmItem', 'Write-PcmProgress', 'Get-PcmDurationEstimate', 'Get-PcmRecoverWaveSize', 'ConvertTo-PcmSafeText',
+        'ConvertFrom-PcmJson', 'ConvertTo-PcmBatchArgument', 'Get-PcmAcceptedModuleHash', 'Get-PcmUnsignedFileAdvice', 'Write-PcmGraphSkippedNotice', 'Get-PcmPinnedModuleFileHash', 'Write-PcmConsoleNotice', 'Get-PcmValue', 'Format-PcmDuration', 'Add-PcmIssue', 'Write-PcmLog', 'Write-PcmItem', 'Write-PcmProgress', 'Get-PcmDurationEstimate', 'Get-PcmRecoverWaveSize', 'ConvertTo-PcmSafeText',
         'Write-PcmBanner', 'Write-PcmStep', 'Write-PcmPlan', 'Write-PcmStepState', 'Write-PcmStepCount', 'Write-PcmSummary', 'Write-PcmHost', 'Resolve-PcmPath',
         'Import-PcmConfiguration', 'Get-PcmConfigurationWarning', 'Initialize-PcmAudit', 'Get-PcmOutcome', 'Complete-PcmRun', 'Write-PcmEvent', 'Test-PcmStopRequest', 'Request-PcmOperator',
         'Get-PcmOperatorIdentity', 'Get-PcmToolVersion', 'Get-PcmEngineReport', 'Test-PcmSameText', 'Get-PcmDistinctText', 'Resolve-PcmOfficialValue', 'Get-PcmCloudModuleReport', 'Get-PcmReportHtml', 'Write-PcmReportHtml',

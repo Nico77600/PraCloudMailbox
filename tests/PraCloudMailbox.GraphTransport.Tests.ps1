@@ -33,6 +33,9 @@ Describe 'Graph transport lifecycle (offline context model)' {
         $global:PraFakeGraphRequest.MaxRetry = 3
         $context = @{ Config = @{ Cloud = @{ TenantId = 'synthetic'; Organization = 'synthetic'; AppId = 'synthetic'; CertificateThumbprint = '12345678' }; Scope = @{} }
             Approval = { param($Target, $Operation) $true } }
+        Mock Get-PcmCloudModuleReport -ModuleName PRA.Cloud { [pscustomobject]@{ Ok = $true; Messages = @(); Graph = [pscustomobject]@{ Ok = $true; Version = '2.41.1'; Message = ''; Skipped = @() }; Exo = [pscustomobject]@{ Ok = $true; Version = '3.10.1'; Message = '' } } }
+        Mock Get-PcmVerifiedModule -ModuleName PRA.Cloud { [pscustomobject]@{ Name = $Name; ManifestPath = ('C:\Modules\' + $Name + '.psd1'); ModuleBase = ('C:\Modules\' + $Name); Version = '2.41.1'; MinimumVersion = '' } }
+        Mock Import-PcmVerifiedModule -ModuleName PRA.Cloud { }
         Mock Import-Module -ModuleName PRA.Cloud { }
         Mock Get-ChildItem -ModuleName PRA.Cloud { [pscustomobject]@{ HasPrivateKey = $true; NotAfter = (Get-Date).AddYears(1) } }
         Reset-PraFakeExoSession

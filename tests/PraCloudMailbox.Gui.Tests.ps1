@@ -113,11 +113,11 @@ Describe 'Console: the request and the command line of a run' {
         @{ Name = 'a scope and a limit'; Request = @{ Action = 'Convert'; Scope = 'SharedOnly'; MaxObjects = 200 }; Expected = '-Scope SharedOnly -MaxObjects 200' }
         @{ Name = 'a snapshot'; Request = @{ Action = 'Check'; Snapshot = 40 }; Expected = '-Snapshot 40' }
         @{ Name = 'a group lookup'; Request = @{ Action = 'Check'; Group = 'PRA-Wave1'; ResolveOnly = $true }; Expected = '-Group PRA-Wave1 -ResolveOnly' }
-        @{ Name = 'a follow-up'; Request = @{ Action = 'Check'; Batch = '1a2b3c4d'; Expect = 'retained'; Once = $true }; Expected = '-Batch 1a2b3c4d -Expect Retained -Once' }) {
-        param($Name, $Request, $Expected)
+        @{ Name = 'a follow-up'; Request = @{ Action = 'Check'; Batch = '1a2b3c4d'; Expect = 'retained'; Once = $true }; Expected = '-Batch 1a2b3c4d -Expect Retained -Once'; Shown = "-Batch '1a2b3c4d' -Expect Retained -Once" }) {
+        param($Name, $Request, $Expected, $Shown = $Expected)
         $command = Get-PcmGuiCommand -Root 'C:\PRA' -ConfigPath 'C:\PRA\config\PraCloudMailbox.config.psd1' -Request (New-PcmGuiRequest @Request) -Engine 'pwsh.exe'
         ($command.Tokens -join ' ') | Should -BeLike "*$Expected*"
-        $command.Display | Should -BeLike "*$Expected*"
+        $command.Display | Should -BeLike "*$Shown*"
     }
     It 'never uses -NonInteractive (the interactive sign-in needs its window), runs the script of the tool folder and adds -Force only for an Apply' {
         $preview = Get-PcmGuiCommand -Root 'C:\PRA' -ConfigPath 'C:\PRA\config\PraCloudMailbox.config.psd1' -Request (New-PcmGuiRequest -Action Convert -Group 'g') -Engine 'pwsh.exe'
@@ -812,7 +812,7 @@ Done $o
         $script:Wave.stopped | Should -BeTrue
         $script:Wave.pill | Should -Be 'Stopped as asked'
         $script:Wave.continueVisible | Should -Be 'Visible'
-        $script:Wave.continueCmd | Should -BeLike '*-Action Recover*-Batch 1a2b3c4d*'
+        $script:Wave.continueCmd | Should -BeLike "*-Action Recover*-Batch '1a2b3c4d'*"
     }
 }
 
@@ -1475,7 +1475,7 @@ Done $o
     It 'asks the engine for the batch with the CSV file of the wave, never for the whole batch' {
         $script:Continue.requestCsv | Should -BeLike '*wave-1a2b3c4d-*.csv'
         @($script:Continue.waveIds) | Should -Be @($script:Continue.expected)
-        $script:Continue.preview | Should -BeLike '*-Action Recover*-Batch 1a2b3c4d -CsvPath*'
+        $script:Continue.preview | Should -BeLike "*-Action Recover*-Batch '1a2b3c4d' -CsvPath*"
         $script:Continue.engine.Action | Should -Be 'Recover'
         $script:Continue.engine.Batch | Should -Be '1a2b3c4d'
         $script:Continue.engine.Csv | Should -BeTrue

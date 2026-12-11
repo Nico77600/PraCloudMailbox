@@ -305,6 +305,9 @@ Describe 'Interactive sign-in of an administrator' {
         & (Get-Module PRA.Cloud) { $script:GraphRequestOwner = $null; $script:GraphTransportReady = $false }
         $global:PraFakeGraphRequest.MaxRetry = 3
         $script:captured = @{}
+        Mock Get-PcmCloudModuleReport -ModuleName PRA.Cloud { [pscustomobject]@{ Ok = $true; Messages = @(); Graph = [pscustomobject]@{ Ok = $true; Version = '2.41.1'; Message = ''; Skipped = @() }; Exo = [pscustomobject]@{ Ok = $true; Version = '3.10.1'; Message = '' } } }
+        Mock Get-PcmVerifiedModule -ModuleName PRA.Cloud { [pscustomobject]@{ Name = $Name; ManifestPath = ('C:\Modules\' + $Name + '.psd1'); ModuleBase = ('C:\Modules\' + $Name); Version = '2.41.1'; MinimumVersion = '' } }
+        Mock Import-PcmVerifiedModule -ModuleName PRA.Cloud { }
         Mock Import-Module -ModuleName PRA.Cloud { }
         Mock Test-PcmNonInteractiveProcess -ModuleName PRA.Cloud { $false }
         Mock Connect-MgGraph -ModuleName PRA.Cloud {

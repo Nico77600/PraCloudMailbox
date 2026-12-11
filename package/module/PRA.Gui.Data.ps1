@@ -184,10 +184,17 @@ function Get-PcmGuiCommand {
     # The names of the options are shown as they are; every value goes through ConvertTo-PcmGuiShownArgument.
     $optionNames = [Collections.Generic.HashSet[int]]::new()
     $addName = { param([string]$Text) [void]$optionNames.Add($options.Count); $options.Add($Text) }
+    $batchValues = [Collections.Generic.HashSet[int]]::new()
     & $addName '-Action'; $options.Add($action)
     if ($action -ne 'Check') { & $addName '-Mode'; $options.Add($mode) }
     if ($Request.Contains('Scope') -and $Request.Scope -and -not (Test-PcmGuiOrdinal $Request.Scope 'All')) { & $addName '-Scope'; $options.Add([string]$Request.Scope) }
-    foreach ($name in @('Batch', 'Identity', 'CsvPath', 'SearchBase', 'Group')) { if ($Request.Contains($name) -and $Request[$name]) { & $addName ('-' + $name); $options.Add([string]$Request[$name]) } }
+    foreach ($name in @('Batch', 'Identity', 'CsvPath', 'SearchBase', 'Group')) {
+        if ($Request.Contains($name) -and $Request[$name]) {
+            & $addName ('-' + $name)
+            if ($name -eq 'Batch') { [void]$batchValues.Add($options.Count) }
+            $options.Add([string]$Request[$name])
+        }
+    }
     if ($Request.Contains('MaxObjects') -and [int]$Request.MaxObjects -gt 0) { & $addName '-MaxObjects'; $options.Add([string][int]$Request.MaxObjects) }
     if ($Request.Contains('Snapshot') -and [long]$Request.Snapshot -gt 0) { & $addName '-Snapshot'; $options.Add([string][long]$Request.Snapshot) }
     if ($Request.Contains('Expect') -and $Request.Expect) { & $addName '-Expect'; $options.Add([string]$Request.Expect) }
@@ -202,7 +209,7 @@ function Get-PcmGuiCommand {
     # As an operator would type it in the package folder: the script as .\Invoke-PraCloudMailbox.ps1, the original configuration file only when it is not the default one.
     $shown = [Collections.Generic.List[string]]::new()
     $shown.Add('.\Invoke-PraCloudMailbox.ps1')
-    for ($i = 0; $i -lt $options.Count; $i++) { $shown.Add($(if ($optionNames.Contains($i)) { $options[$i] } else { ConvertTo-PcmGuiShownArgument $options[$i] })) }
+    for ($i = 0; $i -lt $options.Count; $i++) { $shown.Add($(if ($optionNames.Contains($i)) { $options[$i] } elseif ($batchValues.Contains($i)) { ConvertTo-PcmBatchArgument $options[$i] } else { ConvertTo-PcmGuiShownArgument $options[$i] })) }
     $shownConfig = if ($BaseConfigPath) { $BaseConfigPath } else { $ConfigPath }
     $defaultConfig = Join-Path $Root 'config\PraCloudMailbox.config.psd1'
     if (-not (Test-PcmGuiSamePath $shownConfig $defaultConfig)) { $shown.Add('-ConfigPath'); $shown.Add((ConvertTo-PcmGuiShownArgument $shownConfig)) }

@@ -4,11 +4,11 @@
     {
       "role": "primary",
       "line": "7.6",
-      "version": "7.6.10",
-      "dotNetRuntime": "10.0.15",
-      "sha256": "7D871531806EB1646264E4BBABD9F0C30C23355591BC756BB9909448C29AE166",
-      "source": "https://github.com/PowerShell/PowerShell/releases/tag/v7.6.10",
-      "hashSource": "https://github.com/PowerShell/PowerShell/releases/download/v7.6.10/hashes.sha256",
+      "version": "7.6.11",
+      "dotNetRuntime": "10.0.16",
+      "sha256": "6BE9B24D7675E053209E4C7A388F01524D95C8EB083523B45EE40523D91A463A",
+      "source": "https://github.com/PowerShell/PowerShell/releases/tag/v7.6.11",
+      "hashSource": "https://github.com/PowerShell/PowerShell/releases/download/v7.6.11/hashes.sha256",
       "supportEnds": "2028-11-14",
       "supportSource": "https://learn.microsoft.com/powershell/scripting/install/powershell-support-lifecycle"
     }
@@ -21,12 +21,12 @@
   "modules": [
     {
       "name": "Pester",
-      "version": "6.2.0",
-      "sha256": "E6AC7418D4F12500269AACA58AE56CF1CAAFBBF1AFA2CEC334E289D1CF50A239",
-      "sha512Base64": "u9nl8XG2uMv86c1fQYOsnKcfs8acGWTWuhxyjIm0DqLdq5vR/q9dzPqrNf0rZ36gzXcF3yCs0kH53FjQ+fsT6A==",
-      "size": 465109,
-      "source": "https://www.powershellgallery.com/packages/Pester/6.2.0",
-      "hashSource": "https://www.powershellgallery.com/api/v2/Packages(Id='Pester',Version='6.2.0')"
+      "version": "6.3.0",
+      "sha256": "CB60972ACE947C6F4CA37B4D32FEF91B49BFC317BC3A66FDDF74D4193FC2A3A2",
+      "sha512Base64": "VKAsEEY8Hru40W9YncnNuNA7MCEuLWu1tcWYobwOl1bV5F5qKXOnJ4bGef08x16zhrKibK6LlFh8ZWxpEvxYHg==",
+      "size": 490587,
+      "source": "https://www.powershellgallery.com/packages/Pester/6.3.0",
+      "hashSource": "https://www.powershellgallery.com/api/v2/Packages(Id='Pester',Version='6.3.0')"
     },
     {
       "name": "PSScriptAnalyzer",
@@ -36,6 +36,18 @@
       "size": 14658674,
       "source": "https://www.powershellgallery.com/packages/PSScriptAnalyzer/1.25.0",
       "hashSource": "https://www.powershellgallery.com/api/v2/Packages(Id='PSScriptAnalyzer',Version='1.25.0')"
+    }
+  ],
+  "testModules": [
+    {
+      "name": "Microsoft.Graph.Authentication",
+      "version": "2.41.1",
+      "purpose": "The unsigned loader of this exact version is the file that a test checks against its pinned SHA-256. The pin does not follow the latest release.",
+      "sha256": "B6FCB400D5F204F06301F8809C2DCD364E184D7A335673BF1272B1A793CFB8C7",
+      "sha512Base64": "PRqfFJFYmOiOPc5nEsveiq2HjOkN1D7EsV3dCgHETOCXJv0ElDRattK+9k33CLPDYCE2zEcKCocA354dvxypCA==",
+      "size": 7668372,
+      "source": "https://www.powershellgallery.com/packages/Microsoft.Graph.Authentication/2.41.1",
+      "hashSource": "https://www.powershellgallery.com/api/v2/Packages(Id='Microsoft.Graph.Authentication',Version='2.41.1')"
     }
   ],
   "bundled": {

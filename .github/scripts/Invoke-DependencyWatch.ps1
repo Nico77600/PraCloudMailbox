@@ -459,6 +459,7 @@ foreach ($pin in @($pins.powerShell)) {
 }
 
 $moduleRepositories = @{ Pester = 'pester/Pester'; PSScriptAnalyzer = 'PowerShell/PSScriptAnalyzer' }
+# Only the "modules" list is compared with the Gallery: a module of "testModules" is pinned to one version on purpose, so a newer release of it is not a finding.
 foreach ($pin in @($pins.modules)) {
     $component = '{0} {1}' -f $pin.name, $pin.version
     $latest = Invoke-WatchSource -Kind 'PowerShell Gallery' -Component $component -Findings $findings -Lookup { Get-WatchGalleryLatest $pin.name }

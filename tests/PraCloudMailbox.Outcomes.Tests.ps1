@@ -221,8 +221,8 @@ Describe 'Outcomes and batches of Check, Convert and Recover (fake tenant)' -Ski
             Invoke-PcmCheckBatch
             $steps = $context.NextSteps -join "`n"
             $steps | Should -Match 'Recover already rolled back objects of Convert batch'
-            $steps | Should -Not -Match "-Action Convert -Mode Apply -Batch $convert"
-            $steps | Should -Not -Match "-Action Convert -Batch $convert"
+            $steps | Should -Not -Match "-Action Convert -Mode Apply -Batch '?$convert"
+            $steps | Should -Not -Match "-Action Convert -Batch '?$convert"
         }
     }
 
@@ -382,7 +382,7 @@ Describe 'Outcomes and batches of Check, Convert and Recover (fake tenant)' -Ski
             { Invoke-PcmRecover } | Should -Throw "Convert batch $convert gave the Exchange plan of its users with Licensing.Users.Mode = Group, and the configuration now says Direct*Nothing was changed."
             $context.NoChangeMade | Should -BeTrue
             $context.NextSteps[0] | Should -Match 'Set Licensing.Users.Mode back to Group'
-            $context.NextSteps[1] | Should -Match "-Action Recover -Mode Apply -Batch $convert"
+            $context.NextSteps[1] | Should -Match "-Action Recover -Mode Apply -Batch '?$convert"
             $global:PraFake.Calls.Count | Should -Be $calls
             $script:alice.Type | Should -Be 'UserMailbox'
         }
@@ -434,6 +434,55 @@ Describe 'Outcomes and batches of Check, Convert and Recover (fake tenant)' -Ski
             $detail | Should -Match 'not a MailUser with the on-premises ExchangeGuid .* yet \(Exchange Online shows UserMailbox\)'
             $detail | Should -Match 'the cloud mailbox is not under the case hold yet'
             (Get-E2ERow 'bob@contoso.com').FinalStatus | Should -Be 'Success'
+        }
+    }
+
+    Context 'Recover: the X500 address of the cloud mailbox of a shared mailbox (Release 2.3.0)' {
+        It 'warns once and gives the command for Active Directory when the recreated object lacks the X500 address, and stays quiet when it carries it, in any letter case (<Case>)' -ForEach @(
+            @{ Case = 'missing'; Extra = $false; Warned = 1 }
+            @{ Case = 'carried, other letter case'; Extra = $true; Warned = 0 }) {
+            $dn = '/o=ExchangeLabs/ou=Exchange Administrative Group (FYDIBOHF23SPDLT)/cn=Recipients/cn=cloud-o''compta'
+            Start-E2E -Action Convert -Scope SharedOnly
+            Invoke-PcmConvert
+            $convert = $context.BatchId
+            Close-E2E
+            $script:compta['LegacyExchangeDN'] = $dn
+            if ($Extra) { foreach ($ad in @($global:PraFake.Ad | Where-Object { $_.Upn -eq 'compta@contoso.com' })) { $ad['ExtraAddresses'] = @('X500:' + $dn.ToUpperInvariant()) } }
+            Start-E2E -Action Recover -Batch $convert
+            Invoke-PcmRecover
+            (Get-E2ERow 'compta@contoso.com').FinalStatus | Should -Be 'Success'
+            $found = @($context.WarningList | Where-Object { $_.Message -match 'does not carry the X500 address of its cloud mailbox' })
+            $found.Count | Should -Be $Warned
+            if ($Warned) {
+                $found[0].Message | Should -BeLike ('compta@contoso.com: *(X500:' + $dn + ')*')
+                $line = @($context.NextSteps | Where-Object { $_ -like 'Set-ADUser -Identity *' })
+                $line.Count | Should -Be 1
+                $line[0] | Should -BeLike "Set-ADUser -Identity '*' -Add @{proxyAddresses='X500:/o=ExchangeLabs/ou=Exchange Administrative Group (FYDIBOHF23SPDLT)/cn=Recipients/cn=cloud-o''compta'}"
+                @($context.NextSteps | Where-Object { $_ -like '*never writes to Active Directory*' }).Count | Should -Be 1
+            }
+            else { @($context.NextSteps | Where-Object { $_ -like 'Set-ADUser*' }).Count | Should -Be 0 }
+        }
+
+        It 'never fails the check when the X500 address of the cloud mailbox cannot be read, and says so in the log only' {
+            Start-E2E -Action Convert -Scope SharedOnly
+            Invoke-PcmConvert
+            $convert = $context.BatchId
+            Close-E2E
+            Start-E2E -Action Recover -Batch $convert
+            Invoke-PcmRecover
+            (Get-E2ERow 'compta@contoso.com').FinalStatus | Should -Be 'Success'
+            @($context.WarningList | Where-Object { $_.Message -match 'X500 address of its cloud mailbox' }).Count | Should -Be 0
+            [IO.File]::ReadAllText($context.LogFile) | Should -Match 'the X500 address of the cloud mailbox was not checked on the recreated object'
+        }
+
+        It 'refuses a LegacyExchangeDN that is not an X.500 address of a bounded length without a control character (<Case>)' -ForEach @(
+            @{ Case = 'valid'; Dn = '/o=ExchangeLabs/cn=Recipients/cn=a'; Ok = $true }
+            @{ Case = 'valid, upper case type'; Dn = '/O=Lab/cn=a'; Ok = $true }
+            @{ Case = 'not an X.500 address'; Dn = 'cn=a'; Ok = $false }
+            @{ Case = 'empty'; Dn = ''; Ok = $false }
+            @{ Case = 'control character'; Dn = "/o=Lab/cn=a`r`ncn=b"; Ok = $false }
+            @{ Case = 'too long'; Dn = ('/o=' + ('a' * 2100)); Ok = $false }) {
+            InModuleScope PRA.Cloud -Parameters @{ Dn = $Dn } { param($Dn) Test-PcmCloudX500Value ('X500:' + $Dn) } | Should -Be $Ok
         }
     }
 

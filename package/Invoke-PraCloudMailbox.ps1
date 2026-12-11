@@ -963,7 +963,7 @@ function Get-PcmCommandLine {
     $root = [string](Get-PcmValue $context 'Root' '')
     $parts = @('.\Invoke-PraCloudMailbox.ps1', "-Action $ActionName")
     if (Test-PcmSameText $ModeName 'Apply') { $parts += '-Mode Apply' }
-    if ($BatchId) { $parts += $(if ($BatchId -match '^[0-9a-f]+$') { "-Batch $BatchId" } else { '-Batch ' + (ConvertTo-PcmLiteral $BatchId) }) }
+    if ($BatchId) { $parts += '-Batch ' + (ConvertTo-PcmBatchArgument $BatchId) }
     if ($KeepFilters) {
         $filters = [ordered]@{ Identity = $Identity; CsvPath = $CsvPath; SearchBase = $SearchBase; Group = $Group }
         # With -Only, the one object selector kept (-Identity, -SearchBase, -CsvPath or -Group; None keeps no selector): the others are left out.
@@ -1038,7 +1038,9 @@ function Test-PcmCloudModuleAvailable {
     message gives the versions found, the minimum and the exact Install-Module command (one module per command).
     #>
     $context.CurrentOperation = 'Check-CloudModules'
-    $report = Get-PcmCloudModuleReport -MinExo ([string](Get-PcmValue (Get-PcmValue $context.Config 'Exo' @{}) 'MinModuleVersion' '3.10.1'))
+    $report = Get-PcmCloudModuleReport -MinExo ([string](Get-PcmValue (Get-PcmValue $context.Config 'Exo' @{}) 'MinModuleVersion' '3.10.1')) -AcceptedHash @(Get-PcmAcceptedModuleHash -Config $context.Config)
+    $skippedGraph = Get-PcmValue $report.Graph 'Skipped' @()
+    Write-PcmGraphSkippedNotice -Context $context -Skipped @($skippedGraph) -UsedVersion $(if ($report.Graph.Version) { [string]$report.Graph.Version } else { '0.0' })
     if ($report.Ok) {
         Write-PcmItem -Context $context -Status Ok -Icon Cloud -Text ('Cloud modules: Microsoft.Graph.Authentication {0}, ExchangeOnlineManagement {1}' -f $report.Graph.Version, $report.Exo.Version)
         return
@@ -1696,14 +1698,23 @@ function Test-PcmDomainIdentity {
     }
     $label = { param($rootText, $sidText) ('{0} ({1})' -f $(if ($rootText) { $rootText } else { 'domain name not recorded' }), $(if ($sidText) { $sidText } else { 'SID not recorded' })) }
     $differs = { param($otherSid, $otherRoot) (($sid -and $otherSid -and -not (Test-PcmSameText $sid $otherSid)) -or ($root -and $otherRoot -and -not (Test-PcmSameText $root $otherRoot))) }
+    # Two records that hold different halves of a domain identity (the SID on one side, the DNS name on the other) have nothing in common to compare.
+    $kinds = { param($sidText, $rootText) @(@($(if ($sidText) { 'SID' }), $(if ($rootText) { 'DNS name' })) | Where-Object { $_ }) -join ' and ' }
+    $halves = { param($otherSid, $otherRoot) (($otherSid -or $otherRoot) -and -not (($sid -and $otherSid) -or ($root -and $otherRoot))) }
     $previousSid = [string](Get-PcmValue $Previous 'domain_sid' ''); $previousRoot = [string](Get-PcmValue $Previous 'domain_dns_root' '')
     if ($Previous -and (& $differs $previousSid $previousRoot)) {
         Write-PcmLog -Context $context -Message ('Snapshot {0} was collected in the domain {1} and the snapshot before it ({2}) in {3}: this database holds snapshots of two domains. Find where the files came from; compare with the copies in Store.BackupFolder ({4}) before you go on.' -f $Snapshot.id, (& $label $root $sid), $Previous.id, (& $label $previousRoot $previousSid), $context.Config.Store.BackupFolder) -Level Warning
     }
+    elseif ($Previous -and (& $halves $previousSid $previousRoot)) {
+        Write-PcmLog -Context $context -Message ('Snapshot {0} records only the {1} of its domain ({2}) and the snapshot before it ({3}) only the {4} ({5}), so the two domains cannot be compared. The next Collect records both. If these files do not come from the same place, compare them with the copies in Store.BackupFolder ({6}) before you go on.' -f $Snapshot.id, (& $kinds $sid $root), (& $label $root $sid), $Previous.id, (& $kinds $previousSid $previousRoot), (& $label $previousRoot $previousSid), $context.Config.Store.BackupFolder) -Level Warning
+    }
     if ($Batch) {
-        $batchSid = Get-PcmBatchRecorded $Batch 'DomainSid'; $batchRoot = Get-PcmBatchRecorded $Batch 'DomainDnsRoot'
-        if ((& $differs ([string]$batchSid) ([string]$batchRoot))) {
+        $batchSid = [string](Get-PcmBatchRecorded $Batch 'DomainSid'); $batchRoot = [string](Get-PcmBatchRecorded $Batch 'DomainDnsRoot')
+        if ((& $differs $batchSid $batchRoot)) {
             Write-PcmLog -Context $context -Message ('Batch {0} was made for the domain {1} and snapshot {2} says {3}: this is not the snapshot that Convert read. Restore the right database from Store.BackupFolder ({4}).' -f (Get-PcmValue $Batch 'id' ''), (& $label $batchRoot $batchSid), $Snapshot.id, (& $label $root $sid), $context.Config.Store.BackupFolder) -Level Warning
+        }
+        elseif ((& $halves $batchSid $batchRoot)) {
+            Write-PcmLog -Context $context -Message ('Batch {0} records only the {1} of its domain ({2}) and snapshot {3} only the {4} ({5}), so the domain of the batch cannot be compared with the snapshot. If this is the snapshot that Convert read, there is nothing to do; if not, restore the right database from Store.BackupFolder ({6}).' -f (Get-PcmValue $Batch 'id' ''), (& $kinds $batchSid $batchRoot), (& $label $batchRoot $batchSid), $Snapshot.id, (& $kinds $sid $root), (& $label $root $sid), $context.Config.Store.BackupFolder) -Level Warning
         }
     }
 }
@@ -3369,7 +3380,7 @@ function Invoke-PcmConvert {
             Write-PcmJournal -ObjectGuid ([string]$entry.Record.object_guid) -Step 'MailboxReady' -Detail ("UserMailbox {0} after {1}" -f $state.ExchangeGuid, (Format-PcmDuration $seconds)) -Item @{ step = 'MailboxReady'; status = 'Done'; result_json = (@{ cloudGuid = $state.ExchangeGuid } | ConvertTo-Json -Compress) }
             Set-PcmRowResult -Row $entry.Row -Status Success -Detail ('cloud mailbox {0} (Teams storage promoted when present)' -f $state.ExchangeGuid) -Field 'ExchangeOnline' -Value 'UserMailbox'
         })
-    foreach ($entry in $waiting) { Set-PcmRowResult -Row $entry.Row -Status Pending -Detail ('no cloud mailbox yet after {0}: run Convert -Batch {1} again later' -f (Format-PcmDuration $clock.Elapsed.TotalSeconds), $context.BatchId) }
+    foreach ($entry in $waiting) { Set-PcmRowResult -Row $entry.Row -Status Pending -Detail ('no cloud mailbox yet after {0}: run Convert -Batch {1} again later' -f (Format-PcmDuration $clock.Elapsed.TotalSeconds), (ConvertTo-PcmBatchArgument $context.BatchId)) }
     if (-not $started.Count) { Write-PcmItem -Context $context -Status Skip -Text 'Nothing to wait for.' }
 
     Write-PcmStep -Context $context -Title 'Shared mailboxes' -Icon Mail
@@ -3415,8 +3426,8 @@ function Invoke-PcmConvert {
                 continue
             }
             foreach ($entry in $pick.Waiting) {
-                $message = if ($keepFree -gt 0) { "not started: $($sharedSku.skuPartNumber) has $freeNow free unit(s) and $keepFree must stay free (Licensing.Shared.KeepFree), so none can be used for the temporary licence; nothing was changed on this object. Free a unit or lower Licensing.Shared.KeepFree, then run Convert -Batch $($context.BatchId) again." }
-                else { "not started: no free unit of $($sharedSku.skuPartNumber) (a shared mailbox that failed keeps its temporary licence until it is finished); nothing was changed on this object. Free a unit, then run Convert -Batch $($context.BatchId) again." }
+                $message = if ($keepFree -gt 0) { "not started: $($sharedSku.skuPartNumber) has $freeNow free unit(s) and $keepFree must stay free (Licensing.Shared.KeepFree), so none can be used for the temporary licence; nothing was changed on this object. Free a unit or lower Licensing.Shared.KeepFree, then run Convert -Batch $(ConvertTo-PcmBatchArgument $context.BatchId) again." }
+                else { "not started: no free unit of $($sharedSku.skuPartNumber) (a shared mailbox that failed keeps its temporary licence until it is finished); nothing was changed on this object. Free a unit, then run Convert -Batch $(ConvertTo-PcmBatchArgument $context.BatchId) again." }
                 Write-PcmJournal -ObjectGuid ([string]$entry.Record.object_guid) -Step 'NoFreeUnit' -Outcome Fail -Detail $message -Item @{ status = 'Failed'; message = $message }
                 Set-PcmRowResult -Row $entry.Row -Status Error -Detail $message
                 [void]$queue.Remove($entry)
@@ -3735,8 +3746,32 @@ function Invoke-PcmRecoverUserWave {
     foreach ($entry in $hold.Late) {
         $entry.Row.ExchangeOnline = 'MailUser'
         Write-PcmJournal -ObjectGuid ([string]$entry.Item.object_guid) -Step 'Hold' -Outcome Info -Detail 'case hold added, not stamped yet' -Item @{ step = 'HoldPending' }
-        Set-PcmRowResult -Row $entry.Row -Status Pending -Detail "back on-premises; case hold not stamped yet: run Recover -Batch $Batch again to check it (the hold is never removed from an object that is back)"
+        Set-PcmRowResult -Row $entry.Row -Status Pending -Detail "back on-premises; case hold not stamped yet: run Recover -Batch $(ConvertTo-PcmBatchArgument $Batch) again to check it (the hold is never removed from an object that is back)"
     }
+}
+
+function Test-PcmCloudX500 {
+    <#
+    The recreated on-premises object of a shared mailbox, against the X500 address of its cloud mailbox (read from the inactive mailbox, best effort): when the object does not carry it,
+    one warning and the exact command for Active Directory go to the Next steps. This tool never writes Active Directory; a mailbox that cannot be read is a Detail line, never a failure.
+    #>
+    param([Parameter(Mandatory)][object]$Entry, [Parameter(Mandatory)][AllowNull()][object]$State)
+    try {
+        $cloud = Get-PcmCloudLegacyDn -MailboxGuid ([string]$Entry.CloudGuid)
+        if (-not $cloud.X500) {
+            Write-PcmLog -Context $context -Message ('{0}: the X500 address of the cloud mailbox was not checked on the recreated object ({1}).' -f $Entry.Row.Identity, $cloud.Note) -Level Detail
+            return
+        }
+        $addresses = @(@(Get-PcmValue $State 'EmailAddresses' @()) | ForEach-Object { $_ } | ForEach-Object { [string]$_ })
+        if (@($addresses | Where-Object { Test-PcmSameText $_ $cloud.X500 }).Count) { return }
+        $objectGuid = [string]$Entry.Item.object_guid
+        Write-PcmLog -Context $context -Message ('{0}: the recreated object does not carry the X500 address of its cloud mailbox ({1}). A reply to a message that someone sent from the cloud while the infrastructure was down would bounce. The command that adds it is in the Next steps.' -f $Entry.Row.Identity, $cloud.X500) -Level Warning
+        $steps = @(@(Get-PcmValue $context 'CloudX500Steps' @()) | ForEach-Object { $_ } | Where-Object { $_ })
+        if (-not $steps.Count) { $steps += 'The recreated shared mailbox objects below lack the X500 address of their cloud mailbox. This tool never writes to Active Directory: add it on a domain controller or an administration server (ActiveDirectory module), so that replies to messages sent from the cloud are delivered:' }
+        $steps += ('Set-ADUser -Identity {0} -Add @{{proxyAddresses={1}}}' -f (ConvertTo-PcmLiteral $objectGuid), (ConvertTo-PcmLiteral $cloud.X500))
+        $context['CloudX500Steps'] = $steps
+    }
+    catch { Write-PcmLog -Context $context -Message ('{0}: the X500 address of the cloud mailbox was not checked ({1}).' -f $Entry.Row.Identity, ([string]$_.Exception.Message -replace '[\r\n]+', ' ')) -Level Detail }
 }
 
 function Invoke-PcmRecoverObjectSync {
@@ -3899,6 +3934,7 @@ function Invoke-PcmRecoverSharedWave {
             if ($s -and $s.Type -eq 'MailUser' -and $s.ExchangeGuid -eq [string]$entry.Record.exchange_guid) {
                 Write-PcmJournal -ObjectGuid ([string]$entry.Item.object_guid) -Step 'Recreated' -Detail ("new object {0} from AD, MailUser with the on-premises GUID" -f $newId) -Item @{ step = 'Recreated'; status = 'Done'; entra_id = $newId }
                 Write-PcmPostSyncFinding -Entry $entry -State $s
+                Test-PcmCloudX500 -Entry $entry -State $s
                 Set-PcmRowResult -Row $entry.Row -Status Success -Detail ('recreated from AD ({0}); the cloud mailbox {1} is inactive under the case hold' -f $newId, $entry.CloudGuid) -Field 'ExchangeOnline' -Value 'MailUser'
                 [void]$waiting.Remove($entry)
             }
@@ -3915,7 +3951,7 @@ function Invoke-PcmRecoverSharedWave {
     }
     foreach ($entry in $waiting) {
         $tried = if ($entry.TargetedSyncDetail) { " (targeted synchronisation of the object: $($entry.TargetedSyncDetail))" } else { '' }
-        Set-PcmRowResult -Row $entry.Row -Status Pending -Detail "identity deleted permanently, mailbox inactive; Entra Connect did not recreate it${tried}: run a full synchronisation on the Entra Connect server, then run Recover -Batch $Batch again"
+        Set-PcmRowResult -Row $entry.Row -Status Pending -Detail "identity deleted permanently, mailbox inactive; Entra Connect did not recreate it${tried}: run a full synchronisation on the Entra Connect server, then run Recover -Batch $(ConvertTo-PcmBatchArgument $Batch) again"
         $context.FullSyncNeeded = $true
     }
 }
@@ -4565,6 +4601,8 @@ WHERE cb.action = 'Convert' AND ci.kind = 'User' AND ci.step IS NOT NULL
             } else { 'Some objects are not back yet. Fix what is named above, then resume them (nothing is rolled back twice):' }
             (Get-PcmCommandLine -ActionName 'Recover' -ModeName 'Apply' -BatchId ([string]$convert.id) -KeepFilters)
         })
+    $x500Steps = @(@(Get-PcmValue $context 'CloudX500Steps' @()) | ForEach-Object { $_ } | Where-Object { $_ })
+    if ($x500Steps.Count) { $context.NextSteps = @(@($context.NextSteps) + $x500Steps) }
     $createdLists = @(Get-PcmTenantChange $context.Journal $convert.id | Where-Object kind -eq 'NativeRoomList' |
         ForEach-Object { [string]$_.original_json | ConvertFrom-PcmJson } | Where-Object { $_.operation -eq 'Create' -and $_.creationAttempted })
     if ($createdLists.Count) {
@@ -5005,6 +5043,13 @@ finally {
     # What a failed run proposes when no step set a more specific next step: what it kept, and the command to run again.
     try { $context.FallbackNext = @(Get-PcmFallbackNext -AfterTimeout:([bool]$callTimeout)) }
     catch { $context.FallbackNext = @('Fix the problem named above, then run the same command again with the same options.') }
+    # What the refusal of a module says to do stays at the top of the Next steps; the generic lines only say to run the command again.
+    $moduleAdvice = @(@(Get-PcmValue $context 'ModuleAdvice' @()) | ForEach-Object { $_ } | Where-Object { $_ })
+    if ($moduleAdvice.Count -and [int]$context.ExitCode -eq 1) {
+        $others = @(@(Get-PcmValue $context 'NextSteps' @()) | ForEach-Object { $_ } | Where-Object { $_ -and ($moduleAdvice -notcontains $_) })
+        $context.NextSteps = $moduleAdvice + $(if ($others.Count) { $others } else { @($context.FallbackNext) })
+        $context.NextOnFailure = $true
+    }
     try { Write-PcmBatchRecord } catch { try { Write-PcmLog -Context $context -Message ('The record of this run in the journal and the global report could not be written: {0}' -f $_.Exception.Message) -Level Warning } catch { $null = $_ } }
     if ($context.Journal) { try { Close-PcmStore $context.Journal } catch { $null = $_ } }
     $result = Complete-PcmRun -Context $context

@@ -932,6 +932,40 @@ Describe 'Release 2.2.0 - Convert and Recover against the anchors, the ledger an
             @(Get-AWarning | Where-Object { $_ -match 'two domains' }).Count | Should -Be 0
         }
 
+        It 'says that two snapshots cannot be compared when one records only the SID and the other only the DNS name, and never refuses (Release 2.3.0)' {
+            $null = Write-ASnapshot -Domain @{ Sid = 'S-1-5-21-111-222-333'; Root = '' }
+            $null = Write-ASnapshot -Domain @{ Sid = ''; Root = 'Contoso.com' }
+            Start-A -Action Check -Mode Preview
+            Invoke-PcmCheck
+            $found = @(Get-AWarning | Where-Object { $_ -match 'cannot be compared' })
+            $found.Count | Should -Be 1
+            $found[0] | Should -Match 'records only the DNS name of its domain \(Contoso\.com \(SID not recorded\)\) and the snapshot before it \(\d+\) only the SID \(domain name not recorded \(S-1-5-21-111-222-333\)\), so the two domains cannot be compared'
+            $found[0] | Should -Match 'The next Collect records both'
+            @(Get-AWarning | Where-Object { $_ -match 'holds snapshots of two domains' }).Count | Should -Be 0
+            @($context.Rows | Where-Object FinalStatus -eq 'Success').Count | Should -Be 3
+        }
+
+        It 'keeps quiet when two snapshots share one half, even if each one lacks the other half (Release 2.3.0)' {
+            $null = Write-ASnapshot -Domain @{ Sid = 'S-1-5-21-111-222-333'; Root = '' }
+            $null = Write-ASnapshot -Domain @{ Sid = 's-1-5-21-111-222-333'; Root = 'contoso.com' }
+            Start-A -Action Check -Mode Preview
+            Invoke-PcmCheck
+            @(Get-AWarning | Where-Object { $_ -match 'cannot be compared|two domains' }).Count | Should -Be 0
+        }
+
+        It 'says that the batch and the snapshot cannot be compared when they record different halves of the domain (Release 2.3.0)' {
+            $null = Write-ASnapshot -Domain @{ Sid = 'S-1-5-21-111-222-333'; Root = '' }
+            $convertId = Convert-All
+            Edit-AJournal 'UPDATE batch SET scope_json = @s WHERE id = @b' @{ s = ((@{ UsersMode = 'Group'; DomainDnsRoot = 'Contoso.com' }) | ConvertTo-Json -Compress); b = $convertId }
+            Start-A -Action Recover -Mode Preview -Batch $convertId
+            Invoke-PcmRecover
+            $found = @(Get-AWarning | Where-Object { $_ -match 'cannot be compared with the snapshot' })
+            $found.Count | Should -Be 1
+            $found[0] | Should -Match 'records only the DNS name of its domain'
+            $found[0] | Should -Match 'restore the right database from Store\.BackupFolder'
+            @(Get-AWarning | Where-Object { $_ -match 'was made for the domain' }).Count | Should -Be 0
+        }
+
         It 'records the domain in the batch at Convert and warns at Recover when the snapshot is from another domain' {
             $null = Write-ASnapshot -Domain @{ Sid = 'S-1-5-21-111-222-333'; Root = 'contoso.com' }
             $convertId = Convert-All

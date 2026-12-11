@@ -91,6 +91,12 @@ function global:Set-MailUser {
 # The sign-in is replaced; the watchdog and the guard of the commands are the real ones, with a deadline of a few seconds.
 function global:Connect-PcmCloud {
     param([hashtable]$Context)
+    if ($env:PCM_TEST_SCENARIO -eq 'ModuleRefusal') {
+        $Context['NextSteps'] = @('Install the module again from the PowerShell Gallery: Install-Module ExchangeOnlineManagement -MinimumVersion 3.10.1 -Force -Scope AllUsers, in a window opened as administrator.')
+        $Context['NextOnFailure'] = $true
+        $Context['ModuleAdvice'] = @($Context['NextSteps'])
+        throw 'ExchangeOnlineManagement 3.10.1 (C:\Synthetic\Modules) is not validly signed by Microsoft: SYNTHETIC.'
+    }
     Start-PcmCallGuard -Context $Context
     & (Get-Module PRA.Cloud) { $script:CallGuard.Seconds = 3; $script:CallGuard.Grace = 3 }
     Install-PcmCallGuard

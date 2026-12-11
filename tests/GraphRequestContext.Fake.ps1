@@ -19,8 +19,21 @@ function global:Set-MgRequestContext {
     $global:PraFakeGraphRequest
 }
 
+function global:Get-MgGraphOption {
+    [CmdletBinding()]
+    param()
+    [pscustomobject]@{ DisableWAMForMSGraph = $false; DisableLoginByWAM = [bool]$global:PraFakeGraphWamOption }
+}
+
+function global:Set-MgGraphOption {
+    [CmdletBinding()]
+    param([bool]$DisableLoginByWAM)
+    $global:PraFakeGraphWamOption = $DisableLoginByWAM
+}
+
 function global:Reset-PraFakeGraphTransport {
     $global:PraFakeGraphAuth = $null
+    $global:PraFakeGraphWamOption = $false
     $global:PraFakeGraphRequest = [pscustomobject]@{ MaxRetry = 3; RetryDelay = 3; RetriesTimeLimit = [timespan]::Zero; ClientTimeout = [timespan]::FromMinutes(5) }
     $global:PraFakeGraphClientGeneration = 0
     & (Get-Module PRA.Cloud) {

@@ -255,9 +255,10 @@ function Start-PcmGuiChildProcess {
     param($Command, [string]$Root, [string]$EventPath, [string]$StopPath = '', [string]$Nonce = '')
     if (-not (Test-Path -LiteralPath $Command.FilePath -PathType Leaf)) { throw ('{0} is unavailable for the engine child process.' -f [IO.Path]::GetFileName([string]$Command.FilePath)) }
     $needsWindow = ($null -ne $Command.PSObject.Properties['NeedsConsoleWindow']) -and [bool]$Command.NeedsConsoleWindow
-    $environment = @{ PRA_EVENT_FILE = $EventPath; PRA_ICONS = 'Ascii'; PRA_STOP_FILE = $(if ($StopPath) { $StopPath } else { $null }); PRA_GUI_NONCE = $(if ($Nonce) { $Nonce } else { $null }) }
+    $environment = @{ PRA_EVENT_FILE = $EventPath; PRA_ICONS = 'Ascii'; PRA_STOP_FILE = $(if ($StopPath) { $StopPath } else { $null }); PRA_GUI_NONCE = $(if ($Nonce) { $Nonce } else { $null }); PCM_OWN_CONSOLE = $null }
     $base = $EventPath -replace '\.events\.jsonl$', ''
-    if ($needsWindow) { $child = Start-PcmGuiNativeConsoleChild $Command $Root $environment }
+    # PCM_OWN_CONSOLE tells the engine that it runs in a console of its own, where it says that a sign-in is waiting (the standard streams of the engine are redirected to the window).
+    if ($needsWindow) { $environment['PCM_OWN_CONSOLE'] = '1'; $child = Start-PcmGuiNativeConsoleChild $Command $Root $environment }
     else {
         $info = New-Object Diagnostics.ProcessStartInfo
         $info.FileName = $Command.FilePath; $info.Arguments = $Command.Arguments; $info.WorkingDirectory = $Root

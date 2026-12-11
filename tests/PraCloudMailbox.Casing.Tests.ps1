@@ -378,7 +378,7 @@ Describe 'Engine: command line of the next steps' {
     It 'writes the full path of the script, pwsh as the engine and quoted literals' {
         $Identity = "O'Brien@contoso.com"; $CsvPath = ''; $SearchBase = ''; $Group = ''; $MaxObjects = 0; $BaseConfigPath = ''; $Scope = 'UsersOnly'; $Snapshot = [long]7
         $line = Get-PcmCommandLine -ActionName 'Convert' -ModeName 'Apply' -BatchId '1a2b3c4d' -KeepFilters
-        $line | Should -Match '^\.\\Invoke-PraCloudMailbox\.ps1 -Action Convert -Mode Apply -Batch 1a2b3c4d -Identity ''O''''Brien@contoso.com'' -Scope UsersOnly$'
+        $line | Should -Match '^\.\\Invoke-PraCloudMailbox\.ps1 -Action Convert -Mode Apply -Batch ''1a2b3c4d'' -Identity ''O''''Brien@contoso.com'' -Scope UsersOnly$'
         (Get-PcmCommandLine -ActionName 'Check' -KeepFilters) | Should -Match "-Identity 'O''Brien@contoso.com' -Scope UsersOnly -Snapshot 7$"
         (Get-PcmCommandLine -ActionName 'Collect' -ModeName 'Apply') | Should -Match '^\.\\Invoke-PraCloudMailbox\.ps1 -Action Collect -Mode Apply$'
     }

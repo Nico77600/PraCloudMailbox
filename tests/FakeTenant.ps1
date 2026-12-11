@@ -208,7 +208,7 @@ function global:Step-PraFake {
     foreach ($user in @($fake.Recycle.Values)) {
         $known = @($fake.Inactive | Where-Object { $_.ExchangeGuid -eq $user.ExchangeGuid }).Count
         if (-not $known -and -not $fake.Faults.NoInactive -and $user.Type -match 'Mailbox$' -and $user.Holds.Count) {
-            $fake.Inactive.Add(@{ ExchangeGuid = $user.ExchangeGuid; Upn = $user.Upn; Holds = $(if ($fake.Faults.WrongInactiveHold) { @('UniHunrelated') } else { @($user.Holds) }); Tag = $user.Tag })
+            $fake.Inactive.Add(@{ ExchangeGuid = $user.ExchangeGuid; Upn = $user.Upn; Holds = $(if ($fake.Faults.WrongInactiveHold) { @('UniHunrelated') } else { @($user.Holds) }); Tag = $user.Tag; LegacyExchangeDN = [string](Get-PcmValue $user 'LegacyExchangeDN' '') })
             Write-PraFakeCall "Inactive $($user.Upn) $($user.ExchangeGuid)"
         }
     }
@@ -241,6 +241,8 @@ function global:Invoke-PraFakeEntraConnect {
                 }
                 $new = Add-PraFakeUser -Upn $ad.Upn -Kind $ad.Kind -OnPremGuid $ad.OnPremGuid -ImmutableId $ad.ImmutableId -UsageLocation ''
                 $global:PraFake.Ad.RemoveAt($global:PraFake.Ad.Count - 1)
+                $extra = @(@(Get-PcmValue $ad 'ExtraAddresses' @()) | ForEach-Object { $_ })
+                if ($extra.Count) { $new.Addresses = @($new.Addresses) + $extra }
                 Write-PraFakeCall "Recreated $($ad.Upn) $($new.Id)"
             }
         }
@@ -690,7 +692,10 @@ function global:Get-Recipient {
         $lookupResults = @(foreach ($recipient in $all) {
                 $legacy = $recipient.PSObject.Properties['LegacyExchangeDN']
                 $addresses = $recipient.PSObject.Properties['EmailAddresses']
-                if (($legacy -and [string]$legacy.Value -ieq $Identity) -or ($addresses -and @($addresses.Value) -icontains "x500:$Identity")) { $recipient }
+                $primary = $recipient.PSObject.Properties['PrimarySmtpAddress']
+                $aliasProperty = $recipient.PSObject.Properties['Alias']
+                if (($legacy -and [string]$legacy.Value -ieq $Identity) -or ($addresses -and @($addresses.Value) -icontains "x500:$Identity") -or ($addresses -and @($addresses.Value) -icontains "smtp:$Identity") -or
+                    ($primary -and [string]$primary.Value -ieq $Identity) -or ($aliasProperty -and [string]$aliasProperty.Value -ieq $Identity)) { $recipient }
             })
         if (-not $lookupResults.Count) {
             $exception = [Exception]::new("Impossible d'effectuer l'opération, car l'objet est introuvable.")
@@ -714,6 +719,7 @@ function global:Get-Recipient {
             $remainder = [regex]::Replace($Filter, $pattern, '', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
             $remainder = $remainder -replace '(?i)-or', '' -replace '[\s()]', ''
             if (-not $predicates.Count -or $remainder) { throw "Fake Get-Recipient: unsupported OPATH filter $Filter" }
+            foreach ($predicate in $predicates) { if ($predicate.Groups[2].Value.Contains("'")) { throw "Fake Get-Recipient: the REST filter refuses a quote inside a value: $Filter" } }
             return @(foreach ($recipient in $all) {
                     foreach ($predicate in $predicates) {
                         $field = $predicate.Groups[1].Value
@@ -884,7 +890,7 @@ function global:Get-Mailbox {
         $global:PraFake.Reads.Add('Get-Mailbox InactiveMailboxOnly')
         $inactive = @($global:PraFake.Inactive | Where-Object { -not $Identity -or $_.ExchangeGuid -eq $Identity -or $_.Upn -eq $Identity })
         if (-not $inactive.Count) { if ($Identity) { Write-Error "The operation couldn't be performed because object '$Identity' couldn't be found." }; return }
-        foreach ($one in $inactive) { [pscustomobject]@{ ExchangeGuid = $one.ExchangeGuid; InPlaceHolds = @($one.Holds); CustomAttribute1 = $one.Tag; PrimarySmtpAddress = $one.Upn } }
+        foreach ($one in $inactive) { [pscustomobject]@{ ExchangeGuid = $one.ExchangeGuid; InPlaceHolds = @($one.Holds); CustomAttribute1 = $one.Tag; PrimarySmtpAddress = $one.Upn; LegacyExchangeDN = [string](Get-PcmValue $one 'LegacyExchangeDN' '') } }
         return
     }
     $user = Get-PraFakeUserOrError $Identity

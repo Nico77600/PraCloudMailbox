@@ -137,6 +137,9 @@ Describe 'Call time limit: Microsoft Graph' {
     It 'gives the HTTP client of the SDK a little more than the limit, and puts the previous value back after the disconnect' {
         $context = @{ Config = @{ Cloud = @{ TenantId = 'synthetic'; Organization = 'synthetic'; AppId = 'synthetic'; CertificateThumbprint = '12345678' }; Scope = @{}; Polling = @{ CallTimeoutMinutes = 2 } }
             Approval = { param($Target, $Operation) $true } }
+        Mock Get-PcmCloudModuleReport -ModuleName PRA.Cloud { [pscustomobject]@{ Ok = $true; Messages = @(); Graph = [pscustomobject]@{ Ok = $true; Version = '2.41.1'; Message = ''; Skipped = @() }; Exo = [pscustomobject]@{ Ok = $true; Version = '3.10.1'; Message = '' } } }
+        Mock Get-PcmVerifiedModule -ModuleName PRA.Cloud { [pscustomobject]@{ Name = $Name; ManifestPath = ('C:\Modules\' + $Name + '.psd1'); ModuleBase = ('C:\Modules\' + $Name); Version = '2.41.1'; MinimumVersion = '' } }
+        Mock Import-PcmVerifiedModule -ModuleName PRA.Cloud { }
         Mock Import-Module -ModuleName PRA.Cloud { }
         Mock Get-ChildItem -ModuleName PRA.Cloud { [pscustomobject]@{ HasPrivateKey = $true; NotAfter = (Get-Date).AddYears(1) } }
         Reset-PraFakeExoSession
@@ -333,12 +336,24 @@ Describe 'Call time limit: a real run in its own process' {
         $script:Journal = if ($script:BatchId) { Get-ChildJournal -Work $script:WriteWork -BatchId $script:BatchId }
         $script:Resume = if ($script:BatchId) { Invoke-Child -Scenario 'WriteDone' -Work $script:WriteWork -Arguments @('-Action', 'Convert', '-Mode', 'Apply', '-Batch', $script:BatchId, '-Force') }
         $script:ResumedJournal = if ($script:BatchId) { Get-ChildJournal -Work $script:WriteWork -BatchId $script:BatchId }
+        $script:RefusedRuns = @(foreach ($arguments in @(@('-Action', 'Check'), @('-Action', 'Convert', '-Mode', 'Preview'), @('-Action', 'Convert', '-Mode', 'Apply', '-Force'))) { Invoke-Child -Scenario 'ModuleRefusal' -Work (New-ChildWork) -Arguments $arguments -TimeoutSeconds 120 })
         $script:InterruptWork = New-ChildWork
         $script:Interrupted = Invoke-Child -Scenario 'Interrupt' -Work $script:InterruptWork -Arguments @('-Action', 'Convert', '-Mode', 'Apply', '-Force') -TimeoutSeconds 90
         $script:InterruptBatch = [regex]::Match($script:Interrupted.Out, '(?m)^ *\S+ +Batch +(?<id>[0-9a-f]{8})\s*$').Groups['id'].Value
         $script:InterruptJournal = if ($script:InterruptBatch) { Get-ChildJournal -Work $script:InterruptWork -BatchId $script:InterruptBatch }
     }
 
+    It 'keeps what the refusal of a module told to do at the top of the Next steps of a Check, a Preview and an Apply, before the generic lines (Release 2.3.0)' {
+        $script:RefusedRuns.Count | Should -Be 3
+        foreach ($run in $script:RefusedRuns) {
+            $run.Exit | Should -Be 1 -Because $run.Out
+            $advice = $run.Out.IndexOf('Install-Module ExchangeOnlineManagement -MinimumVersion 3.10.1 -Force -Scope AllUsers')
+            $generic = $run.Out.IndexOf('then run the same command again:')
+            $advice | Should -BeGreaterThan 0 -Because $run.Out
+            $generic | Should -BeGreaterThan $advice -Because 'the advice comes first, the generic lines follow'
+            $run.Out | Should -Match ([regex]::Escape('.\Invoke-PraCloudMailbox.ps1 -Action'))
+        }
+    }
     It 'changes nothing for a run whose calls all answer: a Check and a Convert go through the guard and end as before' {
         $script:CheckPass.Exit | Should -Be 0 -Because $script:CheckPass.Out
         $script:CheckPass.Out | Should -Match '(?m)^\s*RESULT: PASS\s*$'
@@ -389,7 +404,7 @@ Describe 'Call time limit: a real run in its own process' {
         $script:Write.Exit | Should -Be 1 -Because $script:Write.Out
         $script:Write.Out | Should -Match 'Microsoft 365 did not answer within 3 seconds during Users: source of authority and Exchange plan \(Set-MailUser\)\. That last change may or may not have been applied'
         $script:Write.Out | Should -Match 'What this run already did is kept in the journal \(batch [0-9a-f]{8}\) and is never repeated\. Check the service health of Microsoft 365'
-        $script:Write.Out | Should -Match ('-Action Convert -Mode Apply -Batch {0} -ConfigPath' -f $script:BatchId)
+        $script:Write.Out | Should -Match ('-Action Convert -Mode Apply -Batch ''?{0}''? -ConfigPath' -f $script:BatchId)
         $script:Write.Out | Should -Match '(?m)^\s*RESULT: FAIL\s*$'
     }
     It 'leaves the journal as a crash would, but not open for ever: the batch partial, no object done or failed, the stop written, no step recorded for the change that did not answer' {
@@ -408,7 +423,7 @@ Describe 'Call time limit: a real run in its own process' {
         $script:Interrupted.Out | Should -Not -Match '(?m)^\s*RESULT: PASS\s*$'
         $script:Interrupted.Out | Should -Not -Match 'Convert finished'
         $script:Interrupted.Out | Should -Match 'the run was interrupted before it finished'
-        $script:Interrupted.Out | Should -Match ('-Action Convert -Mode Apply -Batch {0} -ConfigPath' -f $script:InterruptBatch)
+        $script:Interrupted.Out | Should -Match ('-Action Convert -Mode Apply -Batch ''?{0}''? -ConfigPath' -f $script:InterruptBatch)
     }
     It 'counts the objects of an interrupted Convert as pending and leaves the batch partial, not running and not complete' {
         $script:InterruptBatch | Should -Match '^[0-9a-f]{8}$'

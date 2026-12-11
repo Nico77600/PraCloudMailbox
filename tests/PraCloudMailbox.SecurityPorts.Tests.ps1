@@ -52,8 +52,74 @@ Describe 'Console, log and CSV sanitisation' {
         ConvertTo-PcmCsvCell '@SUM(A1)' | Should -BeExactly "'@SUM(A1)"
         ConvertTo-PcmCsvCell ' =1+1' | Should -BeExactly "' =1+1"
         ConvertTo-PcmCsvCell "   @SUM(A1)" | Should -BeExactly "'   @SUM(A1)"
-        ConvertTo-PcmCsvCell ([string][char]0x202E + '=1+1') | Should -BeExactly ("'" + [string][char]0x202E + '=1+1')
+        ConvertTo-PcmCsvCell ([string][char]0x202E + '=1+1') | Should -BeExactly '<0x202E>=1+1'
+        ConvertTo-PcmCsvCell ([string][char]0xFEFF + '=1+1') | Should -BeExactly ("'" + [string][char]0xFEFF + '=1+1')
         ConvertTo-PcmCsvCell 'normal text' | Should -BeExactly 'normal text'
+    }
+}
+
+Describe 'Release 2.3.0 - the CSV files show a control character as its placeholder, and keep the guard against a formula (production Common module)' -Tag 'Release230A' {
+    It 'shows every control character and bidirectional mark of a cell as a hexadecimal placeholder, as the console and the log do: <Name>' -ForEach @(
+        @{ Name = 'escape sequence'; Text = ('Alice' + [char]27 + '[31mRED'); Expected = 'Alice<0x1B>[31mRED' }
+        @{ Name = 'bell and backspace'; Text = ('a' + [char]7 + 'b' + [char]8 + 'c'); Expected = 'a<0x07>b<0x08>c' }
+        @{ Name = 'line breaks'; Text = ("first`r`nsecond`nthird"); Expected = 'first<0x0D><0x0A>second<0x0A>third' }
+        @{ Name = 'C1 range'; Text = ('x' + [char]0x85 + 'y'); Expected = 'x<0x85>y' }
+        @{ Name = 'bidirectional override in the middle'; Text = ('live' + [char]0x202E + 'txt'); Expected = 'live<0x202E>txt' }
+        @{ Name = 'a tab inside is kept'; Text = "a`tb"; Expected = "a`tb" }
+        @{ Name = 'a cell longer than the length of a console line is not cut'; Text = ('x' * 400); Expected = ('x' * 400) }) {
+        ConvertTo-PcmCsvCell $Text | Should -BeExactly $Expected
+    }
+    It 'applies the placeholder before the formula guard, so that a control character in front of a formula does not hide it' {
+        ConvertTo-PcmCsvCell ([string][char]13 + '=1+1') | Should -BeExactly '<0x0D>=1+1'
+        ConvertTo-PcmCsvCell ([string][char]27 + '@SUM(A1)') | Should -BeExactly '<0x1B>@SUM(A1)'
+        ConvertTo-PcmCsvCell "`t=1+1" | Should -BeExactly "'`t=1+1"
+        ConvertTo-PcmCsvCell $null | Should -BeNullOrEmpty
+        ConvertTo-PcmCsvCell '' | Should -BeExactly ''
+    }
+    It 'writes the placeholders in the per-run CSV file and in the global CSV files, one cell, no raw control character' {
+        $csv = Join-Path $script:Work 'placeholders.csv'
+        $context = @{ Action = 'Check'; Mode = 'Preview'; ExitCode = 0; CloudConnectFailed = $false; ResultStatus = ''
+            Issues = (New-Object 'Collections.Generic.List[object]'); Rows = (New-Object 'Collections.Generic.List[object]'); SkippedMembers = @() }
+        [void]$context.Rows.Add([ordered]@{ Identity = ('Bob' + [char]27 + '[2J' + [char]0x202E + 'cod.exe'); Kind = 'User'; ObjectGuid = 'g1'; Action = 'Check'; FinalStatus = 'Success'; Detail = "line one`r`nline two" })
+        InModuleScope PRA.Common -Parameters @{ Context = $context; Csv = $csv } -ScriptBlock { param($Context, $Csv) Write-PcmReport -Context $Context -Reports @{ Csv = $Csv; Html = ''; CsvFailed = $false; HtmlFailed = $false } }
+        $text = [IO.File]::ReadAllText($csv)
+        $text | Should -Match 'Bob<0x1B>\[2J<0x202E>cod\.exe'
+        $text | Should -Match 'line one<0x0D><0x0A>line two'
+        $text.Contains([string][char]27) | Should -BeFalse
+        $text.Contains([string][char]0x202E) | Should -BeFalse
+        @($text -split "`r`n" | Where-Object { $_ }).Count | Should -Be 2 -Because 'a header and one row: a line break in a cell does not make a new line'
+    }
+}
+
+Describe 'Release 2.3.0 - a batch ID that PowerShell would read as a number is quoted in the printed commands (production Common module)' -Tag 'Release230A' {
+    It 'leaves bare only an ID that starts with a letter of a hexadecimal word, and quotes every other value so that PowerShell reads back the exact text: <Id>' -ForEach @(
+        @{ Id = 'abcd1234'; Expected = 'abcd1234' }
+        @{ Id = 'ABCD1234'; Expected = 'ABCD1234' }
+        @{ Id = 'e4f5a6b7'; Expected = 'e4f5a6b7' }
+        @{ Id = '96829e48'; Expected = "'96829e48'" }
+        @{ Id = '00123456'; Expected = "'00123456'" }
+        @{ Id = '1a2b3c4d'; Expected = "'1a2b3c4d'" }
+        @{ Id = '12345678'; Expected = "'12345678'" }
+        @{ Id = ''; Expected = "''" }
+        @{ Id = "o'brien"; Expected = "'o''brien'" }
+        @{ Id = ([string][char]0x2019 + 'x'); Expected = ("'" + [char]0x2019 + [char]0x2019 + "x'") }
+        @{ Id = 'a b'; Expected = "'a b'" }) {
+        $argument = ConvertTo-PcmBatchArgument $Id
+        $argument | Should -BeExactly $Expected
+        $round = & ([scriptblock]::Create('function Read-Batch { param([string]$Batch) $Batch }; Read-Batch -Batch ' + $argument))
+        [string]$round | Should -BeExactly $Id
+    }
+    It 'is exported by the manifest, and used by every command line of the entry script and of the window' {
+        (Get-Command ConvertTo-PcmBatchArgument -ErrorAction Stop).ModuleName | Should -Not -BeNullOrEmpty
+        $entry = [IO.File]::ReadAllText((Join-Path $script:Repo 'package\Invoke-PraCloudMailbox.ps1'))
+        $entry | Should -Match ([regex]::Escape("`$parts += '-Batch ' + (ConvertTo-PcmBatchArgument `$BatchId)"))
+        $entry | Should -Not -Match '\$BatchId -match'
+        $entry | Should -Not -Match 'Convert -Batch \$\(\$context\.BatchId\)'
+        $entry | Should -Not -Match 'Recover -Batch \$Batch '
+        $data = [IO.File]::ReadAllText((Join-Path $script:Repo 'package\module\PRA.Gui.Data.ps1'))
+        $data | Should -Match 'ConvertTo-PcmBatchArgument \$options\[\$i\]'
+        $cloud = [IO.File]::ReadAllText((Join-Path $script:Repo 'package\module\PRA.Cloud.psm1'))
+        $cloud | Should -Match 'ConvertTo-PcmBatchArgument \$batch'
     }
 }
 

@@ -319,7 +319,7 @@ Describe 'Console: a batch end to end' {
         $card = Get-ConsoleCard $script:Convert Summary
         $next = @($card.Rows | Where-Object { $_.Text -match '^ {20}\S' })
         $next.Count | Should -BeGreaterThan 1
-        ($next | ForEach-Object { $_.Text }) -join "`n" | Should -Match ('\.\\Invoke-PraCloudMailbox\.ps1 -Action Recover -Batch {0} -ConfigPath' -f $script:Batch)
+        ($next | ForEach-Object { $_.Text }) -join "`n" | Should -Match ('\.\\Invoke-PraCloudMailbox\.ps1 -Action Recover -Batch ''?{0}''? -ConfigPath' -f $script:Batch)
         ($next | ForEach-Object { $_.Text }) -join "`n" | Should -Match 'Global report of batch'
         ($next | ForEach-Object { $_.Text }) -join "`n" | Should -Match 'Events of batch'
     }
@@ -338,7 +338,7 @@ Describe 'Console: a batch end to end' {
         $preview.Code | Should -Be 0
         (Get-ConsoleCard $preview Summary).Top.Text | Should -Match 'Recover preview finished - nothing was changed'
         $preview.Text | Should -Match ('Convert batch {0} of \d{{4}}-\d{{2}}-\d{{2}} \d{{2}}:\d{{2}}:\d{{2}} UTC: 7 object\(s\) to roll back' -f $script:Batch)
-        $preview.Text | Should -Match ('-Action Recover -Mode Apply -Batch {0} -ConfigPath' -f $script:Batch)
+        $preview.Text | Should -Match ('-Action Recover -Mode Apply -Batch ''?{0}''? -ConfigPath' -f $script:Batch)
         $global:ConsoleWaveSize = 2
         $recover = Invoke-Console @{ Action = 'Recover'; Mode = 'Apply'; Batch = $script:Batch; Force = $true }
         $global:ConsoleWaveSize = 0
@@ -369,7 +369,7 @@ Describe 'Console: a run that fails' {
         @($errorLines[1..5] | Where-Object { $_ -match '^ {20}\S+@contoso\.com: rollback stopped: ' }).Count | Should -Be 5
         $errorLines[6] | Should -Be '                    ... and 4 more, see the report'
         ($labels | Where-Object Label -eq 'Next').Text | Should -Match '^Some objects are not back yet\.'
-        $run.Text | Should -Match ('\.\\Invoke-PraCloudMailbox\.ps1 -Action Recover -Mode Apply -Batch {0} -ConfigPath' -f $batch)
+        $run.Text | Should -Match ('\.\\Invoke-PraCloudMailbox\.ps1 -Action Recover -Mode Apply -Batch ''?{0}''? -ConfigPath' -f $batch)
         (Get-ConsoleVerdict $run).Text | Should -Be '  RESULT: FAIL'
         @($run.Lines | Where-Object { $_.Text -match '^ {6}\S+ .*rollback stopped' } | ForEach-Object Color | Select-Object -Unique) | Should -Be @($script:Theme.Fail)
     }
@@ -384,7 +384,7 @@ Describe 'Console: a run that fails' {
         $card = Get-ConsoleCard $run Summary
         $card.Top.Text | Should -Match 'Recover stopped - see the errors below'
         (Get-ConsoleLabel $card.Rows | Where-Object Label -eq 'Error').Text | Should -Match 'Entra Connect cannot be used from this tool: the account of the run has no right on aadc01\.contoso\.com\. Fix that'
-        $run.Text | Should -Match ('\.\\Invoke-PraCloudMailbox\.ps1 -Action Recover -Mode Apply -Batch {0} -ConfigPath' -f $batch)
+        $run.Text | Should -Match ('\.\\Invoke-PraCloudMailbox\.ps1 -Action Recover -Mode Apply -Batch ''?{0}''? -ConfigPath' -f $batch)
         (Get-ConsoleVerdict $run).Text | Should -Be '  RESULT: FAIL'
         $global:PraFake.Calls.Count | Should -Be $before
     }
@@ -441,7 +441,7 @@ Describe 'Console: a run that needs a next step' {
         ($labels | Where-Object Label -eq 'Result').Text | Should -Be "5 done $script:Dot 3 pending $script:Dot 0 error(s) $script:Dot 0 skipped"
         ($labels | Where-Object Label -eq 'Warning').Text | Should -Be '3 warning(s) in total, see the log and the report'
         $run.Text | Should -Match 'Some objects or lists are not finished\. Fix what is named above, then resume them'
-        $run.Text | Should -Match '\.\\Invoke-PraCloudMailbox\.ps1 -Action Convert -Mode Apply -Batch [0-9a-f]{8} -ConfigPath'
+        $run.Text | Should -Match '\.\\Invoke-PraCloudMailbox\.ps1 -Action Convert -Mode Apply -Batch ''?[0-9a-f]{8}''? -ConfigPath'
         (Get-ConsoleVerdict $run).Text | Should -Be '  RESULT: PENDING'
         (Get-ConsoleVerdict $run).Color | Should -Be $script:Theme.Dim
     }
