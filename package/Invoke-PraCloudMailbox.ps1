@@ -210,7 +210,7 @@
 
 .NOTES
     Author     : Nicolas Fabert
-    Version    : 2.2.2
+    Version    : 2.3.0
     Requires   : PowerShell 7.6 or later for every action and for the window.
                  Collect: a domain-joined computer that reaches Exchange.Server with Kerberos.
                  Schedule: the same computer, in an elevated window.

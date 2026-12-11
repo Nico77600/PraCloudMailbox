@@ -1,9 +1,9 @@
 ﻿---
 title: PRA Cloud Mailbox
 subtitle: User guide
-version: 2.2.2
+version: 2.3.0
 author: Nicolas Fabert
-updated: 2026-11-30
+updated: 2026-12-11
 runtime: PowerShell 7.6 (engine and console)
 safety: Preview first, snapshot backed up off-site
 ---
@@ -118,6 +118,20 @@ Tick every box before you begin. If you cannot tick a box, stop and ask.
 - [ ] I know the **test person**: one real person who agrees to be moved first.
 - [ ] I know who to call if I am stuck. Name and phone number: ____________________
 
+### What each server needs
+
+Your administrator installs these programs once. The **Setup** page checks them with its lights.
+
+| What | Where | Why |
+|---|---|---|
+| **PowerShell 7.6 LTS** | Every computer | The tool runs in it. The older Windows PowerShell 5.1 does not work. |
+| **Access to an Exchange server** | The Collect computer | Collect reads the mailboxes and the shared mailbox permissions. |
+| **The cloud programs**: Exchange Online 3.10.1 or later, Microsoft Graph 2.41.1 or later | The cloud admin server | They talk to Microsoft 365. [Step 3](#3--install-the-two-programs) gives the commands. Nothing to install on the Collect computer. |
+| **Internet access to Microsoft 365** | The cloud admin server | The tool signs in and reads the mailboxes. |
+| **The tool folder, unblocked** | Every computer | Windows blocks files that come from the Internet. [Step 2](#2--put-the-tool-on-the-computer) unblocks them. |
+
+The tool checks the cloud programs before it uses them. It looks at the signature of every file. This takes a few seconds in each run on the cloud admin server. If a copy is not valid, the run stops before any sign-in. [Chapter 7](#7-when-something-goes-wrong) says what to do.
+
 ### Ask your administrator for these rights
 
 You do not need to understand this list. Give it to your administrator. The exact table is in the [administrator guide, chapter 4](PraCloudMailbox-Guide.md#4-prerequisites). That guide is the file `PraCloudMailbox-Guide.html`, in the same `docs` folder as this one.
@@ -150,12 +164,12 @@ You do this part **one time**. It is best to do it **before** the disaster, as a
 
 **Do:**
 
-1. Download `PraCloudMailbox-2.2.2.zip` and its `.sha256` file from the release page of the project. Take the two files named in the **Assets** list. Do **not** take the "Source code" archives: they are not the tool.
+1. Download `PraCloudMailbox-2.3.0.zip` and its `.sha256` file from the release page of the project. Take the two files named in the **Assets** list. Do **not** take the "Source code" archives: they are not the tool.
 2. Check the checksum. Open **PowerShell 7** (Start button, type `PowerShell 7`). Run these two lines in the folder of the download:
 
 ```powershell
-(Get-FileHash .\PraCloudMailbox-2.2.2.zip -Algorithm SHA256).Hash
-Get-Content .\PraCloudMailbox-2.2.2.zip.sha256
+(Get-FileHash .\PraCloudMailbox-2.3.0.zip -Algorithm SHA256).Hash
+Get-Content .\PraCloudMailbox-2.3.0.zip.sha256
 ```
 
 3. Compare the two values. The text file holds the hash, two spaces, and the file name. The letters can be capital or small. The hash must be the same.
@@ -262,6 +276,7 @@ This is the most important part of the preparation. Read it twice.
 8. **A snapshot and a batch stay in their environment.** The tool refuses, changing nothing, a snapshot or a batch made for another environment (the `Environment` name) or, for a batch, another tenant. The message names both. Use the settings file of the right environment.
 9. **Back up the journal too.** The journal is `data\PraCloudMailbox-journal.db`. It is written by Convert and Recover themselves, so the checksum does **not** cover it. It is the record of every change and the only input of the rollback. Copy it off-site **during** the operations, not only after. A Preview, a Check and a run that the snapshot check refuses never change it.
 10. **The cloud admin server remembers what it read.** Beside the journal it keeps a small text file, `PraCloudMailbox-seen.txt`. It has one line per Collect run. If a snapshot comes back under the same run with another content, the run warns. Keep that file with the journal. If it is damaged, the tool warns and goes on. You can delete it.
+11. **The Setup page has a Protection light.** It sums up the optional protections of your settings file: the encryption of the backups, a key for the snapshot, a seal for the journal, and the rights on the folders. It only looks. It never changes anything, and it never reads a key. **Grey** means that the optional protections are off. This is a valid choice. **Green** means that the protections that are on are ready. **Orange** means that a key or a certificate is missing, or that other people can reach the folders. **Red** means that your administrator asked the tool to stop on open folders, and they are open: an Apply would stop. The light shows the command that closes the folders. Give it to your administrator.
 
 The cloud admin server needs the snapshot. If Collect does not run on it, copy `data\PraCloudMailbox.db` **and** `data\PraCloudMailbox.db.sha256` there after each Collect. A second scheduled task can do it.
 
@@ -273,13 +288,21 @@ The cloud admin server needs the snapshot. If Collect does not run on it, copy `
 pwsh -STA -File D:\PRA\PraCloudMailbox\Invoke-PraCloudMailbox.ps1 -Gui
 ```
 
+**If PowerShell refuses the tool, or a black window stays open alone:** this computer cannot check the certificate of the publisher. It happens without Internet, for example on a server rebuilt after a disaster. Close the console. Open it again with this line:
+
+```powershell
+pwsh -ExecutionPolicy Bypass -STA -File D:\PRA\PraCloudMailbox\Invoke-PraCloudMailbox.ps1 -Gui
+```
+
+`-ExecutionPolicy Bypass` counts only for this window and the windows it opens. Nothing changes on the computer. The tool still checks its own signature and every file. If PowerShell still refuses, a company rule decides (a Group Policy). Stop and ask your administrator.
+
 **You should see:** the console opens on the **Setup** page. Look at the **lights**. A light is a small box with a mark. A **green check** means "this is ready". A **red cross** means "this is missing". An **amber** mark is a warning.
 
 ![The Setup page of a computer that can run every action: all the lights are green](images/console-setup-light.png)
 
 | Light | In plain words |
 |---|---|
-| **PowerShell 7.6** | The tool and the console need PowerShell 7.6 or later. |
+| **PowerShell 7.6** | The tool and the console need PowerShell 7.6 LTS. |
 | **Cloud modules** | The two programs of step 3. The text names the versions found. If one is missing, it gives the command to install it. |
 | **Microsoft 365 reachable** | Can this computer reach Microsoft 365 through the Internet? The console tries two addresses for a few seconds. If a firewall blocks it, the text says so. |
 | **Sign-in: certificate** | The certificate of the app registration: where it is, when it ends, if its private key can be read. Or **Sign-in: interactive**, when an administrator signs in. |
@@ -287,6 +310,7 @@ pwsh -STA -File D:\PRA\PraCloudMailbox\Invoke-PraCloudMailbox.ps1 -Gui
 | **Journal** | The file of the batches. It does not exist before the first Convert. |
 | **Exchange reachable** | Can this computer open a remote session to Exchange? Only Collect needs it, only before the disaster. |
 | **Daily Collect** | Is there a scheduled task that runs Collect on this computer? |
+| **Protection** | The optional protections of the settings file: encryption of the backups, a key for the snapshot, a seal for the journal, and the folder rights. It only looks. It never changes anything. |
 
 In the middle of the page, the box **This computer can run** says what this computer can do: **Everything**, **Collect**, **Cloud**, or **Nothing yet**. A computer that cannot run an action greys its card on the next page.
 
@@ -311,6 +335,8 @@ The run uses a copy of your settings. The tool lists every difference in the ban
 
 **Interactive sign-in.** With **Interactive sign-in**, an administrator signs in to Microsoft 365 in a window, instead of the certificate. The tool opens a **Microsoft sign-in window** on its own console. This works only when someone is at the keyboard. It cannot work in a scheduled task. Set `Cloud.SignIn` to `Interactive` in the file to make it the default.
 
+The sign-in window can open **behind other windows**. The black window of the run says so in one line. Look for the Microsoft window in the Windows taskbar, and sign in. Keep the black window open. If the window never appears, ask your administrator to set `Exo.DisableWAM` to `$true`: the sign-in then opens in your browser. A computer with the `AllSigned` policy cannot use the interactive sign-in. Your administrator then uses the certificate.
+
 ### 7 · Collect once, then check
 
 **In the console.** On a computer that can run Collect: **Choose a task →**, click the card **Collect a snapshot**, **Continue to verification →**, **Preview**, type **COLLECT** (small letters work too), press **Collect the snapshot**.
@@ -334,6 +360,8 @@ The first line is a **preview**: nothing is written. The second writes the snaps
 
 ![The Next steps page of Collect: copy the snapshot to the cloud admin server](images/console-collect-next-light.png)
 
+**A warning about SendAs.** Collect can warn about a shared mailbox. Some people may send as it only because of a right that it **inherits** in Active Directory. The tool does not copy those rights. The warning gives their number. The log lists them, on the line `PERMISSIONS INHERITED SENDAS`. After the move, give the right again in Exchange Online to the people who need it. The warning does not stop Collect.
+
 Copy the snapshot **and its `.sha256` file** to the cloud admin server. Then do the first **Check**: see [chapter 6](#6-check-and-read-the-report). Fix every red line until all the objects are ready.
 
 <!-- icon: cloud -->
@@ -346,7 +374,7 @@ Do this only on the day of the disaster, or for a rehearsal. There are two ways.
 | **Try one mailbox** | **Always first.** One person, to see that everything works. | Path 1 |
 | **Move more** | A group, an OU, a list, everything. In waves if you want. | Path 2 |
 
-Every move is a **batch**. A batch has a short **batch ID**, like `1a2b3c4d`. You need it to continue the move or to go back. The ID is on the **Next steps** page, in the report and in the journal.
+Every move is a **batch**. A batch has a short **batch ID**, like `1a2b3c4d`. You need it to continue the move or to go back. The ID is on the **Next steps** page, in the report and in the journal. Copy the command as the tool prints it. It puts the ID between quotes when PowerShell would read it as a number, for example `'96829e48'`.
 
 ### Path 1 · Try one mailbox
 
@@ -589,6 +617,8 @@ The tool works in waves. It checks each step before the next. It waits for Entra
 
 **You should see:** at the end, **The rollback is complete**, or **Part of the rollback remains**. In the second case, run the same command again: *Some objects are not back yet. Fix what is named above, then resume them (nothing is rolled back twice):*
 
+**A warning about an X500 address.** After a shared mailbox is recreated, the tool compares it with its cloud mailbox. The new object may lack the old cloud address, an X500 address. Then a reply to a mail that someone sent from the cloud would bounce. The tool gives one warning for each object, with the exact command. The same command is in the **Next steps**. Ask your administrator to run it on a domain controller. The tool never writes to Active Directory.
+
 ### Path 4 · Roll back in waves
 
 You can roll back a batch **in waves**. Take the objects of one wave first. The others wait. Then run again with the same batch.
@@ -698,6 +728,8 @@ Every run writes a log, a transcript, a CSV and an HTML **report**. The report i
 
 A **warning** is an orange word. It means "done, but read this".
 
+A name can hold a hidden control character. The CSV files and the log show it as a visible code, such as `<0x1B>`. Opening the file is safe.
+
 #### The global report
 
 A batch has **one global report**. It follows the batch from end to end: every Convert run, every resume, every follow-up, every Recover wave. Each object has its **journey**: every step, in time order. The tool writes it at the end of every Convert, Recover and `Check -Batch`, and puts its path in the **Next steps**. The **Open global report** button opens it.
@@ -719,7 +751,31 @@ The global report has **no limit**. Every object and every step is in it, howeve
 
 Find what you **see** in the left column. The middle column says what it **means**. The right column says what to **do**. If you are not sure, **stop and ask**. The messages are the real ones of the tool. A `…` stands for a name or a number that changes.
 
-### A run that stops
+### When you open the console
+
+| I see this | It means | Do this |
+|---|---|---|
+| A **light is red** on **Setup** | A program or a way to sign in is missing on this computer. | Read the red text. Ask your administrator to fix it. Press **Check again**. If the computer does only one job, a red light for the other job is normal. |
+| PowerShell **refuses to run** the tool, or a **black window stays open alone** while the console waits | This computer cannot check the certificate of the publisher of the tool. It happens without Internet, for example on a server rebuilt after a disaster. | Close the console. Open it again with the line of [step 6](#6--open-the-console), under **If PowerShell refuses the tool**. The tool still checks its own files. |
+| *-Action is missing: nothing was done.* | You gave no `-Action`. The tool never waits for an answer. | Add `-Action Collect`, `Check`, `Convert` or `Recover`. |
+| *PowerShell … is no longer supported: install PowerShell 7.6 or later* | You started the tool in PowerShell 7.5 (Windows PowerShell 5.1 stops even earlier, with a message that the script requires PowerShell 7.5). | Open **PowerShell 7.6** (`pwsh.exe`) and run the same command. |
+| *The cloud part cannot run on this computer.* with *the tool needs version … or later* | A cloud module is old or missing. **Nothing was changed.** | Run the `Install-Module` command written in the message. Then run again. |
+| *Certificate … not found in Cert:\CurrentUser\My nor Cert:\LocalMachine\My.* | The certificate of the app is not on this computer. **Nothing was changed.** | Import the certificate with its private key. Or ask for an interactive sign-in. |
+| *Cloud.SignIn = Interactive needs a window where you can sign in* | The sign-in is interactive, but PowerShell was started without a window to answer. | Open PowerShell 7 normally and run again. Or use the certificate. |
+| *… is not validly signed by Microsoft* | A file of a cloud program, on this computer, has no valid Microsoft signature. Or a copy that nobody installed sits in front of the real one. **Nothing was sent to Microsoft 365.** | Ask your administrator to read the message. It names the folder. Delete a copy that nobody installed, or install the program again. Then run the command again. |
+| *… is published unsigned and its SHA-256 is …, which this version of the tool does not know* | The Microsoft Graph program is a version that the tool does not know yet. **Nothing was changed.** | Ask your administrator to install the version that the message names. |
+| *Exo.DisableWAM must be $true or $false.* | A setting of the sign-in holds a wrong value. | Ask your administrator to correct the settings file. |
+| The **sign-in window does not open** | The Microsoft sign-in window can hide behind another window. | Look in the Windows taskbar for the black window named *PRA Cloud Mailbox - cloud sign-in*. It says where to look. Click the Microsoft window and sign in. Do not close the black window. If the window never appears, ask your administrator to set `Exo.DisableWAM` to `$true`. |
+| An orange line *Package integrity: the certificate chain of the publisher cannot be built* | This computer cannot check the certificate of the publisher (no Internet, as on an isolated server). The signature itself is valid, so the tool starts. | Nothing to do. Your administrator can install the publisher certificate to remove the line. |
+| The button **Choose a task** is **grey** | A needed light is red, or the settings file is wrong. | Fix the red light. If a message talks about the settings file, open the file and look at the line named. |
+| *An Exchange Online session already exists in this PowerShell window* | The tool does not use or close a session that it did not open. | Open a new PowerShell 7 window. If your PowerShell profile signs in to Exchange Online, start it with `-NoProfile`. Run the command again. |
+| *… session is in tenant …, and Cloud.TenantId is …*, for Exchange Online or for Security & Compliance | The sign-in went to another tenant than the one of the settings file. Nothing was changed. | With the certificate sign-in, check `Cloud.Organization` and `Cloud.TenantId`. With the interactive sign-in, sign in with an account of the tenant named in the message. Run the command again. |
+
+#### Module messages
+
+The tool checks the cloud programs before any change, and it checks their signatures before it uses them. Each message gives the versions found, the minimum, and the **exact `Install-Module` command**. One module per command. If another version of Microsoft Graph is already loaded in the window, close every PowerShell window and start again in a new one.
+
+### During a preview or a run
 
 ![The Run page of a run that stopped at the second step: the step is red](images/console-run-failed-light.png)
 
@@ -731,22 +787,10 @@ Find what you **see** in the left column. The middle column says what it **means
 
 | I see this | It means | Do this |
 |---|---|---|
-| *-Action is missing: nothing was done.* | You gave no `-Action`. The tool never waits for an answer. | Add `-Action Collect`, `Check`, `Convert` or `Recover`. |
-| *PowerShell … is no longer supported: install PowerShell 7.6 or later* | You started the tool in PowerShell 7.5 (Windows PowerShell 5.1 stops even earlier, with a message that the script requires PowerShell 7.5). | Open **PowerShell 7.6** (`pwsh.exe`) and run the same command. |
-| *The cloud part cannot run on this computer.* with *the tool needs version … or later* | A cloud module is old or missing. **Nothing was changed.** | Run the `Install-Module` command written in the message. Then run again. |
-| *Certificate … not found in Cert:\CurrentUser\My nor Cert:\LocalMachine\My.* | The certificate of the app is not on this computer. **Nothing was changed.** | Import the certificate with its private key. Or ask for an interactive sign-in. |
-| *Cloud.SignIn = Interactive needs a window where you can sign in* | The sign-in is interactive, but PowerShell was started without a window to answer. | Open PowerShell 7 normally and run again. Or use the certificate. |
 | *Tenant prerequisites not met (see above): nothing was changed.* | A permission, a licence group or a free unit is missing. | Run **Check**. Read the lines in red. Ask your administrator. |
-| *No complete snapshot in …: run Collect -Mode Apply* | The snapshot file is not on this computer. | Copy `PraCloudMailbox.db` and its `.sha256` file here. |
-| *… was changed after its last Collect* … *Nothing was changed.* | The snapshot file does not match its `.sha256` file. | **Restore the file from your external backup.** Use `-AcceptUnverifiedSnapshot` only if you know why and accept it. |
-| *… so the tool cannot prove it is the file written by Collect* | The snapshot has no `.sha256` file. A Preview and a Check only warn. A **Convert or a Recover in Apply mode stops**, and nothing is changed. | Copy the `.sha256` file with the snapshot. If you know the file is the right one, add `-AcceptUnverifiedSnapshot`. |
-| *Batch … was made from snapshot …, which is not in …* or *… is not the snapshot that batch … was made from* | The snapshot of the batch was deleted or replaced. **Nothing was changed.** | Copy the file of that snapshot from `data\backup` over `data\PraCloudMailbox.db`, with its `.sha256` file. Run the command again. |
-| *Collect found no mailbox …* or *… fewer than the last complete snapshot …* | Collect refused to replace the good snapshot with one that lost its mailboxes. | Find out why Exchange returned fewer mailboxes. Ask your administrator before you raise `Collect.MaxDropPercent`. |
 | *The Entra ID account with this UPN is probably not this person …* (**ENTRA_WRONG_OBJECT**) | The account was found by sign-in name only, and its mailbox is not the one of the snapshot. **Nothing was changed on it.** | Ask your administrator to fix the account or the sign-in name in Entra ID, or leave the object out. |
 | *Convert batch … cannot be resumed: Recover batch … already rolled back objects of it* | A rollback already touched this batch. | Do not continue it. Start a new Convert for the objects that are not converted. |
 | **ANCHOR_SHAPE**, **ANCHOR_IDENTITY** or **ANCHOR_TAG** on one object of a Recover | The cloud does not agree with the journal and the snapshot for this object. **Nothing was changed on it.** The other objects go on. | Ask your administrator to look at the object in Entra ID and Exchange Online. If it is the right one, set `Recover.RequireAnchors = $false` in the settings file. Run Recover again, then set it back. |
-| *Snapshot run … was read on this host … with another content* | This computer read a snapshot of the same Collect run before. It was not the same. | Compare the file with the copy in `data\backup` and with your off-site copy. Do this before you go on. |
-| *Snapshot … was collected in the domain … and the snapshot before it … in …* | The snapshot file holds snapshots of two domains. | Find where the files came from. Ask your administrator. |
 | *Convert batch … gave the Exchange plan of its users with Licensing.Users.Mode = …* | The licence mode in the settings file is not the one of the batch. **Nothing was changed.** | Put the mode of the batch back in the settings file. Run Recover again. |
 | *The run is refused: the task, the objects or the settings changed since the preview* (console) | A file of the run changed after the preview. | Press **Preview** again. |
 | `RESULT: FAIL` after Ctrl+C or a closed window | The run was interrupted before its end. The batch is **partial**. | Run the command given in the Next steps. What was finished is kept. |
@@ -759,17 +803,16 @@ Find what you **see** in the left column. The middle column says what it **means
 | *Cancelled by the operator: nothing was changed.* | You answered no to the confirmation. | Run the command again and answer yes. |
 | *The run stopped before it wrote its journal: nothing was changed in the tenant.* | The run failed before it changed anything. | Fix the problem named above. Run the same command again. |
 | *Cannot open the remote session to Exchange on …* | Collect cannot reach the Exchange server. | Check that the computer is domain-joined, the account may use Exchange PowerShell, and the server answers. |
+| *Exchange Online finds several recipients for the resource key …* | A cloud room or equipment has an address with an apostrophe, and several objects match it. The tool does not guess. **Nothing was changed on it.** | Ask your administrator to remove the duplicate address or object. The message gives the command that lists them. Run the command again. |
+| *… the recreated object does not carry the X500 address of its cloud mailbox …* | A shared mailbox is back, but it lacks the old cloud address. A reply to a mail sent from the cloud would bounce. | Ask your administrator to run the `Set-ADUser` command of the warning. It is also in the **Next steps**. The tool never writes to Active Directory. |
 
-### Part of the work remains
+#### Part of the work remains
 
 | I see this | It means | Do this |
 |---|---|---|
 | **Part of the conversion remains** or *Some objects or lists are not finished. Fix what is named above, then resume them (nothing is converted twice):* | Some objects are not finished. It is **not** an error. | Run the command given after the message. It continues the batch. |
 | **Part of the rollback remains** or *Some objects are not back yet. Fix what is named above, then resume them (nothing is rolled back twice):* | Some objects are not back yet. | Run the command given after the message. |
 | *no cloud mailbox yet after …: run Convert -Batch … again later* | Exchange Online is still creating the mailbox. | Wait a few minutes. Run the same command with `-Batch`. |
-| *… was made for Environment '…' and the configuration says '…'* or *… was made in tenant … and Cloud.TenantId is …* | The snapshot or the batch belongs to another environment or tenant. Nothing was changed. | Run the command with the settings file of that environment or tenant. |
-| *An Exchange Online session already exists in this PowerShell window* | The tool does not use or close a session that it did not open. | Open a new PowerShell 7 window. If your PowerShell profile signs in to Exchange Online, start it with `-NoProfile`. Run the command again. |
-| *… session is in tenant …, and Cloud.TenantId is …*, for Exchange Online or for Security & Compliance | The sign-in went to another tenant than the one of the settings file. Nothing was changed. | With the certificate sign-in, check `Cloud.Organization` and `Cloud.TenantId`. With the interactive sign-in, sign in with an account of the tenant named in the message. Run the command again. |
 | *Signing out of Microsoft 365 failed (…). This does not change the result of the run.* | The work of the run is done, and the sign-out did not work. This is a warning, not an error. | Close this PowerShell window before you run another tool. |
 | *Entra Connect cannot be used from this tool: …* | The rollback could not reach Entra Connect with the account of the run. Nothing was changed. In a Preview it is a warning, and the first next step says to fix it. | Do what the message says (account, server name, firewall), or ask the administrator to set `EntraConnect.Mode = 'Manual'`. Then run the same command again. |
 | *not synchronised from AD yet: run Entra Connect, then Recover -Batch again* | Entra Connect has not yet sent the object back. | Run a synchronisation on Entra Connect. Then run again. |
@@ -777,17 +820,27 @@ Find what you **see** in the left column. The middle column says what it **means
 | *back on-premises; case hold not stamped yet* | The user is back. The hold is still being applied. | Run Recover again later to check it. The hold is never removed from an object that is back. |
 | *other hold(s) on the cloud mailbox block the rollback* | Another hold on the user's cloud mailbox stops the switch back. | Remove that hold. Run Recover again. |
 
-### Stop after the current object
+#### Stop after the current object
 
 The button **Stop after the current object** ends a run cleanly. The result is **Pending**. Nothing is half-done. Continue with the same command.
 
-### The snapshot says Changed
+### The snapshot, the journal and the backups
+
+| I see this | It means | Do this |
+|---|---|---|
+| *No complete snapshot in …: run Collect -Mode Apply* | The snapshot file is not on this computer. | Copy `PraCloudMailbox.db` and its `.sha256` file here. |
+| *… was changed after its last Collect* … *Nothing was changed.* | The snapshot file does not match its `.sha256` file. | **Restore the file from your external backup.** Use `-AcceptUnverifiedSnapshot` only if you know why and accept it. |
+| *… so the tool cannot prove it is the file written by Collect* | The snapshot has no `.sha256` file. A Preview and a Check only warn. A **Convert or a Recover in Apply mode stops**, and nothing is changed. | Copy the `.sha256` file with the snapshot. If you know the file is the right one, add `-AcceptUnverifiedSnapshot`. |
+| *Batch … was made from snapshot …, which is not in …* or *… is not the snapshot that batch … was made from* | The snapshot of the batch was deleted or replaced. **Nothing was changed.** | Copy the file of that snapshot from `data\backup` over `data\PraCloudMailbox.db`, with its `.sha256` file. Run the command again. |
+| *Collect found no mailbox …* or *… fewer than the last complete snapshot …* | Collect refused to replace the good snapshot with one that lost its mailboxes. | Find out why Exchange returned fewer mailboxes. Ask your administrator before you raise `Collect.MaxDropPercent`. |
+| *Snapshot run … was read on this host … with another content* | This computer read a snapshot of the same Collect run before. It was not the same. | Compare the file with the copy in `data\backup` and with your off-site copy. Do this before you go on. |
+| *Snapshot … was collected in the domain … and the snapshot before it … in …* | The snapshot file holds snapshots of two domains. | Find where the files came from. Ask your administrator. |
+| *… so the two domains cannot be compared* | The snapshot and the one before it (or the batch) hold different parts of the domain identity. This is a warning. | Compare the file with the copy in `data\backup`. The next Collect records both parts. |
+| *… was made for Environment '…' and the configuration says '…'* or *… was made in tenant … and Cloud.TenantId is …* | The snapshot or the batch belongs to another environment or tenant. Nothing was changed. | Run the command with the settings file of that environment or tenant. |
+
+#### The snapshot says Changed
 
 A red light **Snapshot** or the message *… was changed after its last Collect* means: the file is not the one Collect wrote. **Do not go on.** Restore the file and its `.sha256` file from your external backup. If you have no backup, you must decide: ask the owner of the tool. Using `-AcceptUnverifiedSnapshot` is your decision, and it is written in the banner, the log, the summary and the report.
-
-### Module messages
-
-The tool checks the cloud modules before any change. Each message gives the versions found, the minimum, and the **exact `Install-Module` command**. One module per command. If another version of Microsoft Graph is already loaded in the window, close every PowerShell window and start again in a new one.
 
 <!-- icon: book -->
 ## 8. Picture dictionary
@@ -801,7 +854,7 @@ Each page of the console, one by one. The picture shows the page. The table name
 | Part | What it is |
 |---|---|
 | **Environment**, **This computer can run**, **This computer** | The environment name, what this computer can do, its name and the account signed in. |
-| **Prerequisites** | The lights. **Check again** looks at them again. |
+| **Prerequisites** | The lights. **Check again** looks at them again. The light **Protection** only shows the optional protections. |
 | **This run** | What applies to this run. **Change…** opens the settings for this run only. |
 | **Config** | The settings file. **Open** opens it. **Reload** reads it again. |
 | **Choose a task →** | Goes to the Task page. It is grey while a light blocks the way. |
