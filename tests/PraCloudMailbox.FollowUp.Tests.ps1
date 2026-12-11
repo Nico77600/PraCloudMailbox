@@ -19,6 +19,7 @@ BeforeAll {
     . (Join-Path $PSScriptRoot 'GraphRequestContext.Fake.ps1')
     function global:Connect-MgGraph { [CmdletBinding()] param($ClientId, $TenantId, $CertificateThumbprint, $ContextScope, [switch]$NoWelcome, $Scopes) }
     function global:Disconnect-MgGraph { [CmdletBinding()] param() }
+    Initialize-PraFakeGraphModule
     . (Join-Path $PSScriptRoot 'ExoSession.Fake.ps1')
     function global:Connect-IPPSSession { [CmdletBinding()] param($AppId, $CertificateThumbprint, $Organization, $ShowBanner, $CommandName, $UserPrincipalName, [switch]$EnableSearchOnlySession) }
     function script:New-FollowConfig {

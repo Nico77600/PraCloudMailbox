@@ -25,6 +25,7 @@ BeforeAll {
     . (Join-Path $PSScriptRoot 'ExoSession.Fake.ps1')
     function global:Connect-MgGraph { [CmdletBinding()] param($ClientId, $TenantId, $CertificateThumbprint, $ContextScope, [switch]$NoWelcome, $Scopes) }
     function global:Disconnect-MgGraph { [CmdletBinding()] param() }
+    Initialize-PraFakeGraphModule
     $script:Tree = Join-Path ([IO.Path]::GetTempPath()) ('VERMOD-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
     $null = New-Item -ItemType Directory -Path $script:Tree -Force
     $script:OriginalModulePath = $env:PSModulePath
@@ -168,7 +169,7 @@ Describe 'Release 2.3.0 - the modules are imported by the full path of a copy wh
             @($result.UnknownFiles)[0].Sha256 | Should -BeExactly $own
         }
     }
-    It 'pins the SHA-256 of the unsigned loader per version of Microsoft.Graph.Authentication, in one place, the same values as the sister tool, in any letter case' {
+    It 'pins the SHA-256 of the unsigned loader per version of Microsoft.Graph.Authentication, in one place, for 2.41.1, 2.41.2 and 2.42.0, in any letter case' {
         Get-PcmPinnedModuleFileHash -Module 'Microsoft.Graph.Authentication' -Version '2.41.1' -Relative $script:LoaderRelative | Should -BeExactly $script:PinnedHash
         Get-PcmPinnedModuleFileHash -Module 'MICROSOFT.GRAPH.AUTHENTICATION' -Version '2.41.1' -Relative 'dependencies\core\microsoft.graph.authentication.loader.dll' | Should -BeExactly $script:PinnedHash
         Get-PcmPinnedModuleFileHash -Module 'Microsoft.Graph.Authentication' -Version '2.41.2' -Relative $script:LoaderRelative | Should -BeExactly 'FF5AD3B7E53047D15ECC85B6F78EC6E48B877EA453D537E57658CFD0B5EB9695'
@@ -484,7 +485,7 @@ Describe 'Release 2.3.0 - an interactive sign-in says where it waits, and Exo.Di
     It 'has no automatic switch to the browser and no permanent change of the broker option: Exo.DisableWAM alone turns the broker off, for the sign-in only (static check of the production code)' {
         $cloud = [IO.File]::ReadAllText((Join-Path $script:Source 'module\PRA.Cloud.psm1'))
         ([regex]::Matches($cloud, 'Set-MgGraphOption -DisableLoginByWAM \$(previous|disableWam|wamPrevious)\b')).Count | Should -Be 3
-        $cloud | Should -Match '(?s)if \(\[bool\]\$wamPrevious -ne \[bool\]\$disableWam\) \{.*?Write-PcmGraphOptionMarker -Context \$Context -Previous \$wamPrevious; Set-MgGraphOption -DisableLoginByWAM \$disableWam'
+        $cloud | Should -Match '(?s)if \(\[bool\]\$wamPrevious -ne \[bool\]\$disableWam\) \{.*?Write-PcmGraphOptionMarker -Context \$Context -Previous \$wamPrevious; Microsoft\.Graph\.Authentication\\Set-MgGraphOption -DisableLoginByWAM \$disableWam'
         $cloud | Should -Match 'pcm-graphoption-restore\.json'
         $process = [IO.File]::ReadAllText((Join-Path $script:Source 'module\PRA.Gui.Process.ps1'))
         $process | Should -Match "PCM_OWN_CONSOLE = \`$null \}"
@@ -721,5 +722,73 @@ Describe 'Release 2.3.0 - an interactive sign-in says where it waits, and Exo.Di
         $on.Status | Should -Be 'Warn'
         $off.Detail | Should -BeLike 'A Microsoft sign-in window opens when the run starts.*'
         $off.Status | Should -Be 'Ok'
+    }
+    It 'reads Exo.DisableWAM in the console with the rule of the engine: a value that is not a boolean is shown as invalid, never as the browser sign-in (<Case>)' -ForEach @(
+        @{ Case = 'invalid'; Invalid = $true; Status = 'Fail'; Like = '*Exo.DisableWAM*must be $true or $false*' }
+        @{ Case = 'valid'; Invalid = $false; Status = 'Ok'; Like = 'A Microsoft sign-in window opens when the run starts.*' }) {
+        $modules = @([pscustomobject]@{ Name = 'Microsoft.Graph.Authentication'; Version = [version]'2.41.1' }, [pscustomobject]@{ Name = 'ExchangeOnlineManagement'; Version = [version]'3.10.1' })
+        $request = @{ Edition = 'Core'; Version = '7.6.1'; Modules = $modules; SignIn = 'Interactive'; Tenant = '33333333-3333-3333-3333-333333333333'; DisableWam = $false; DisableWamInvalid = $Invalid }
+        $light = (Get-PcmGuiPrerequisite -Request $request).Lights | Where-Object { $_.Name -eq 'Sign-in: interactive' }
+        $light.Status | Should -Be $Status
+        $light.Detail | Should -BeLike $Like
+        $guiText = [IO.File]::ReadAllText((Join-Path $script:Source 'module\PRA.Gui.psm1'))
+        $guiText | Should -Match '\$wamSetting = Get-PcmValue \$config\.Exo ''DisableWAM'' \$false'
+        $guiText | Should -Match '\$request\.DisableWam = \(\$wamSetting -is \[bool\]\) -and \$wamSetting'
+        $guiText | Should -Match '\$request\.DisableWamInvalid = \(\$wamSetting -isnot \[bool\]\)'
+    }
+}
+
+Describe 'Release 2.3.0 - the Microsoft commands are called by the name of their module, the signature facts are compared exactly, the skipped Graph notice needs a usable version' -Tag 'Release230B' {
+    It 'calls every command of Microsoft.Graph.Authentication with the name of its module, so that a function or alias of the same name in the session is never run in its place (static check of the production code)' {
+        $path = Join-Path $script:Source 'module\PRA.Cloud.psm1'
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$null, [ref]$null)
+        $names = 'Get-MgContext', 'Get-MgRequestContext', 'Set-MgRequestContext', 'Get-MgGraphOption', 'Set-MgGraphOption', 'Connect-MgGraph', 'Disconnect-MgGraph', 'Invoke-MgGraphRequest'
+        $commands = @($ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] }, $true))
+        $bare = @($commands | Where-Object { $_.GetCommandName() -in $names })
+        $bare | ForEach-Object { $_.Extent.Text } | Should -BeNullOrEmpty
+        $qualified = @($commands | Where-Object { $name = $_.GetCommandName(); $name -and $name.StartsWith('Microsoft.Graph.Authentication\', [StringComparison]::Ordinal) })
+        $qualified.Count | Should -BeGreaterOrEqual 18
+        foreach ($command in $qualified) { ($command.GetCommandName() -replace '^Microsoft\.Graph\.Authentication\\', '') | Should -BeIn $names }
+    }
+    It 'compares the status of a signature and the name of the Newtonsoft signer exactly: another letter case is not trusted (<Name>)' -ForEach @(
+        @{ Name = 'exact'; Status = 'Valid'; Signer = 'Json.NET (.NET Foundation)'; Ok = $true }
+        @{ Name = 'status in another letter case'; Status = 'valid'; Signer = 'Json.NET (.NET Foundation)'; Ok = $false }
+        @{ Name = 'signer in another letter case'; Status = 'Valid'; Signer = 'json.net (.net foundation)'; Ok = $false }) {
+        $base = Join-Path $script:Tree ('exact-' + [guid]::NewGuid().ToString('N').Substring(0, 6))
+        foreach ($relative in 'Microsoft.Graph.Authentication.psd1', 'Dependencies\Core\Newtonsoft.Json.dll') {
+            $file = Join-Path $base $relative
+            $null = New-Item -ItemType Directory -Path (Split-Path $file -Parent) -Force
+            [IO.File]::WriteAllText($file, 'x')
+        }
+        $global:PcmVerifiedState = @{ Status = $Status; Signer = $Signer; Base = $base }
+        try {
+            $result = InModuleScope PRA.Cloud {
+                Mock Get-PcmFileSignatureFact {
+                    if ($Path -like '*Newtonsoft.Json.dll') { [pscustomobject]@{ Status = $global:PcmVerifiedState.Status; Signer = $global:PcmVerifiedState.Signer; Root = ('AB' * 20) } }
+                    else { [pscustomobject]@{ Status = 'Valid'; Signer = 'Microsoft Corporation'; Root = '8F43288AD272F3103B6FB1428485EA3014C0BCFE' } }
+                }
+                Test-PcmModuleSignature -ModuleBase $global:PcmVerifiedState.Base -Module 'Microsoft.Graph.Authentication' -Version '2.41.1'
+            }
+        } finally { Remove-Variable -Name PcmVerifiedState -Scope Global -ErrorAction SilentlyContinue }
+        $result.Ok | Should -Be $Ok -Because (@($result.Problems) -join '; ')
+        if (-not $Ok) { @($result.Problems)[0] | Should -BeLike 'Dependencies\Core\Newtonsoft.Json.dll: *' }
+    }
+    It 'says the Graph versions that were left out only when a version is usable: no notice when the Graph report is not Ok, the notice when it is' -ForEach @(
+        @{ Ok = $false; Notices = 0 }
+        @{ Ok = $true; Notices = 1 }) {
+        $path = Join-Path $script:Source 'Invoke-PraCloudMailbox.ps1'
+        $function = [System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$null, [ref]$null).Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Test-PcmCloudModuleAvailable' }, $true)
+        $function | Should -Not -BeNullOrEmpty
+        . ([scriptblock]::Create($function.Extent.Text))
+        $context = @{ Config = @{ Exo = @{ MinModuleVersion = '3.10.1' }; Security = @{ AcceptedModuleFileHashes = @() } }; Warnings = 0 }
+        $global:PcmVerifiedState = @{ GraphOk = $Ok }
+        try {
+            Mock Get-PcmCloudModuleReport { [pscustomobject]@{ Ok = [bool]$global:PcmVerifiedState.GraphOk; Messages = @('SYNTHETIC'); Graph = [pscustomobject]@{ Ok = [bool]$global:PcmVerifiedState.GraphOk; Version = $(if ($global:PcmVerifiedState.GraphOk) { '2.41.1' } else { '' }); Message = ''; Skipped = @() }; Exo = [pscustomobject]@{ Ok = $true; Version = '3.10.1'; Message = '' } } }
+            Mock Write-PcmGraphSkippedNotice { }
+            Mock Write-PcmItem { }
+            $failure = try { Test-PcmCloudModuleAvailable; '' } catch { $_.Exception.Message }
+        } finally { Remove-Variable -Name PcmVerifiedState -Scope Global -ErrorAction SilentlyContinue }
+        Should -Invoke Write-PcmGraphSkippedNotice -Times $Notices -Exactly
+        if ($Ok) { $failure | Should -BeExactly '' } else { $failure | Should -BeLike 'The cloud part cannot run on this computer.*' }
     }
 }

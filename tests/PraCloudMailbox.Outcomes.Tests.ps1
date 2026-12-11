@@ -29,6 +29,8 @@ Describe 'Outcomes and batches of Check, Convert and Recover (fake tenant)' -Ski
         Import-Module (Join-Path $root 'module\PRA.Store.psm1') -Force
         Import-Module (Join-Path $root 'module\PRA.Cloud.psm1') -Force
         . (Join-Path $PSScriptRoot 'FakeTenant.ps1')
+        # The batch ID as the commands of the tool must write it: bare only for a hexadecimal word that starts with a letter, otherwise single-quoted.
+        function script:Get-ExpectedBatchArgument { param([string]$Id) if ($Id -match '^[a-f][0-9a-f]*\z') { $Id } else { "'" + $Id + "'" } }
         $global:PraFakeSetUser = (Get-Command Set-User).ScriptBlock
         # The functions of the entry script, without its main block (which re-imports the modules and would drop the mocks).
         $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $root 'Invoke-PraCloudMailbox.ps1'), [ref]$null, [ref]$null)
@@ -382,7 +384,7 @@ Describe 'Outcomes and batches of Check, Convert and Recover (fake tenant)' -Ski
             { Invoke-PcmRecover } | Should -Throw "Convert batch $convert gave the Exchange plan of its users with Licensing.Users.Mode = Group, and the configuration now says Direct*Nothing was changed."
             $context.NoChangeMade | Should -BeTrue
             $context.NextSteps[0] | Should -Match 'Set Licensing.Users.Mode back to Group'
-            $context.NextSteps[1] | Should -Match "-Action Recover -Mode Apply -Batch '?$convert"
+            $context.NextSteps[1] | Should -Match ('-Action Recover -Mode Apply -Batch ' + [regex]::Escape((Get-ExpectedBatchArgument $convert)) + '(\s|$)')
             $global:PraFake.Calls.Count | Should -Be $calls
             $script:alice.Type | Should -Be 'UserMailbox'
         }
@@ -455,6 +457,7 @@ Describe 'Outcomes and batches of Check, Convert and Recover (fake tenant)' -Ski
             $found.Count | Should -Be $Warned
             if ($Warned) {
                 $found[0].Message | Should -BeLike ('compta@contoso.com: *(X500:' + $dn + ')*')
+                $found[0].Message | Should -BeLike ("*with: Set-ADUser -Identity '*' -Add @{proxyAddresses='X500:" + $dn.Replace("'", "''") + "'}")
                 $line = @($context.NextSteps | Where-Object { $_ -like 'Set-ADUser -Identity *' })
                 $line.Count | Should -Be 1
                 $line[0] | Should -BeLike "Set-ADUser -Identity '*' -Add @{proxyAddresses='X500:/o=ExchangeLabs/ou=Exchange Administrative Group (FYDIBOHF23SPDLT)/cn=Recipients/cn=cloud-o''compta'}"
@@ -473,6 +476,61 @@ Describe 'Outcomes and batches of Check, Convert and Recover (fake tenant)' -Ski
             (Get-E2ERow 'compta@contoso.com').FinalStatus | Should -Be 'Success'
             @($context.WarningList | Where-Object { $_.Message -match 'X500 address of its cloud mailbox' }).Count | Should -Be 0
             [IO.File]::ReadAllText($context.LogFile) | Should -Match 'the X500 address of the cloud mailbox was not checked on the recreated object'
+        }
+
+        It 'warns once, and says how to check by hand with the exact command, when the inactive mailbox cannot be told from another one (<Case>)' -ForEach @(
+            @{ Case = 'several inactive mailboxes have the GUID'; Note = '2 inactive mailboxes have this ExchangeGuid' }
+            @{ Case = 'none has it'; Note = 'no inactive mailbox has this ExchangeGuid' }) {
+            Start-E2E -Action Convert -Scope SharedOnly
+            Invoke-PcmConvert
+            $convert = $context.BatchId
+            Close-E2E
+            $script:UndeterminedNote = $Note
+            Mock Get-PcmCloudLegacyDn { [pscustomobject]@{ X500 = ''; Note = $script:UndeterminedNote; Undetermined = $true } }
+            Start-E2E -Action Recover -Batch $convert
+            Invoke-PcmRecover
+            (Get-E2ERow 'compta@contoso.com').FinalStatus | Should -Be 'Success'
+            $found = @($context.WarningList | Where-Object { $_.Message -match 'X500 address of the cloud mailbox could not be determined' })
+            $found.Count | Should -Be 1
+            $found[0].Message | Should -BeLike ('compta@contoso.com: the X500 address of the cloud mailbox could not be determined (' + $Note + '). Check it by hand: Get-Mailbox -InactiveMailboxOnly -Identity ''*'' | Format-List ExchangeGuid, LegacyExchangeDN, WhenSoftDeleted. If the object that has the ExchangeGuid * has a LegacyExchangeDN and the recreated object does not carry it as an X500 address, add it with: Set-ADUser -Identity ''*'' -Add @{proxyAddresses=''X500:<LegacyExchangeDN>''}')
+            @($context.NextSteps | Where-Object { $_ -like 'Set-ADUser*' }).Count | Should -Be 0
+        }
+
+        It 'takes the X500 address of the inactive mailbox whose ExchangeGuid is the recorded one, and of no other (<Case>)' -ForEach @(
+            @{ Case = 'one mailbox, the right one'; Right = 1; Others = 0; Undetermined = $false; Note = '' }
+            @{ Case = 'the right one and the mailbox of another object'; Right = 1; Others = 1; Undetermined = $false; Note = '' }
+            @{ Case = 'only the mailbox of another object'; Right = 0; Others = 1; Undetermined = $true; Note = 'no inactive mailbox has this ExchangeGuid' }
+            @{ Case = 'two mailboxes with the GUID'; Right = 2; Others = 0; Undetermined = $true; Note = '2 inactive mailboxes have this ExchangeGuid' }) {
+            $guid = [guid]::NewGuid()
+            $global:PraGuardGet = @{ Guid = $guid; Right = $Right; Others = $Others }
+            try {
+                $answer = InModuleScope PRA.Cloud -Parameters @{ Guid = $guid } {
+                    param($Guid)
+                    Mock Get-Mailbox {
+                        $state = $global:PraGuardGet
+                        for ($i = 0; $i -lt $state.Right; $i++) { [pscustomobject]@{ ExchangeGuid = $state.Guid; LegacyExchangeDN = '/o=Lab/cn=Recipients/cn=right' } }
+                        for ($i = 0; $i -lt $state.Others; $i++) { [pscustomobject]@{ ExchangeGuid = [guid]::NewGuid(); LegacyExchangeDN = '/o=Lab/cn=Recipients/cn=other' } }
+                    }
+                    Get-PcmCloudLegacyDn -MailboxGuid $Guid.ToString().ToUpperInvariant()
+                }
+            } finally { Remove-Variable -Name PraGuardGet -Scope Global -ErrorAction SilentlyContinue }
+            $answer.Undetermined | Should -Be $Undetermined
+            $answer.Note | Should -BeExactly $Note
+            if (-not $Undetermined) { $answer.X500 | Should -BeExactly 'X500:/o=Lab/cn=Recipients/cn=right' } else { $answer.X500 | Should -BeExactly '' }
+        }
+
+        It 'does not call a read error an undetermined mailbox, and does call the answer that no mailbox has the GUID one' {
+            $answer = InModuleScope PRA.Cloud {
+                Mock Get-Mailbox { throw 'SYNTHETIC: the service is busy' }
+                $busy = Get-PcmCloudLegacyDn -MailboxGuid ([guid]::NewGuid().ToString())
+                Mock Get-Mailbox { throw [System.Management.Automation.ErrorRecord]::new([Exception]::new('SYNTHETIC'), 'Microsoft.Exchange.Configuration.Tasks.ManagementObjectNotFoundException', [System.Management.Automation.ErrorCategory]::ObjectNotFound, $null) }
+                $missing = Get-PcmCloudLegacyDn -MailboxGuid ([guid]::NewGuid().ToString())
+                [pscustomobject]@{ Busy = $busy; Missing = $missing }
+            }
+            $answer.Busy.Undetermined | Should -BeFalse
+            $answer.Busy.Note | Should -BeLike '*SYNTHETIC: the service is busy*'
+            $answer.Missing.Undetermined | Should -BeTrue
+            $answer.Missing.Note | Should -BeExactly 'no inactive mailbox has this ExchangeGuid'
         }
 
         It 'refuses a LegacyExchangeDN that is not an X.500 address of a bounded length without a control character (<Case>)' -ForEach @(

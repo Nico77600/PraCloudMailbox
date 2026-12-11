@@ -469,7 +469,9 @@ function Invoke-PcmGuiDetection {
     $request = @{ SignIn = (Get-PcmGuiField 'Signin'); Thumbprint = (Get-PcmGuiField 'Thumb'); AppId = (Get-PcmGuiField 'AppId'); Tenant = (Get-PcmGuiField 'Tenant') }
     if ($config) {
         $request.MinExoVersion = [string]$config.Exo.MinModuleVersion
-        $request.DisableWam = [bool](Get-PcmValue $config.Exo 'DisableWAM' $false)
+        $wamSetting = Get-PcmValue $config.Exo 'DisableWAM' $false
+        $request.DisableWam = ($wamSetting -is [bool]) -and $wamSetting
+        $request.DisableWamInvalid = ($wamSetting -isnot [bool])
         $request.AcceptedModuleHash = [string[]]@(Get-PcmAcceptedModuleHash -Config $config)
         $request.ExchangeServer = [string]$config.Exchange.Server
         $request.Snapshot = Get-PcmGuiSnapshotInfo -State $g.State

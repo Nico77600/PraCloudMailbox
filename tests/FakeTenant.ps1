@@ -1139,6 +1139,8 @@ function global:New-CaseHoldRule {
 }
 #endregion
 
+Initialize-PraFakeGraphModule
+
 $global:PraFakeCommands = @('Add-PraFakeEntraGroup', 'Get-MgContext', 'Get-MgRequestContext', 'Set-MgRequestContext', 'Reset-PraFakeGraphTransport', 'Invoke-MgGraphRequest', 'Get-Recipient', 'Get-User', 'Get-MailUser', 'Get-Mailbox', 'Get-MailboxLocation', 'Set-MailUser', 'Set-Mailbox', 'Get-OrganizationConfig', 'Get-PraFakeMailboxPlan',
     'New-Mailbox', 'Set-CalendarProcessing', 'Get-CalendarProcessing', 'Set-MailboxCalendarConfiguration', 'Get-MailboxCalendarConfiguration', 'New-MailContact', 'Get-MailContact', 'Set-MailContact', 'Get-ResourceConfig',
     'Set-User', 'Get-DistributionGroup', 'Get-DistributionGroupMember', 'Add-DistributionGroupMember',

@@ -33,11 +33,12 @@ function Find-PcmGuiCertificate {
 
 function Get-PcmGuiSignInLight {
     <# The light of the sign-in: the certificate (store, expiry, private key, host topology) or the interactive sign-in. Returns Status, Name, Detail and Ok. #>
-    param([string]$SignIn = 'Certificate', [string]$Thumbprint = '', [string]$AppId = '', [string]$Tenant = '', [object]$Find, [AllowNull()][object]$PartOfDomain = $null, [bool]$AcceptedHostTopology = $false, [bool]$DisableWam = $false)
+    param([string]$SignIn = 'Certificate', [string]$Thumbprint = '', [string]$AppId = '', [string]$Tenant = '', [object]$Find, [AllowNull()][object]$PartOfDomain = $null, [bool]$AcceptedHostTopology = $false, [bool]$DisableWam = $false, [bool]$DisableWamInvalid = $false)
     if ([string]::Equals($SignIn, 'Interactive', [StringComparison]::OrdinalIgnoreCase)) {
         $build = [Environment]::OSVersion.Version.Build
         if ($build -lt 17763) { return @{ Name = 'Sign-in: interactive'; Status = 'Fail'; Ok = $false; Detail = 'The Windows account broker needs Windows 10 version 1809 or later.' } }
         if (-not $Tenant) { return @{ Name = 'Sign-in: interactive'; Status = 'Fail'; Ok = $false; Detail = 'An interactive sign-in needs the Tenant ID (Settings for this run, or Cloud.TenantId in the configuration).' } }
+        if ($DisableWamInvalid) { return @{ Name = 'Sign-in: interactive'; Status = 'Fail'; Ok = $false; Detail = 'Exo.DisableWAM in the configuration must be $true or $false: the interactive sign-in stops with this value. Correct it in the configuration file.' } }
         if ($DisableWam) { return @{ Name = 'Sign-in: interactive'; Status = 'Warn'; Ok = $true; Detail = 'The configuration disables the Windows account broker (Exo.DisableWAM) for Exchange Online and Microsoft Graph: the sign-in opens in your browser when the run starts. Sign in with an administrator account; the run waits for you.' } }
         return @{ Name = 'Sign-in: interactive'; Status = 'Ok'; Ok = $true; Detail = 'A Microsoft sign-in window opens when the run starts. Sign in with an administrator account; the run waits for you.' }
     }
@@ -73,7 +74,7 @@ function Get-PcmGuiPrerequisite {
         What this computer can do, from what is installed here: the lights of the Setup page and the capabilities behind them. Microsoft 365 and Exchange are not tested here (the window
         does it in the background, with Add-PcmGuiProbeLight).
     .PARAMETER Request
-        MinExoVersion, AcceptedModuleHash, DisableWam, SignIn, Thumbprint, AppId, Tenant, ExchangeServer, Snapshot (Path, Exists, Id, Taken, AgeHours, MaxAgeDays, Error), Journal (Path, Exists, Batches, Error),
+        MinExoVersion, AcceptedModuleHash, DisableWam, DisableWamInvalid, SignIn, Thumbprint, AppId, Tenant, ExchangeServer, Snapshot (Path, Exists, Id, Taken, AgeHours, MaxAgeDays, Error), Journal (Path, Exists, Batches, Error),
         Refresh, and for the tests Edition, Version, Pwsh (the engine of the actions: Ok, Path, Version), Certificate, Modules, Task.
     .OUTPUTS
         Lights (Name, Status Ok/Warn/Fail/NA/Info, Detail), CanCollect (PowerShell 7.6 and Exchange.Server set), CanCloudBase (everything but Microsoft 365).
@@ -102,7 +103,7 @@ function Get-PcmGuiPrerequisite {
     $modulesOk = [bool]$report.Graph.Ok -and [bool]$report.Exo.Ok
     if ($modulesOk) { & $light 'Cloud modules' 'Ok' ('Microsoft.Graph.Authentication {0}, ExchangeOnlineManagement {1}.' -f $report.Graph.Version, $report.Exo.Version) }
     else { & $light 'Cloud modules' 'Fail' (@($report.Messages) -join ' ') }
-    $signLight = Get-PcmGuiSignInLight -SignIn ([string](& $get 'SignIn' 'Certificate')) -Thumbprint ([string](& $get 'Thumbprint' '')) -AppId ([string](& $get 'AppId' '')) -Tenant ([string](& $get 'Tenant' '')) -Find (& $get 'Certificate' $null) -PartOfDomain (& $get 'PartOfDomain' $null) -AcceptedHostTopology ([bool](& $get 'AcceptedHostTopology' $false)) -DisableWam ([bool](& $get 'DisableWam' $false))
+    $signLight = Get-PcmGuiSignInLight -SignIn ([string](& $get 'SignIn' 'Certificate')) -Thumbprint ([string](& $get 'Thumbprint' '')) -AppId ([string](& $get 'AppId' '')) -Tenant ([string](& $get 'Tenant' '')) -Find (& $get 'Certificate' $null) -PartOfDomain (& $get 'PartOfDomain' $null) -AcceptedHostTopology ([bool](& $get 'AcceptedHostTopology' $false)) -DisableWam ([bool](& $get 'DisableWam' $false)) -DisableWamInvalid ([bool](& $get 'DisableWamInvalid' $false))
     & $light $signLight.Name $signLight.Status $signLight.Detail
     $cloudBase = $coreOk -and $modulesOk -and [bool]$signLight.Ok
 

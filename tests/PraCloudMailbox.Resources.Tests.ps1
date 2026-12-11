@@ -599,6 +599,35 @@ Describe 'Native resource safety rules' {
             $answer.Other | Should -BeLike '*holds an apostrophe*absence is not verified*'
         }
 
+        It 'stops with a message that names the key and says what to do when the identity of an apostrophe key matches several recipients, and does so for no other failure (<Case>)' -ForEach @(
+            @{ Case = 'the exception type of the server'; Kind = 'Type'; Ambiguous = $true }
+            @{ Case = 'the error id only'; Kind = 'Id'; Ambiguous = $true }
+            @{ Case = 'another failure'; Kind = 'Other'; Ambiguous = $false }) {
+            $global:PraResState = @{ Kind = $Kind }
+            try {
+                $failure = InModuleScope PRA.Cloud {
+                    Mock Get-Recipient {
+                        $record = switch ($global:PraResState.Kind) {
+                            'Type' { $exception = [Exception]::new('SYNTHETIC'); $exception.Data['RemoteException'] = [pscustomobject]@{ TypeName = 'Microsoft.Exchange.Configuration.Tasks.ManagementObjectAmbiguousException' }; [System.Management.Automation.ErrorRecord]::new($exception, 'x', 'InvalidArgument', $null) }
+                            'Id' { [System.Management.Automation.ErrorRecord]::new([Exception]::new('SYNTHETIC'), 'Microsoft.Exchange.Configuration.Tasks.ManagementObjectAmbiguousException', 'InvalidArgument', $null) }
+                            default { [System.Management.Automation.ErrorRecord]::new([Exception]::new('Access denied.'), 'AccessDenied', 'PermissionDenied', $null) }
+                        }
+                        throw $record
+                    }
+                    try { $null = @(Get-PcmRecipientByQuotedKey -Key "alias:o'neil"); '' } catch { $_.Exception.Message }
+                }
+            } finally { Remove-Variable -Name PraResState -Scope Global -ErrorAction SilentlyContinue }
+            if ($Ambiguous) {
+                $failure | Should -BeLike "Exchange Online finds several recipients for the resource key alias:o'neil *this resource is not converted. List the recipients that carry it, including the soft-deleted ones: Get-Recipient -ResultSize Unlimited -IncludeSoftDeletedRecipients | Where-Object { @(`$_.EmailAddresses) -contains 'alias:o''neil' -or `$_.Alias -eq 'o''neil' } | Format-List Name, RecipientTypeDetails, PrimarySmtpAddress. Remove the address (or the duplicate object) so that a single recipient carries it, then run the same command again."
+            }
+            else { $failure | Should -BeExactly 'Access denied.' }
+        }
+
+        It 'stops with a message that names the key, its type and what to do for an apostrophe key of a type that is read only by a filter' {
+            $failure = InModuleScope PRA.Cloud { try { $null = @(Get-PcmRecipientByQuotedKey -Key "sip:o'brien@contoso.com"); '' } catch { $_.Exception.Message } }
+            $failure | Should -BeLike "Resource key sip:o'brien@contoso.com is an address of type sip that holds an apostrophe*cannot check that no other recipient carries the address; absence is not verified and this resource is not converted. Remove the address from the resource on premises (or write it without the apostrophe), collect again, then run the same command again."
+        }
+
         It 'reads a room list whose address holds an apostrophe through its identity, and compares the address whole' {
             $calls = InModuleScope PRA.Cloud {
                 Mock ConvertTo-PcmRoomListRecord { [pscustomobject]@{ primary_smtp_address = "o'brien-rooms@contoso.com"; alias = "o'brien-rooms"; user_principal_name = ''; email_addresses_json = '[]'; legacy_exchange_dn = '' } }

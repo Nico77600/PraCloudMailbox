@@ -22,6 +22,7 @@ Describe 'Graph transport lifecycle (offline context model)' {
             param($ClientId, $TenantId, $CertificateThumbprint, $ContextScope, [switch]$NoWelcome)
         }
         function global:Disconnect-MgGraph { [CmdletBinding()]param() }
+        Initialize-PraFakeGraphModule
         . (Join-Path $PSScriptRoot 'ExoSession.Fake.ps1')
     }
     BeforeEach {
@@ -51,6 +52,7 @@ Describe 'Graph transport lifecycle (offline context model)' {
         foreach ($name in @('Get-MgContext', 'Get-MgRequestContext', 'Set-MgRequestContext', 'Reset-PraFakeGraphTransport', 'Connect-MgGraph', 'Disconnect-MgGraph')) {
             Remove-Item -Path "function:$name" -ErrorAction SilentlyContinue
         }
+        Remove-PraFakeGraphModule
         Remove-PraFakeExoSession
     }
     It 'initializes before authentication and restores only after disconnect, preserving other request settings' {
@@ -276,6 +278,7 @@ Describe 'Retry-After of a direct Graph request' {
     BeforeAll {
         Import-Module (Join-Path $script:Package 'module\PRA.Cloud.psm1') -Force
         function global:Invoke-MgGraphRequest { [CmdletBinding()] param([string]$Method = 'GET', [string]$Uri, [object]$Body, [string]$ContentType, [string]$OutputType, [System.Collections.IDictionary]$Headers) }
+        Initialize-PraFakeGraphModule
         function global:New-PcmThrottleFailure {
             param([int]$Code, [string]$RetryAfter = '')
             $response = [System.Net.Http.HttpResponseMessage]::new([System.Net.HttpStatusCode]$Code)
@@ -294,6 +297,7 @@ Describe 'Retry-After of a direct Graph request' {
         Mock Invoke-MgGraphRequest -ModuleName PRA.Cloud { if ($global:PcmGraphFailures.Count) { throw $global:PcmGraphFailures.Dequeue() }; [pscustomobject]@{ ok = $true } }
     }
     AfterAll {
+        Remove-PraFakeGraphModule
         foreach ($name in 'Invoke-MgGraphRequest', 'New-PcmThrottleFailure') { Remove-Item -Path "Function:\$name" -ErrorAction SilentlyContinue }
         Remove-Variable -Name PcmSlept, PcmGraphFailures -Scope Global -ErrorAction SilentlyContinue
     }

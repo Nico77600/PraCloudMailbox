@@ -486,10 +486,23 @@ function Get-PcmGuardedCommandName {
     return @(@($script:QuietModuleCommands | Where-Object { $_ -notmatch '^(Connect|Disconnect|Invoke)-' }) + @('Get-EXORecipient', 'Get-EXOMailbox') | Get-PcmDistinctText)
 }
 
+function Get-PcmImportedCommand {
+    <# A function or cmdlet that is already imported in this session, or $null. Neither Get-Command nor Get-Module -ListAvailable is used: a command name that is not loaded would make PowerShell search the module path and import the first module that exports it. #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Name)
+    $function = Get-Item -LiteralPath ('Function:\' + $Name) -ErrorAction SilentlyContinue
+    if ($null -ne $function) { return $function }
+    foreach ($module in @(Get-Module)) {
+        $cmdlet = $module.ExportedCmdlets[$Name]
+        if ($null -ne $cmdlet) { return $cmdlet }
+    }
+    return $null
+}
+
 function Install-PcmCallGuard {
     <#
     .SYNOPSIS
-        Puts the time limit in front of the Exchange Online and Security & Compliance commands that exist now. Each one gets a proxy with the same parameters
+        Puts the time limit in front of the Exchange Online and Security & Compliance commands that are imported now (a command that is not loaded is skipped; no module is loaded to find it). Each one gets a proxy with the same parameters
         and the same pipeline behaviour (an alias of the command name points to it); the proxy arms the deadline when the call starts and disarms it
         when it ends. Run it again after a connection that adds commands: the commands already guarded are left alone.
     #>
@@ -499,7 +512,7 @@ function Install-PcmCallGuard {
     if ($null -eq $state) { return }
     foreach ($commandName in $Name) {
         if ($script:CallGuarded.ContainsKey($commandName)) { continue }
-        $original = Get-Command -Name $commandName -CommandType Function, Cmdlet -ErrorAction SilentlyContinue | Select-Object -First 1
+        $original = Get-PcmImportedCommand -Name $commandName
         if ($null -eq $original) { continue }
         try {
             $proxyName = 'PcmGuard_' + $commandName
@@ -550,12 +563,12 @@ function Initialize-PcmGraphTransport {
     [CmdletBinding()]
     param([Parameter(Mandatory)][hashtable]$Context)
     foreach ($name in @('Get-MgContext', 'Get-MgRequestContext', 'Set-MgRequestContext')) {
-        $null = Get-Command $name -ErrorAction Stop
+        $null = Get-Command -Name $name -Module Microsoft.Graph.Authentication -ErrorAction Stop
     }
-    if ($null -ne $script:GraphRequestOwner -or (Get-MgContext -ErrorAction Stop)) {
+    if ($null -ne $script:GraphRequestOwner -or (Microsoft.Graph.Authentication\Get-MgContext -ErrorAction Stop)) {
         throw 'Graph transport requires a fresh, unconnected PowerShell process; an existing SDK session cannot be reused safely.'
     }
-    $request = Get-MgRequestContext -ErrorAction Stop
+    $request = Microsoft.Graph.Authentication\Get-MgRequestContext -ErrorAction Stop
     if (-not $request -or -not $request.PSObject.Properties['MaxRetry'] -or $null -eq $request.MaxRetry) {
         throw 'Cannot verify the Graph SDK request context; no cloud request is allowed.'
     }
@@ -565,8 +578,8 @@ function Initialize-PcmGraphTransport {
     $script:GraphRequestOwner = $Context
     # Set before authentication: this cmdlet discards the SDK's cached HTTP client. The client gives up a little after the watchdog would have stopped the call.
     $clientTimeout = [timespan]::FromSeconds($script:GraphCallSeconds + $script:CallGuardClientMarginSeconds)
-    $null = Set-MgRequestContext -MaxRetry 0 -ClientTimeout ([int]$clientTimeout.TotalSeconds) -ErrorAction Stop
-    $request = Get-MgRequestContext -ErrorAction Stop
+    $null = Microsoft.Graph.Authentication\Set-MgRequestContext -MaxRetry 0 -ClientTimeout ([int]$clientTimeout.TotalSeconds) -ErrorAction Stop
+    $request = Microsoft.Graph.Authentication\Get-MgRequestContext -ErrorAction Stop
     if (-not $request -or -not $request.PSObject.Properties['MaxRetry'] -or $null -eq $request.MaxRetry -or $request.MaxRetry -ne 0) {
         throw 'Graph SDK MaxRetry=0 was not verified; no cloud request is allowed.'
     }
@@ -580,7 +593,7 @@ function Assert-PcmGraphTransport {
     [CmdletBinding()]
     param()
     if (-not $script:GraphTransportReady) { throw 'Graph transport is not initialized by Connect-PcmCloud; no cloud request is allowed.' }
-    $request = Get-MgRequestContext -ErrorAction Stop
+    $request = Microsoft.Graph.Authentication\Get-MgRequestContext -ErrorAction Stop
     if (-not $request -or -not $request.PSObject.Properties['MaxRetry'] -or $null -eq $request.MaxRetry -or $request.MaxRetry -ne 0) {
         $script:GraphTransportReady = $false
         throw 'Graph SDK retry settings changed or cannot be verified; start a fresh PowerShell process. No cloud request is allowed.'
@@ -679,10 +692,10 @@ function Test-PcmModuleSignature {
         }
         $checked++
         $fact = Get-PcmFileSignatureFact -Path $file
-        $valid = Test-PcmSameText ([string]$fact.Status) 'Valid'
+        $valid = [string]::Equals([string]$fact.Status, 'Valid', [StringComparison]::Ordinal)
         $trusted = $valid -and (@($roots | Where-Object { Test-PcmSameText $_ ([string]$fact.Root) }).Count -gt 0)
-        if (-not $trusted -and $valid -and (Test-PcmSameText ([IO.Path]::GetFileName($file)) 'Newtonsoft.Json.dll') -and (Test-PcmSameText ([string]$fact.Signer) 'Json.NET (.NET Foundation)')) { $trusted = $true }
-        if (-not $trusted -and (Test-PcmSameText ([string]$fact.Status) 'NotSigned') -and (Test-PcmSameText $relative 'Dependencies\Core\Microsoft.Graph.Authentication.Loader.dll')) {
+        if (-not $trusted -and $valid -and (Test-PcmSameText ([IO.Path]::GetFileName($file)) 'Newtonsoft.Json.dll') -and [string]::Equals([string]$fact.Signer, 'Json.NET (.NET Foundation)', [StringComparison]::Ordinal)) { $trusted = $true }
+        if (-not $trusted -and [string]::Equals([string]$fact.Status, 'NotSigned', [StringComparison]::Ordinal) -and (Test-PcmSameText $relative 'Dependencies\Core\Microsoft.Graph.Authentication.Loader.dll')) {
             # Published unsigned: accepted only when its SHA-256 is the one pinned for this version of the module, or one that the operator accepted.
             $hash = ''
             try { $hash = [string](Get-FileHash -LiteralPath $file -Algorithm SHA256 -ErrorAction Stop).Hash } catch { $hash = '' }
@@ -824,7 +837,7 @@ function Restore-PcmGraphOption {
         return
     }
     try {
-        Set-MgGraphOption -DisableLoginByWAM $previous
+        Microsoft.Graph.Authentication\Set-MgGraphOption -DisableLoginByWAM $previous
         Remove-PcmGraphOptionMarker -Context $Context
         $null = Write-PcmLog -Context $Context -Message ('The Microsoft Graph option DisableLoginByWAM was put back to {0}: an earlier sign-in of this tool was cut short before it could do it.' -f $previous) -Level Detail
     }
@@ -867,7 +880,7 @@ function Connect-PcmCloud {
         Initialize-PcmGraphTransport -Context $Context
         $Context['GraphConnected'] = $true # Own even a partially failed authentication, for cleanup.
         Enter-PcmCall -Call 'Connect-MgGraph'
-        try { Connect-MgGraph -ClientId $cloud.AppId -TenantId $cloud.TenantId -CertificateThumbprint $cloud.CertificateThumbprint -ContextScope Process -NoWelcome -ErrorAction Stop } finally { Exit-PcmCall }
+        try { Microsoft.Graph.Authentication\Connect-MgGraph -ClientId $cloud.AppId -TenantId $cloud.TenantId -CertificateThumbprint $cloud.CertificateThumbprint -ContextScope Process -NoWelcome -ErrorAction Stop } finally { Exit-PcmCall }
         Assert-PcmGraphTransport
         Import-PcmVerifiedModule -Module $exoModule
         Assert-PcmNoExoSession
@@ -931,7 +944,7 @@ function Connect-PcmCloudInteractive {
         $signInSeconds = [Math]::Max((Get-PcmCallTimeoutSecond -Config $Context.Config), $script:CallGuardInteractiveSeconds)
         # The Graph option is kept by the module in the profile of the user: it is read, set for this sign-in only, and put back after it.
         $wamChanged = $false; $wamPrevious = $false
-        $wamPrevious = [bool](Get-PcmValue (Get-MgGraphOption) 'DisableLoginByWAM' $false)
+        $wamPrevious = [bool](Get-PcmValue (Microsoft.Graph.Authentication\Get-MgGraphOption) 'DisableLoginByWAM' $false)
         $wamWanted = $disableWam
         if ([bool]$wamPrevious -ne [bool]$disableWam) {
             # A marker that is still there keeps the value of an earlier sign-in that could not be put back: it is never overwritten, and the option is left as it is for this run.
@@ -940,20 +953,20 @@ function Connect-PcmCloudInteractive {
                 $wamWanted = $wamPrevious
                 $null = Write-PcmLog -Context $Context -Level Detail -Message ('The Microsoft Graph option DisableLoginByWAM is left as it is for this sign-in: the file {0} still keeps the value to put back from an earlier sign-in, and it is not overwritten. Delete it, or put the option back with Set-MgGraphOption -DisableLoginByWAM, once you have checked the value.' -f $markerPath)
             }
-            else { Write-PcmGraphOptionMarker -Context $Context -Previous $wamPrevious; Set-MgGraphOption -DisableLoginByWAM $disableWam; $wamChanged = $true }
+            else { Write-PcmGraphOptionMarker -Context $Context -Previous $wamPrevious; Microsoft.Graph.Authentication\Set-MgGraphOption -DisableLoginByWAM $disableWam; $wamChanged = $true }
         }
         Show-PcmSignInNotice -Service 'Microsoft Graph' -Browser $wamWanted
         Enter-PcmCall -Call 'Connect-MgGraph' -Seconds $signInSeconds
-        try { Connect-MgGraph -Scopes $scopes -TenantId $cloud.TenantId -ContextScope Process -NoWelcome -ErrorAction Stop }
+        try { Microsoft.Graph.Authentication\Connect-MgGraph -Scopes $scopes -TenantId $cloud.TenantId -ContextScope Process -NoWelcome -ErrorAction Stop }
         finally {
             Exit-PcmCall
             if ($wamChanged) {
-                try { Set-MgGraphOption -DisableLoginByWAM $wamPrevious; Remove-PcmGraphOptionMarker -Context $Context }
+                try { Microsoft.Graph.Authentication\Set-MgGraphOption -DisableLoginByWAM $wamPrevious; Remove-PcmGraphOptionMarker -Context $Context }
                 catch { $null = Write-PcmLog -Context $Context -Message ('The Microsoft Graph option DisableLoginByWAM could not be put back to {0} (it is kept in the .mg folder of your profile): {1}' -f $wamPrevious, $_.Exception.Message) -Level Warning }
             }
         }
         Assert-PcmGraphTransport
-        $account = [string](Get-PcmValue (Get-MgContext) 'Account' '')
+        $account = [string](Get-PcmValue (Microsoft.Graph.Authentication\Get-MgContext) 'Account' '')
         Import-PcmVerifiedModule -Module $exoModule
         $connect = @{ ShowBanner = $false; CommandName = @(Get-PcmExoCommandName -Context $Context); ErrorAction = 'Stop' }
         $hint = if ([string]$cloud['UserPrincipalName']) { [string]$cloud['UserPrincipalName'] } else { $account }
@@ -1065,15 +1078,15 @@ function Disconnect-PcmCloud {
         Set-PcmWriteApproval -Approval $null
         if ($Context.ContainsKey('GraphConnected') -and $Context['GraphConnected']) {
             Enter-PcmCall -Call 'Disconnect-MgGraph' -Seconds $script:CallGuardCleanupSeconds -Cleanup
-            try { $null = Disconnect-MgGraph -ErrorAction Stop; $Context['GraphConnected'] = $false } catch { $signOutErrors.Add('Microsoft Graph sign-out: ' + $_.Exception.Message) } finally { Exit-PcmCall }
+            try { $null = Microsoft.Graph.Authentication\Disconnect-MgGraph -ErrorAction Stop; $Context['GraphConnected'] = $false } catch { $signOutErrors.Add('Microsoft Graph sign-out: ' + $_.Exception.Message) } finally { Exit-PcmCall }
         }
         try {
             # Never reset a cached authenticated client just to restore request settings.
-            if (Get-MgContext -ErrorAction Stop) { throw 'Graph is still connected; SDK request settings were not restored.' }
+            if (Microsoft.Graph.Authentication\Get-MgContext -ErrorAction Stop) { throw 'Graph is still connected; SDK request settings were not restored.' }
             $restore = @{ MaxRetry = $script:GraphPreviousMaxRetry }
             if ($null -ne $script:GraphPreviousClientTimeout) { $restore.ClientTimeout = [int][Math]::Ceiling($script:GraphPreviousClientTimeout.TotalSeconds) }
-            $null = Set-MgRequestContext @restore -ErrorAction Stop
-            $request = Get-MgRequestContext -ErrorAction Stop
+            $null = Microsoft.Graph.Authentication\Set-MgRequestContext @restore -ErrorAction Stop
+            $request = Microsoft.Graph.Authentication\Get-MgRequestContext -ErrorAction Stop
             if (-not $request -or -not $request.PSObject.Properties['MaxRetry'] -or $null -eq $request.MaxRetry -or $request.MaxRetry -ne $script:GraphPreviousMaxRetry) {
                 throw 'Graph SDK request settings restoration could not be verified; use a fresh PowerShell process.'
             }
@@ -1131,7 +1144,7 @@ function Invoke-PcmGraph {
         Assert-PcmGraphTransport
         Enter-PcmCall -Call $callName -Write:$changes
         $armed = $true
-        try { return Invoke-MgGraphRequest @parameters }
+        try { return Microsoft.Graph.Authentication\Invoke-MgGraphRequest @parameters }
         catch {
             Exit-PcmCall; $armed = $false
             if (Test-PcmClientTimeout $_.Exception) {
@@ -1162,7 +1175,7 @@ function Get-PcmGraphRole {
     <# Permissions of the current Microsoft Graph token: the application permissions (roles) of the app, or the delegated permissions (scopes) of the administrator who signed in. #>
     [CmdletBinding()]
     param()
-    $context = Get-MgContext
+    $context = Microsoft.Graph.Authentication\Get-MgContext
     if (-not $context) { throw 'Not signed in to Microsoft Graph.' }
     return @($context.Scopes | ForEach-Object { [string]$_ })
 }
@@ -2255,6 +2268,20 @@ function Test-PcmRecipientNotFound {
     return ([string]$ErrorRecord.FullyQualifiedErrorId -cmatch '(?:^|,)(?:Microsoft\.Exchange\.Configuration\.Tasks\.)?ManagementObjectNotFoundException(?:,|$)|\[FailureCategory=Cmdlet-ManagementObjectNotFoundException\]')
 }
 
+function Test-PcmRecipientAmbiguous {
+    <# True when Exchange Online answered that the identity matches several recipients (read from the exception type, its remote type name or the error id, never from the message). #>
+    param([Parameter(Mandatory)][System.Management.Automation.ErrorRecord]$ErrorRecord)
+    $exception = $ErrorRecord.Exception
+    while ($exception) {
+        if ($exception.GetType().FullName -ceq 'Microsoft.Exchange.Configuration.Tasks.ManagementObjectAmbiguousException') { return $true }
+        $remoteTypeName = Get-PcmValue -Object $exception.Data['RemoteException'] -Name 'TypeName'
+        if ($remoteTypeName -is [string] -and $remoteTypeName -ceq 'Microsoft.Exchange.Configuration.Tasks.ManagementObjectAmbiguousException') { return $true }
+        $exception = $exception.InnerException
+    }
+    if ($ErrorRecord.CategoryInfo.Reason -ceq 'ManagementObjectAmbiguousException') { return $true }
+    return ([string]$ErrorRecord.FullyQualifiedErrorId -cmatch '(?:^|,)(?:Microsoft\.Exchange\.Configuration\.Tasks\.)?ManagementObjectAmbiguousException(?:,|$)|\[FailureCategory=Cmdlet-ManagementObjectAmbiguousException\]')
+}
+
 function Test-PcmCloudX500Value {
     <# True for the X500 address of a cloud mailbox as it is written on premises (X500:<LegacyExchangeDN>): the X500 type, an X.500 DN that starts with /o=, at most 2048 characters, no control character. #>
     [CmdletBinding()]
@@ -2271,21 +2298,31 @@ function Get-PcmCloudLegacyDn {
     .SYNOPSIS
         The X500 address (X500:<LegacyExchangeDN>) of the cloud mailbox of a shared mailbox whose identity was deleted: read from the inactive mailbox, read only.
     .DESCRIPTION
-        Best effort: a mailbox that cannot be read, that is not unique or whose DN is not an X.500 DN of a bounded length gives an empty X500 and a Note, never an error.
+        Best effort: a mailbox that cannot be read, or whose DN is not an X.500 DN of a bounded length, gives an empty X500 and a Note, never an error.
+        Only an inactive mailbox whose ExchangeGuid is the recorded GUID counts: none, or several, gives an empty X500, a Note and Undetermined = $true, so that the caller warns and says how to check by hand.
         X500 is the value to add to the proxy addresses of the object on premises.
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$MailboxGuid)
-    $answer = [pscustomobject]@{ X500 = ''; Note = '' }
+    $answer = [pscustomobject]@{ X500 = ''; Note = ''; Undetermined = $false }
     $parsed = [guid]::Empty
     if (-not [guid]::TryParse($MailboxGuid, [ref]$parsed) -or $parsed -eq [guid]::Empty) { $answer.Note = 'the cloud mailbox GUID is not known'; return $answer }
     try {
-        $mailboxes = @(Get-Mailbox -InactiveMailboxOnly -Identity $parsed.ToString() -ErrorAction Stop)
-        if ($mailboxes.Count -ne 1) { $answer.Note = 'the inactive mailbox is not unique'; return $answer }
+        $mailboxes = @(Get-Mailbox -InactiveMailboxOnly -Identity $parsed.ToString() -ErrorAction Stop | Where-Object {
+                $own = [guid]::Empty
+                [guid]::TryParse([string](Get-PcmValue $_ 'ExchangeGuid' ''), [ref]$own) -and $own -eq $parsed })
+        if ($mailboxes.Count -ne 1) {
+            $answer.Undetermined = $true
+            $answer.Note = $(if ($mailboxes.Count) { '{0} inactive mailboxes have this ExchangeGuid' -f $mailboxes.Count } else { 'no inactive mailbox has this ExchangeGuid' })
+            return $answer
+        }
         $candidate = 'X500:' + [string](Get-PcmValue $mailboxes[0] 'LegacyExchangeDN' '')
         if (Test-PcmCloudX500Value $candidate) { $answer.X500 = $candidate } else { $answer.Note = 'the LegacyExchangeDN of the inactive mailbox is not an X.500 address' }
     }
-    catch { $answer.Note = ([string]$_.Exception.Message -replace '[\r\n]+', ' ') }
+    catch {
+        $answer.Note = ([string]$_.Exception.Message -replace '[\r\n]+', ' ')
+        if (Test-PcmRecipientNotFound -ErrorRecord $_) { $answer.Undetermined = $true; $answer.Note = 'no inactive mailbox has this ExchangeGuid' }
+    }
     return $answer
 }
 
@@ -2309,6 +2346,16 @@ function Get-PcmLegacyRecipient {
     }
 }
 
+function ConvertTo-PcmQuotedText {
+    <# A value as a single-quoted PowerShell literal for a command in a message: the apostrophe and the typographic quotes that PowerShell also reads as quotes are doubled. #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([AllowEmptyString()][string]$Value)
+    $escaped = $Value.Replace("'", "''")
+    foreach ($code in @(0x2018, 0x2019, 0x201A, 0x201B)) { $quote = [string][char]$code; $escaped = $escaped.Replace($quote, $quote + $quote) }
+    return "'" + $escaped + "'"
+}
+
 function Get-PcmRecipientByQuotedKey {
     <#
     .SYNOPSIS
@@ -2321,11 +2368,20 @@ function Get-PcmRecipientByQuotedKey {
     $identity = ''
     if ($Key.StartsWith('smtp:')) { $identity = $Key.Substring(5) }
     elseif ($Key.StartsWith('alias:')) { $identity = $Key.Substring(6) }
-    else { throw ('Resource key {0} holds an apostrophe and its type cannot be read without a filter; absence is not verified.' -f $Key) }
+    else {
+        $type = $(if ($Key -match '^([^:]{1,32}):') { $Matches[1] } else { 'this' })
+        throw ('Resource key {0} is an address of type {1} that holds an apostrophe. The tool reads that type only by a filter, and Exchange Online refuses a quote in a filter, so it cannot check that no other recipient carries the address; absence is not verified and this resource is not converted. Remove the address from the resource on premises (or write it without the apostrophe), collect again, then run the same command again.' -f $Key, $type)
+    }
     if ([string]::IsNullOrWhiteSpace($identity) -or $identity -match '[\x00-\x1f]') { throw 'Resource key is empty or holds a control character; absence is not verified.' }
     $found = [System.Collections.Generic.List[object]]::new()
     try { Get-Recipient -Identity $identity -IncludeSoftDeletedRecipients -ErrorAction Stop | ForEach-Object { $found.Add($_) } }
-    catch { if ($found.Count -or -not (Test-PcmRecipientNotFound -ErrorRecord $_)) { throw } }
+    catch {
+        if ($found.Count) { throw }
+        if (Test-PcmRecipientAmbiguous -ErrorRecord $_) {
+            throw ('Exchange Online finds several recipients for the resource key {0} (it holds an apostrophe, so the tool can only ask for it by identity, and an identity that matches several recipients is refused). The tool cannot tell which of them carries the key, so it does not guess: absence is not verified and this resource is not converted. List the recipients that carry it, including the soft-deleted ones: Get-Recipient -ResultSize Unlimited -IncludeSoftDeletedRecipients | Where-Object {{ @($_.EmailAddresses) -contains {1} -or $_.Alias -eq {2} }} | Format-List Name, RecipientTypeDetails, PrimarySmtpAddress. Remove the address (or the duplicate object) so that a single recipient carries it, then run the same command again.' -f $Key, (ConvertTo-PcmQuotedText $Key), (ConvertTo-PcmQuotedText $identity))
+        }
+        if (-not (Test-PcmRecipientNotFound -ErrorRecord $_)) { throw }
+    }
     foreach ($recipient in $found) {
         $candidate = @(('smtp:' + [string](Get-PcmValue $recipient 'PrimarySmtpAddress' '')), ('alias:' + [string](Get-PcmValue $recipient 'Alias' ''))) +
             @((Get-PcmValue $recipient 'EmailAddresses' @()) | ForEach-Object { [string]$_ })
@@ -3603,7 +3659,7 @@ function Connect-PcmCompliance {
     # Online cmdlets and return a stale view (a rolled back user still seen as UserMailbox).
     if (Test-PcmSameText (Get-PcmValue $cloud 'SignIn' 'Certificate') 'Interactive') {
         $hint = [string](Get-PcmValue $cloud 'UserPrincipalName' '')
-        if (-not $hint -and (Get-Command Get-MgContext -ErrorAction SilentlyContinue)) { $hint = [string](Get-PcmValue (Get-MgContext) 'Account' '') }
+        if (-not $hint -and (Get-PcmImportedCommand -Name 'Get-MgContext')) { $hint = [string](Get-PcmValue (Microsoft.Graph.Authentication\Get-MgContext) 'Account' '') }
         $interactive = @{ ShowBanner = $false; EnableSearchOnlySession = $true; ErrorAction = 'Stop'
             CommandName = @('Get-CaseHoldPolicy', 'Set-CaseHoldPolicy', 'New-CaseHoldPolicy', 'New-CaseHoldRule') }
         if ($hint) { $interactive.UserPrincipalName = $hint }

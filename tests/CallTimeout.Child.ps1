@@ -68,7 +68,7 @@ if (-not (Test-Path -LiteralPath $config)) {
 # The waits of the tenant happen on the next tick, as in the other suites; the calls that must not answer sleep with the real command.
 function global:Start-Sleep { Step-PraFake }
 function global:Get-PcmGraphRole { @('User.ReadWrite.All', 'User-OnPremisesSyncBehavior.ReadWrite.All', 'LicenseAssignment.ReadWrite.All', 'Organization.Read.All', 'GroupMember.ReadWrite.All', 'Group-OnPremisesSyncBehavior.ReadWrite.All') }
-function global:Get-PcmCloudModuleReport { param($MinExo) [pscustomobject]@{ Ok = $true; Graph = [pscustomobject]@{ Version = '2.41.1' }; Exo = [pscustomobject]@{ Version = '3.10.1' }; Messages = @() } }
+function global:Get-PcmCloudModuleReport { param($MinExo) [pscustomobject]@{ Ok = $true; Graph = [pscustomobject]@{ Ok = $true; Version = '2.41.1'; Skipped = @() }; Exo = [pscustomobject]@{ Version = '3.10.1' }; Messages = @() } }
 function global:Invoke-PcmEntraConnect { param([hashtable]$Context, [string]$Operation, [object]$Caller) $null = Invoke-PraFakeEntraConnect -Operation $Operation; 'SyncCycleEnabled=True InProgress=False' }
 function global:Wait-PcmCondition { param([scriptblock]$Test, [int]$TimeoutSeconds, [int]$IntervalSeconds) Invoke-PraFakeWait -Test $Test -TimeoutSeconds $TimeoutSeconds -IntervalSeconds $IntervalSeconds }
 & (Get-Module PRA.Cloud) { function script:Wait-PcmCondition { param([scriptblock]$Test, [int]$TimeoutSeconds, [int]$IntervalSeconds) Invoke-PraFakeWait -Test $Test -TimeoutSeconds $TimeoutSeconds -IntervalSeconds $IntervalSeconds } }

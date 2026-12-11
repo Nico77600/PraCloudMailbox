@@ -563,6 +563,7 @@ Describe 'Engine: confirmation and approval of the changes' {
         $script:asked = [System.Collections.Generic.List[string]]::new()
         $script:wire = [System.Collections.Generic.List[string]]::new()
         if (-not (Get-Command Invoke-MgGraphRequest -ErrorAction SilentlyContinue)) { function global:Invoke-MgGraphRequest { param($Method, $Uri, $Body, $ContentType, $OutputType, $Headers) } }
+        Initialize-PraFakeGraphModule
         Mock Invoke-MgGraphRequest -ModuleName PRA.Cloud { $script:wire.Add("$Method $Uri"); if ($Uri -match 'batch') { [pscustomobject]@{ responses = @([pscustomobject]@{ id = '0'; status = 204; body = $null }) } } else { [pscustomobject]@{ value = @() } } }
         Set-PcmWriteApproval -Approval { param($Target, $Operation) $script:asked.Add("$Operation|$Target"); $true }
         $null = Invoke-PcmGraph -Uri 'v1.0/users/u1?$select=id'
@@ -812,6 +813,10 @@ Describe 'Case: no new case-sensitive comparison' {
             @{ File = 'module\PRA.Cloud.psm1'; Text = '-ceq [string]$Intent.cloudType'; Count = 1; Reason = 'Recipient type name of the tombstone, against the cloud type written by the tool in the journal.' }
             @{ File = 'module\PRA.Cloud.psm1'; Text = '-cmatch ''^SMTP:'''; Count = 1; Reason = 'The prefix SMTP: (primary address) against smtp: (secondary) is a machine flag whose letter case has a meaning.' }
             @{ File = 'module\PRA.Cloud.psm1'; Text = 'ManagementObjectNotFoundException'; Count = 4; Reason = '.NET exception type names and Exchange error identifiers (machine identifiers, never typed).' }
+            @{ File = 'module\PRA.Cloud.psm1'; Text = 'ManagementObjectAmbiguousException'; Count = 4; Reason = '.NET exception type names and Exchange error identifiers (machine identifiers, never typed).' }
+            @{ File = 'module\PRA.Cloud.psm1'; Text = '[string]::Equals([string]$fact.Status, ''Valid'', [StringComparison]::Ordinal)'; Count = 1; Reason = 'Status name of the Authenticode signature (enumeration of the signature cmdlet): a machine value, compared exactly.' }
+            @{ File = 'module\PRA.Cloud.psm1'; Text = '[string]::Equals([string]$fact.Signer, ''Json.NET (.NET Foundation)'', [StringComparison]::Ordinal)'; Count = 1; Reason = 'Name of the signer certificate of Newtonsoft.Json.dll, read from the certificate: the only trust input for that file, compared exactly.' }
+            @{ File = 'module\PRA.Cloud.psm1'; Text = '[string]::Equals([string]$fact.Status, ''NotSigned'', [StringComparison]::Ordinal)'; Count = 1; Reason = 'Status name of the Authenticode signature (enumeration of the signature cmdlet): a machine value, compared exactly.' }
             @{ File = 'module\PRA.Cloud.psm1'; Text = 'Sort-Object -CaseSensitive'; Count = 1; Reason = 'Order of generated filter clauses only (stable output); nothing is compared.' }
             @{ File = 'module\PRA.Cloud.psm1'; Text = '$parsedUri.Scheme -cne ''https'''; Count = 1; Reason = 'Next link of a Graph page: the scheme of a parsed URI is a machine value; guard against redirection.' }
             @{ File = 'module\PRA.Cloud.psm1'; Text = '$parsedUri.AbsolutePath -cne $query.Path'; Count = 1; Reason = 'Next link of a Graph page must keep the exact path of the query: guard against redirection.' }

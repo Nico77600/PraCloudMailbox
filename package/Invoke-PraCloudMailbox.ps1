@@ -1040,7 +1040,7 @@ function Test-PcmCloudModuleAvailable {
     $context.CurrentOperation = 'Check-CloudModules'
     $report = Get-PcmCloudModuleReport -MinExo ([string](Get-PcmValue (Get-PcmValue $context.Config 'Exo' @{}) 'MinModuleVersion' '3.10.1')) -AcceptedHash @(Get-PcmAcceptedModuleHash -Config $context.Config)
     $skippedGraph = Get-PcmValue $report.Graph 'Skipped' @()
-    Write-PcmGraphSkippedNotice -Context $context -Skipped @($skippedGraph) -UsedVersion $(if ($report.Graph.Version) { [string]$report.Graph.Version } else { '0.0' })
+    if ($report.Graph.Ok) { Write-PcmGraphSkippedNotice -Context $context -Skipped @($skippedGraph) -UsedVersion ([string]$report.Graph.Version) }
     if ($report.Ok) {
         Write-PcmItem -Context $context -Status Ok -Icon Cloud -Text ('Cloud modules: Microsoft.Graph.Authentication {0}, ExchangeOnlineManagement {1}' -f $report.Graph.Version, $report.Exo.Version)
         return
@@ -3753,22 +3753,28 @@ function Invoke-PcmRecoverUserWave {
 function Test-PcmCloudX500 {
     <#
     The recreated on-premises object of a shared mailbox, against the X500 address of its cloud mailbox (read from the inactive mailbox, best effort): when the object does not carry it,
-    one warning and the exact command for Active Directory go to the Next steps. This tool never writes Active Directory; a mailbox that cannot be read is a Detail line, never a failure.
+    one warning, with the exact command for Active Directory, goes to the log and the report, and the command goes to the Next steps too. This tool never writes Active Directory; a mailbox that cannot be read
+    is a Detail line, never a failure; a mailbox that cannot be told from another one is a warning that says how to check it by hand.
     #>
     param([Parameter(Mandatory)][object]$Entry, [Parameter(Mandatory)][AllowNull()][object]$State)
     try {
         $cloud = Get-PcmCloudLegacyDn -MailboxGuid ([string]$Entry.CloudGuid)
+        $objectGuid = [string]$Entry.Item.object_guid
         if (-not $cloud.X500) {
-            Write-PcmLog -Context $context -Message ('{0}: the X500 address of the cloud mailbox was not checked on the recreated object ({1}).' -f $Entry.Row.Identity, $cloud.Note) -Level Detail
+            if ($cloud.Undetermined) {
+                $check = 'Get-Mailbox -InactiveMailboxOnly -Identity {0} | Format-List ExchangeGuid, LegacyExchangeDN, WhenSoftDeleted' -f (ConvertTo-PcmLiteral ([string]$Entry.CloudGuid))
+                Write-PcmLog -Context $context -Message ('{0}: the X500 address of the cloud mailbox could not be determined ({1}). Check it by hand: {2}. If the object that has the ExchangeGuid {3} has a LegacyExchangeDN and the recreated object does not carry it as an X500 address, add it with: Set-ADUser -Identity {4} -Add @{{proxyAddresses=''X500:<LegacyExchangeDN>''}}' -f $Entry.Row.Identity, $cloud.Note, $check, [string]$Entry.CloudGuid, (ConvertTo-PcmLiteral $objectGuid)) -Level Warning
+            }
+            else { Write-PcmLog -Context $context -Message ('{0}: the X500 address of the cloud mailbox was not checked on the recreated object ({1}).' -f $Entry.Row.Identity, $cloud.Note) -Level Detail }
             return
         }
         $addresses = @(@(Get-PcmValue $State 'EmailAddresses' @()) | ForEach-Object { $_ } | ForEach-Object { [string]$_ })
         if (@($addresses | Where-Object { Test-PcmSameText $_ $cloud.X500 }).Count) { return }
-        $objectGuid = [string]$Entry.Item.object_guid
-        Write-PcmLog -Context $context -Message ('{0}: the recreated object does not carry the X500 address of its cloud mailbox ({1}). A reply to a message that someone sent from the cloud while the infrastructure was down would bounce. The command that adds it is in the Next steps.' -f $Entry.Row.Identity, $cloud.X500) -Level Warning
+        $command = 'Set-ADUser -Identity {0} -Add @{{proxyAddresses={1}}}' -f (ConvertTo-PcmLiteral $objectGuid), (ConvertTo-PcmLiteral $cloud.X500)
+        Write-PcmLog -Context $context -Message ('{0}: the recreated object does not carry the X500 address of its cloud mailbox ({1}). A reply to a message that someone sent from the cloud while the infrastructure was down would bounce. This tool never writes to Active Directory: add the address on a domain controller or an administration server (ActiveDirectory module) with: {2}' -f $Entry.Row.Identity, $cloud.X500, $command) -Level Warning
         $steps = @(@(Get-PcmValue $context 'CloudX500Steps' @()) | ForEach-Object { $_ } | Where-Object { $_ })
         if (-not $steps.Count) { $steps += 'The recreated shared mailbox objects below lack the X500 address of their cloud mailbox. This tool never writes to Active Directory: add it on a domain controller or an administration server (ActiveDirectory module), so that replies to messages sent from the cloud are delivered:' }
-        $steps += ('Set-ADUser -Identity {0} -Add @{{proxyAddresses={1}}}' -f (ConvertTo-PcmLiteral $objectGuid), (ConvertTo-PcmLiteral $cloud.X500))
+        $steps += $command
         $context['CloudX500Steps'] = $steps
     }
     catch { Write-PcmLog -Context $context -Message ('{0}: the X500 address of the cloud mailbox was not checked ({1}).' -f $Entry.Row.Identity, ([string]$_.Exception.Message -replace '[\r\n]+', ' ')) -Level Detail }

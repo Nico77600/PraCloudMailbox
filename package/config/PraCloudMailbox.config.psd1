@@ -261,7 +261,7 @@
     #                             or read data/log/report folders; $true refuses Apply runs on exposed package/data paths.
     #   AcceptedWriterSids      : optional list of additional trusted SIDs (e.g. @('S-1-5-21-...-1001')) silenced by the folder check.
     #   AcceptedModuleFileHashes : SHA-256 values (64 hexadecimal characters, any letter case) of Microsoft.Graph.Authentication.Loader.dll, the one file of the Microsoft Graph module
-    #                             that Microsoft publishes unsigned (no file of Exchange Online is concerned). The tool pins the one of Microsoft.Graph.Authentication 2.41.1 and 2.41.2.
+    #                             that Microsoft publishes unsigned (no file of Exchange Online is concerned). The tool pins the one of Microsoft.Graph.Authentication 2.41.1, 2.41.2 and 2.42.0.
     #                             With several Graph versions installed it takes the highest whose file is pinned or listed here. Only when none is, the error names the file and its
     #                             SHA-256: install a pinned version, or, after checking the file, put its SHA-256 here. A pinned version whose file differs is reinstalled, never listed. Empty by default.
     Security = @{

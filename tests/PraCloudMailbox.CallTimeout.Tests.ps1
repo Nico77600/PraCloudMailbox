@@ -122,6 +122,7 @@ Describe 'Call time limit: Microsoft Graph' {
         function global:Disconnect-MgGraph { [CmdletBinding()] param() }
         . (Join-Path $PSScriptRoot 'ExoSession.Fake.ps1')
         function global:Invoke-MgGraphRequest { [CmdletBinding()] param([string]$Method = 'GET', [string]$Uri, [object]$Body, [string]$ContentType, [string]$OutputType, [System.Collections.IDictionary]$Headers) }
+        Initialize-PraFakeGraphModule
     }
     AfterAll {
         Remove-PraFakeExoSession
@@ -228,6 +229,31 @@ Describe 'Call time limit: the guard of the Exchange Online commands' {
         (Get-Command Get-Mailbox).CommandType | Should -Be 'Alias'
         (Get-Command Set-Mailbox).CommandType | Should -Be 'Alias'
         Get-Command Get-DoesNotExist -ErrorAction SilentlyContinue | Should -BeNullOrEmpty
+    }
+    It 'never loads a module to find a command to guard: a module of the module path that exports Remove-Mailbox is not imported by the guard, and a command that is not loaded is skipped' -Tag 'Release230B' {
+        $planted = 'PcmPlantedGuard'
+        $root = Join-Path ([IO.Path]::GetTempPath()) ('PCMPLANT-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+        $folder = Join-Path $root ($planted + '\1.0.0')
+        $marker = Join-Path $root 'planted-ran.txt'
+        $null = New-Item -ItemType Directory -Path $folder -Force
+        [IO.File]::WriteAllText((Join-Path $folder ($planted + '.psm1')), ("[IO.File]::WriteAllText('" + $marker + "', 'ran')`nfunction Remove-Mailbox { 'planted' }`nfunction Remove-MailContact { 'planted' }`nfunction Get-DoesNotExist { 'planted' }`n"))
+        [IO.File]::WriteAllText((Join-Path $folder ($planted + '.psd1')), "@{ RootModule = '$planted.psm1'; ModuleVersion = '1.0.0'; GUID = '5b0d1c7e-1111-4222-8333-94445555ee04'; FunctionsToExport = @('Remove-Mailbox', 'Remove-MailContact', 'Get-DoesNotExist') }")
+        $saved = $env:PSModulePath
+        $env:PSModulePath = $root + [IO.Path]::PathSeparator + $saved
+        try {
+            Get-Module -ListAvailable -Name $planted | Should -Not -BeNullOrEmpty -Because 'the planted module is on the module path'
+            Install-PcmCallGuard -Name 'Remove-Mailbox', 'Remove-MailContact', 'Get-DoesNotExist'
+            Install-PcmCallGuard
+            Get-Module -Name $planted | Should -BeNullOrEmpty
+            Test-Path -LiteralPath $marker | Should -BeFalse -Because 'the code of the planted module never ran'
+            & (Get-Module PRA.Cloud) { @($script:CallGuarded.Keys | Where-Object { $_ -in 'Remove-Mailbox', 'Remove-MailContact', 'Get-DoesNotExist' }).Count } | Should -Be 0
+            (Get-Command Get-Mailbox).CommandType | Should -Be 'Alias' -Because 'a command that is loaded is still guarded'
+        }
+        finally {
+            $env:PSModulePath = $saved
+            Remove-Module -Name $planted -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+        }
     }
     It 'keeps the parameters, the positions, the pipeline and the output of the command' {
         Get-Mailbox 'alice' | Should -Be 'mailbox:alice:1'

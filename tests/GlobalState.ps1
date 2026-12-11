@@ -6,7 +6,7 @@
     their fakes in global variables. A global function stays until the session ends and hides the real command from every file that runs after it, in a run of several
     files. Dot-source this file in the BeforeAll of the file, call Save-PcmGlobalState before the first global function or variable is made, and Restore-PcmGlobalState in
     the AfterAll of the file: the functions and the variables that the file added are removed, and the ones that it replaced are put back. The functions of the imported
-    modules are not touched. Restore-PcmGlobalState removes the two functions of this file too.
+    modules are not touched, except the module that stands in for Microsoft.Graph.Authentication (see GraphRequestContext.Fake.ps1), which is removed. Restore-PcmGlobalState removes the two functions of this file too.
 .NOTES
     Author  : Nicolas Fabert
 #>
@@ -23,6 +23,7 @@ function global:Save-PcmGlobalState {
 function global:Restore-PcmGlobalState {
     [CmdletBinding()]
     param([Parameter(Mandatory)][object]$State)
+    if (Test-Path -LiteralPath 'Function:\Remove-PraFakeGraphModule') { Remove-PraFakeGraphModule }
     $functions = @{}
     foreach ($function in $State.Functions) { $functions[$function.Name] = $function.Body }
     foreach ($function in @(Get-ChildItem -Path Function:\ | Where-Object { -not $_.ModuleName })) {
