@@ -38,7 +38,7 @@
 | **Two computers, two jobs** | A **domain-joined Collect host** that reaches an Exchange server, and a separate **non-domain-joined cloud admin server** that reaches Microsoft 365. The cloud admin server is any Windows machine of yours that does not depend on the lost domain, not a server hosted in the cloud. A rehearsal can use one computer. |
 | **The two cloud modules, for PowerShell 7** | `Microsoft.Graph.Authentication` 2.41.1+ and `ExchangeOnlineManagement` 3.10.1+ on the cloud admin server. Commands in step 2 below. Nothing to install on the Collect host. |
 | **A way to sign in to Microsoft 365** | An app registration with a certificate, or an administrator who signs in (interactive sign-in). |
-| **Your rights** | No Domain Admin, no Global Administrator: see [Minimum permissions](#minimum-permissions). |
+| **Your rights** | No Domain Admin, no Global Administrator: see *Minimum permissions* under [Requirements](#requirements). |
 | **A licence group and the holds** | A licence group with an Exchange Online plan, free units for the shared mailboxes, an eDiscovery case hold policy and a retention policy for the inactive shared mailboxes. |
 | **The release ZIP, unblocked** | Windows blocks downloaded files: unblock the whole folder (step 1). |
 | **A safe place for the backups** | A location that survives the loss of the domain, for the snapshot, its `.sha256` file and the journal. |
@@ -264,6 +264,16 @@ Derived from the code, not from habit: no Domain Admin, no Global Administrator.
 | Exchange Online | `Exchange.ManageAsApp` + **Exchange Administrator** (certificate sign-in), or **Exchange Administrator** (interactive sign-in) |
 | Microsoft Purview (Recover / `Check -Expect Retained`) | **eDiscovery Manager** role group (for the case hold policy) |
 | Entra Connect (Recover) | `ADSyncAdmins` via WinRM in `Remoting` mode, custom bridge in `Script` mode, or none in `Manual` mode |
+
+## Quick start
+
+The full path, with the commands, is in [Get started](#get-started). In short:
+
+1. **Verify and extract** the release ZIP on the Collect host and on the cloud admin server, and unblock every file.
+2. **Install** `Microsoft.Graph.Authentication` and `ExchangeOnlineManagement` on the cloud admin server.
+3. **Fill in** `config\PraCloudMailbox.config.psd1` and copy the same file to both computers.
+4. **Open the console** (`pwsh -STA -File .\Invoke-PraCloudMailbox.ps1 -Gui`), check the **Setup** lights, schedule the daily **Collect**, and [protect the snapshot](#protect-the-snapshot).
+5. **Move one mailbox first**: Preview, then Apply, and write down the batch ID. **Go back** with Recover and that batch ID once AD, Exchange and Entra Connect are rebuilt ([Convert and Recover](#convert-and-recover)).
 
 ## Upgrading
 
