@@ -335,7 +335,7 @@ The run uses a copy of your settings. The tool lists every difference in the ban
 
 **Interactive sign-in.** With **Interactive sign-in**, an administrator signs in to Microsoft 365 in a window, instead of the certificate. The tool opens a **Microsoft sign-in window** on its own console. This works only when someone is at the keyboard. It cannot work in a scheduled task. Set `Cloud.SignIn` to `Interactive` in the file to make it the default.
 
-The sign-in window can open **behind other windows**. The black window of the run says so in one line. Look for the Microsoft window in the Windows taskbar, and sign in. Keep the black window open. If the window never appears, ask your administrator to set `Exo.DisableWAM` to `$true`: the sign-in then opens in your browser. A computer with the `AllSigned` policy cannot use the interactive sign-in. Your administrator then uses the certificate.
+The sign-in window can open **behind other windows**. The black window of the run says so in one line. Look for the Microsoft window in the Windows taskbar, and sign in. Keep the black window open. If the window never appears, ask your administrator to set `Exo.DisableWAM` to `$true`: the sign-in then opens in your browser. A computer with the `AllSigned` policy cannot sign in to Exchange Online at all, with the interactive sign-in or with the certificate. Your administrator then runs the checks and the conversions on a computer whose policy is `RemoteSigned`.
 
 ### 7 · Collect once, then check
 
