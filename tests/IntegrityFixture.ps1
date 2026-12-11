@@ -109,8 +109,12 @@ function global:Initialize-PcmIntegrityFixture {
             $path = Join-Path $Root $relative
             $file = Read-PcmFixtureText $path
             $count = ([regex]::Matches($file.Text, [regex]::Escape($global:PcmIntegrity.Token))).Count
-            if ($count -ne 1) { throw "Integrity fixture: expected exactly one signature call in $relative, found $count." }
-            Write-PcmFixtureText $path $file.Text.Replace($global:PcmIntegrity.Token, (Get-PcmSignatureSubstitute)) $file.Bom
+            # The bootstrap is the first call of a file. The module files of the cloud actions hold one more, in the check of the Microsoft modules, which stays the real one.
+            $expected = if ($relative -in @('module\PRA.Common.psm1', 'module\PRA.Cloud.psm1')) { 2 } else { 1 }
+            if ($count -ne $expected) { throw "Integrity fixture: expected exactly $expected signature call(s) in $relative, found $count." }
+            $first = $file.Text.IndexOf($global:PcmIntegrity.Token, [StringComparison]::Ordinal)
+            $text = $file.Text.Substring(0, $first) + (Get-PcmSignatureSubstitute) + $file.Text.Substring($first + $global:PcmIntegrity.Token.Length)
+            Write-PcmFixtureText $path $text $file.Bom
         }
     }
     Write-PcmFixtureManifest -Root $Root -Changelog $Changelog

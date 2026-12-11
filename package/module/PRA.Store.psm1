@@ -7,8 +7,8 @@
     permissions, and optionally the contacts and distribution groups. The cloud actions read the last
     complete snapshot, when Exchange and Active Directory are gone.
 
-    One file, one engine: System.Data.SQLite 2.0.4 (public domain), netstandard2.0 build for PowerShell 7,
-    with the official SQLite 3.54.1 x64 library (lib\sqlite\netstandard2.0\x64\e_sqlite3.dll).
+    One file, one engine: System.Data.SQLite 2.0.5 (public domain), netstandard2.0 build for PowerShell 7,
+    with the official SQLite 3.55.0 x64 library (lib\sqlite\netstandard2.0\x64\e_sqlite3.dll).
 
     A snapshot is written inside its own rows with the status Running, then marked Complete at the end:
     an interrupted Collect never replaces the last good snapshot. Old snapshots are pruned (Store.KeepSnapshots)
@@ -16,7 +16,7 @@
 
 .NOTES
     Author  : Nicolas Fabert
-    Version : 2.2.2
+    Version : 2.3.0
 #>
 #Requires -Version 7.6
 Set-StrictMode -Version Latest
@@ -176,7 +176,7 @@ $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'PRA.Common.psm1') -ErrorAction Stop
 $script:SchemaVersion = 3
 $script:SqliteLoaded = $false
-$script:SqliteWrapperVersion = [version]'2.0.4.0'
+$script:SqliteWrapperVersion = [version]'2.0.5.0'
 $script:SqliteHashCache = [hashtable]::new([StringComparer]::OrdinalIgnoreCase)
 
 # Snapshot schema 2 adds optional resource settings and schema 3 the groups captured as run targets (target_group, target_member); older snapshots remain readable.
@@ -2026,8 +2026,8 @@ Export-ModuleMember -Function Import-PcmSqlite, Get-PcmSqliteEnvironmentWarning,
 # SIG # Begin signature block
 # MIImKgYJKoZIhvcNAQcCoIImGzCCJhcCAQExDzANBglghkgBZQMEAgEFADB5Bgor
 # BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
-# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCCJ3Vzs6IMg5kgw
-# wDXOaWD6dFR5KAI7Iv1GRoR3me8306CCDW8wggZyMIIEWqADAgECAghkM1HTxzif
+# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCD6yJ2CyjLXuz4p
+# ckRqwSKrbs4ALb4avjglJCpMBgcLEKCCDW8wggZyMIIEWqADAgECAghkM1HTxzif
 # CDANBgkqhkiG9w0BAQsFADB8MQswCQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMx
 # EDAOBgNVBAcMB0hvdXN0b24xGDAWBgNVBAoMD1NTTCBDb3Jwb3JhdGlvbjExMC8G
 # A1UEAwwoU1NMLmNvbSBSb290IENlcnRpZmljYXRpb24gQXV0aG9yaXR5IFJTQTAe
@@ -2104,23 +2104,23 @@ Export-ModuleMember -Function Import-PcmSqlite, Get-PcmSqliteEnvironmentWarning,
 # A1UEAwwrU1NMLmNvbSBDb2RlIFNpZ25pbmcgSW50ZXJtZWRpYXRlIENBIFJTQSBS
 # MQIQBof4ljXihJpmCqqt2mhAWzANBglghkgBZQMEAgEFAKCBhDAYBgorBgEEAYI3
 # AgEMMQowCKACgAChAoAAMBkGCSqGSIb3DQEJAzEMBgorBgEEAYI3AgEEMBwGCisG
-# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCBRDj5JREFU
-# wAMGw2jI7+UW6c7hQJrMzOM4HMSC/cICOTANBgkqhkiG9w0BAQEFAASCAgBpkJbB
-# EAq9ogFTIEJeSyaWMQLEtFKUuupvSomoFl0/n+YcL0XA3H7zpE3JOWhcHdTuxKfD
-# QcejjNDSeOieof+YNNnGSGSVOfyn0y0WpcZTGW/inQDlUbDYAAAngWizBmmWLN2W
-# mknPsv0Xsa5JpTTGVxJftsfZPWTgWOqqCJv53UBk6EG97zj0F7kacIAJg9CPk3f8
-# kbCdkMrZpmkPGNpaO0LiBP2ofyWk8gTUha2/y7oHBIVwnalw8Myj2LC1o6VuyANk
-# bPMBtEIAxSA5K37dxarJNwJ88paRQ8yOLJ93N3BWDjs4hoVLdoWeytkXfybTkUrZ
-# QvATgPxao2UQdXUSq6cNE8kfkWefT9eCf5oNuTHTt/76gSRx2n5pLkvnEvNBGW5u
-# CmbC4vJ+Atlk9Rloo3caNFpIxkq/jKKhmFavuv/vc+LZvft3kKyWMBIJHZpJ0Ynm
-# WX1opbN31WXyPPOb0GW3t5Uy9XoGjsOHyCxBIBSFmhX344tf5tfppoxLlxULMd+l
-# ZOuLBrzOHRXBj06pezG7wxVcRbaLyZKAXqNYFcnqD6UsON0bMd3ZbQOPxkNhyeKG
-# QMP6gKYNi339nVNIY439LH0UjXV6/6KeqCaytWT94fYbQDlTlgcsvFtVjke/AmgJ
-# we3HhFtHjnc/F94u+MLiPIIMnq4FMzJcUQrR5aGCFM4wghTKBgorBgEEAYI3AwMB
+# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCBqN0jS4oEE
+# ukZAvnKnK/zE9ToImFigLBAGyPShz3OCtDANBgkqhkiG9w0BAQEFAASCAgByos9T
+# r9xj41k5EpF6+rRFh8Yg1NGVfM5UtZ6nTOEuAw5s6zniNFTLt0K3bglUNaadoRW+
+# p+3kqdSmtkXLdnwqvwR/QXLMb0bxlTow2wA9YaxURXGZzht230KqNXEXBZiJJQqH
+# bwHuFZ3nKxvwxtYlmocGViwyBwb84zyIUhoHVLCmuDH57m8xNKslxxHa0M5qEavh
+# Woq5GMfCecpWtlMyTOcww1DSGJfrwm/qGSQmETpfu321VZha+j1YAwgHct46dRsJ
+# 73UtXLcuYea4zTgzmsURFVos7E55Nchq0RO0g/9mYETEh8Ih7Hpt/9/imEjBAgwV
+# /iBfojxoSlWO67NZ8ampyV8uGkLvpBUMPPbIyjgGOo3CzJlsyycCWi98CmQw6AM7
+# sHV1hE3GND9K9jgyry6cN2VuOCxqqeHdWEsaIu0pd9aunHcPtBINV1kMVCfwQ/JH
+# RGgrr+dL2Th112EJhpD/akclNrZHoL3jqigQ26f1dAui9HnGZxRJkaRf0e77Ebhu
+# RPsOQHSVe4CemLIpjIMbsLFalt3P9YBXJ2CT6w0yvovTt2bUk34SMpk/zSl1JZe9
+# gCeAMOXPOCn7M8QgtIMD/K7gVq/OyJkYJhCF6QxoK6ZsM1kB6h0LY5wDajh7J2GN
+# QqQuPyZjP90SeJX8IFYsySUH4TE6yXkN6jYJWKGCFM4wghTKBgorBgEEAYI3AwMB
 # MYIUujCCFLYGCSqGSIb3DQEHAqCCFKcwghSjAgEDMQ0wCwYJYIZIAWUDBAIBMIGJ
 # BgsqhkiG9w0BCRABBKB6BHgwdgIBAQYMKwYBBAGCqTABAwYBMDEwDQYJYIZIAWUD
-# BAIBBQAEIDySqBMVX4l12JjiXo0o86DiQJ3GCtp/HFXV3P2JDYipAggpMSotuDRq
-# YhgPMjAyNjExMzAxOTQ5MDlaMAMCAQECEC/ldKiBGTOYFvKDL2cuCH+gghGnMIIE
+# BAIBBQAEICiKDOJiSFoZRr6bbecnqB7qIGVgQWlCSI/NO1F5fO/OAggiZsLqTd1X
+# PBgPMjAyNjEyMTExMzQyNDBaMAMCAQECEFUtwOq8kMyDudYcBeq6zmSgghGnMIIE
 # 8zCCAtugAwIBAgIQVEP4N71a7hgBhHK4XNqO4zANBgkqhkiG9w0BAQsFADByMQsw
 # CQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMxEDAOBgNVBAcMB0hvdXN0b24xETAP
 # BgNVBAoMCFNTTCBDb3JwMS4wLAYDVQQDDCVTU0wuY29tIFRpbWVzdGFtcGluZyBJ
@@ -2219,13 +2219,13 @@ Export-ModuleMember -Function Import-PcmSqlite, Get-PcmSqliteEnvironmentWarning,
 # czEQMA4GA1UEBwwHSG91c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMM
 # JVNTTC5jb20gVGltZXN0YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4Y
 # AYRyuFzajuMwCwYJYIZIAWUDBAIBoIIBYDAaBgkqhkiG9w0BCQMxDQYLKoZIhvcN
-# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTEzMDE5NDkwOVowKAYJKoZIhvcNAQk0
-# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEIJBz
-# VThZXq3dTkpIALm2KpyxsK6Lnc8GQOO7v1xPZN6OMIHIBgsqhkiG9w0BCRACLzGB
+# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTIxMTEzNDI0MFowKAYJKoZIhvcNAQk0
+# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEIGfI
+# 2nSznG19rp3sPAij0PdZXaVW5OlPbyPMfXCgoXpCMIHIBgsqhkiG9w0BCRACLzGB
 # uDCBtTCBsjCBrwQgV0/qF6r6XnxqK5sIyZixc15FCzhzykTmokygkw5j87AwgYow
 # dqR0MHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhhczEQMA4GA1UEBwwHSG91
 # c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMMJVNTTC5jb20gVGltZXN0
 # YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4YAYRyuFzajuMwCgYIKoZI
-# zj0EAwIERzBFAiEA4EjaE7RxWTuQz4N6tOP6Wrs9flczaeYD6TGO2zqrA4YCIBXQ
-# qIWCHn6uBLMY7Nrwl9ga3JYwk3uraISH86d7Fbp2
+# zj0EAwIERzBFAiAAhKYNKTGsDhiZiuWWIrWksrLgqhKPMkYHX6qzWo2UMwIhANnm
+# dUE8vSOo4Jqet9gWKpr6rN9Ueoo8NPam3CVGv5Ip
 # SIG # End signature block

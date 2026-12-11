@@ -255,9 +255,10 @@ function Start-PcmGuiChildProcess {
     param($Command, [string]$Root, [string]$EventPath, [string]$StopPath = '', [string]$Nonce = '')
     if (-not (Test-Path -LiteralPath $Command.FilePath -PathType Leaf)) { throw ('{0} is unavailable for the engine child process.' -f [IO.Path]::GetFileName([string]$Command.FilePath)) }
     $needsWindow = ($null -ne $Command.PSObject.Properties['NeedsConsoleWindow']) -and [bool]$Command.NeedsConsoleWindow
-    $environment = @{ PRA_EVENT_FILE = $EventPath; PRA_ICONS = 'Ascii'; PRA_STOP_FILE = $(if ($StopPath) { $StopPath } else { $null }); PRA_GUI_NONCE = $(if ($Nonce) { $Nonce } else { $null }) }
+    $environment = @{ PRA_EVENT_FILE = $EventPath; PRA_ICONS = 'Ascii'; PRA_STOP_FILE = $(if ($StopPath) { $StopPath } else { $null }); PRA_GUI_NONCE = $(if ($Nonce) { $Nonce } else { $null }); PCM_OWN_CONSOLE = $null }
     $base = $EventPath -replace '\.events\.jsonl$', ''
-    if ($needsWindow) { $child = Start-PcmGuiNativeConsoleChild $Command $Root $environment }
+    # PCM_OWN_CONSOLE tells the engine that it runs in a console of its own, where it says that a sign-in is waiting (the standard streams of the engine are redirected to the window).
+    if ($needsWindow) { $environment['PCM_OWN_CONSOLE'] = '1'; $child = Start-PcmGuiNativeConsoleChild $Command $Root $environment }
     else {
         $info = New-Object Diagnostics.ProcessStartInfo
         $info.FileName = $Command.FilePath; $info.Arguments = $Command.Arguments; $info.WorkingDirectory = $Root
@@ -278,10 +279,10 @@ function Start-PcmGuiChildProcess {
 }
 
 # SIG # Begin signature block
-# MIImKQYJKoZIhvcNAQcCoIImGjCCJhYCAQExDzANBglghkgBZQMEAgEFADB5Bgor
+# MIImKwYJKoZIhvcNAQcCoIImHDCCJhgCAQExDzANBglghkgBZQMEAgEFADB5Bgor
 # BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
-# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCA/DMsq41XN8TIH
-# DUU16AFwBIZNq16/GWZ9rx/08bmh56CCDW8wggZyMIIEWqADAgECAghkM1HTxzif
+# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCAJ9lGCgEk90Vl5
+# rOWvu8IrJJjq+0iNWVE5sfe5swTckqCCDW8wggZyMIIEWqADAgECAghkM1HTxzif
 # CDANBgkqhkiG9w0BAQsFADB8MQswCQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMx
 # EDAOBgNVBAcMB0hvdXN0b24xGDAWBgNVBAoMD1NTTCBDb3Jwb3JhdGlvbjExMC8G
 # A1UEAwwoU1NMLmNvbSBSb290IENlcnRpZmljYXRpb24gQXV0aG9yaXR5IFJTQTAe
@@ -353,28 +354,28 @@ function Start-PcmGuiChildProcess {
 # ULeH38N0Vr83psiJVuBSxQyt5nRVrpYz7FACq5gtXELkyViq/rGOlJKaRrgQ6WWq
 # eoIXqKhVFAdP/jAEm2M8ezoVYsUgPyKY2OcuecV9coulAcxUIUydx6qYiOfsGj5u
 # Dy7l4aYjvB771wkUMzUQwxzcDYXJtMMTaWRe6n9EemR67jc73u5CJyFg3PfA5WR1
-# wZislcdCZuS6MYIYEDCCGAwCAQEwgYwweDELMAkGA1UEBhMCVVMxDjAMBgNVBAgM
+# wZislcdCZuS6MYIYEjCCGA4CAQEwgYwweDELMAkGA1UEBhMCVVMxDjAMBgNVBAgM
 # BVRleGFzMRAwDgYDVQQHDAdIb3VzdG9uMREwDwYDVQQKDAhTU0wgQ29ycDE0MDIG
 # A1UEAwwrU1NMLmNvbSBDb2RlIFNpZ25pbmcgSW50ZXJtZWRpYXRlIENBIFJTQSBS
 # MQIQBof4ljXihJpmCqqt2mhAWzANBglghkgBZQMEAgEFAKCBhDAYBgorBgEEAYI3
 # AgEMMQowCKACgAChAoAAMBkGCSqGSIb3DQEJAzEMBgorBgEEAYI3AgEEMBwGCisG
-# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCDTTv9uq3dS
-# qJC4fYV6WB108Ho470U+MpMQKi1SY2oSqzANBgkqhkiG9w0BAQEFAASCAgAUYs7O
-# svlHZc4TJQKa9fYccXZc5Pzj3gDkSW6f1zDf8uLFS4vrVPZg1mPcomyKjV9Mkp4G
-# 5cfXYrKCG/ToFd7+peE1l/lZR8gboc9YaBNTSju1zVERq4Q8ItkMsdBztq5RCZaP
-# XZ1Q1QZmFQNB07ZgRfYM1mN7AlnKsHvn+B3iKryllcRe8t2Vw1Afbt2Yu5+vGsYh
-# kMKgGMTydWpJH+OV3rEngYcHg+rYTPwP0M/WVqoD6oVQtDwYWNZ/taR/oQeGA3DC
-# tXXp76j47CN7sDsDUolJLyVJzTZWhwvH0O33DeqGdbh7NNsErHwSiEUPJK2g7/Qt
-# yQB4uIeLRiDPDMr+aV5CThI+oNDasKgiFZUw9Xr7cziOZ+KUqZsOkb6lH51rYBUm
-# y4Uh2uYduh8Oe7BURfamJaguTKsn2wB/5WrvGM6HSuJ3LN1ferLuOojGTnzHtRVR
-# o4kC1nI0IIOcF1U8Zp3S4RDKQc/nFE9RZ/xZyooCXzdjpNY8rdOCMAz1PKoSkEu5
-# kig9NpevWy2IIbpsMVM/N3+SrXd1pByh/gXSc6qvAzQruFd3+cO/J9SZd9gVvgZo
-# hCaxNcawh4i3RjgkGrGTfMmaYM1OkMSfJFvK08a09pte1/gsDcvh0pmNUhJ9PpcC
-# Etn20HVCa/CksehlkPUZclBxTjZzhJ9B+ET7JKGCFM0wghTJBgorBgEEAYI3AwMB
-# MYIUuTCCFLUGCSqGSIb3DQEHAqCCFKYwghSiAgEDMQ0wCwYJYIZIAWUDBAIBMIGJ
+# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCAqUX3MitFl
+# 9k2+BMtwNfq9IpGq1seIPhx875ZTdkF27TANBgkqhkiG9w0BAQEFAASCAgCpi5Vo
+# LnbZDVXuiLNgTzceLPs/hd3htJqg3Tkf9AzhkiGxzO85rVq/AsWVfnonWN1Wjr4h
+# qSoQj5KDinWG6WWkKsF3bpECWn17/MUhCDAkRPSrDLg85y+wHalFGNoFJhnxNwDX
+# htA6e4XtkWlVKioptrji1u+He0V2fRNt+LolXHzCgSBGeG5PcwJgU3k+vZS4T6Ue
+# kjPkaO3CZJTNSOV/zcJCT9z0GnaJcHAvHBC3Fa+es65PW56y6jRwoRoUgTS+UaPS
+# YcVqscY394MDl/11CytecYeMpDw7L+Pvs8O3DG5BO8yVtJdsLmYKznEtq8LsvB+M
+# 2+BBmX2357U/p5UIdSRhWNd/B2gzSrw1sWTZNbb4eycA9rt72s5F1bVuQhaeaoAi
+# LNhiUnzk7IgDJ1hSAvlXL2PzMHjfpm1JnQZJl8gXqvGEjQAkV5rQ+SUybTYZvHkX
+# G+BcGmbvpDvvjLuI7QvhfdOcHd93WFMn5tZ1GNyh7Tu6VymRv9TMv1+X10J9SfwA
+# iVl/8hZ+P4Q7Zul6YEeufdDASI8oXAqxvr5o1Tu7RKNkLl0zWwPwipK3/sbyFhvR
+# ZiPY4xhi0M6UeNgrjF4aYuUz99yF+pau47Tyc6N5In0qVLs/2h33CG65dbmpSP4K
+# WZihG/9pPRjGPtsiXG1hpUeL0MwbsblrU1XYXqGCFM8wghTLBgorBgEEAYI3AwMB
+# MYIUuzCCFLcGCSqGSIb3DQEHAqCCFKgwghSkAgEDMQ0wCwYJYIZIAWUDBAIBMIGJ
 # BgsqhkiG9w0BCRABBKB6BHgwdgIBAQYMKwYBBAGCqTABAwYBMDEwDQYJYIZIAWUD
-# BAIBBQAEIGks/4NX4Lgk2SByhG8jfF21UIb23bUV5aPyuW4bsuRbAggosE8zuRjj
-# HBgPMjAyNjExMzAxOTQ4NTBaMAMCAQECEG+jDy9pJuob86RyV4r55dGgghGnMIIE
+# BAIBBQAEIMz3K0HmXldJhj8p1Il4costz6CGK/BamGZvrqxQXFVDAggdc9DKNNTh
+# 1BgPMjAyNjEyMTExMzQyMzRaMAMCAQECED3sYzbm0PMZCULvW9NvxTagghGnMIIE
 # 8zCCAtugAwIBAgIQVEP4N71a7hgBhHK4XNqO4zANBgkqhkiG9w0BAQsFADByMQsw
 # CQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMxEDAOBgNVBAcMB0hvdXN0b24xETAP
 # BgNVBAoMCFNTTCBDb3JwMS4wLAYDVQQDDCVTU0wuY29tIFRpbWVzdGFtcGluZyBJ
@@ -469,17 +470,17 @@ function Start-PcmGuiChildProcess {
 # rDMtXndUg3qhJL4pA3ZUlo7w5lM5ml+A7ijr/3Gk2v4QRoDeE2ShmTXdHgtqo8L/
 # fT119mYcETycE2NYGRXsBl3N0rzDsHRr8P3TrprqhRrX04iS0P7eQ+lDxgS3yhGn
 # 3OzWGhDt9Gf2x1qe0/qdhFAVOkXxzMZz4Uat6xsAfzX0+/m8GEKW5Ojw/HY+kLvV
-# wzSPOzGCAlUwggJRAgEBMIGGMHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhh
+# wzSPOzGCAlcwggJTAgEBMIGGMHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhh
 # czEQMA4GA1UEBwwHSG91c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMM
 # JVNTTC5jb20gVGltZXN0YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4Y
 # AYRyuFzajuMwCwYJYIZIAWUDBAIBoIIBYDAaBgkqhkiG9w0BCQMxDQYLKoZIhvcN
-# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTEzMDE5NDg1MFowKAYJKoZIhvcNAQk0
-# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEIEj4
-# b9pqYOEJk6upQII0Rjmh8N9VkNB2heiFi2meYwhMMIHIBgsqhkiG9w0BCRACLzGB
+# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTIxMTEzNDIzNFowKAYJKoZIhvcNAQk0
+# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEIOeM
+# 6s/NJLupP7xJV3jBkkXiPPL4QutUyGxL/H7ctANhMIHIBgsqhkiG9w0BCRACLzGB
 # uDCBtTCBsjCBrwQgV0/qF6r6XnxqK5sIyZixc15FCzhzykTmokygkw5j87AwgYow
 # dqR0MHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhhczEQMA4GA1UEBwwHSG91
 # c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMMJVNTTC5jb20gVGltZXN0
 # YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4YAYRyuFzajuMwCgYIKoZI
-# zj0EAwIERjBEAiBGITZOAtixNXf5+HMM4h2Ltd9P/wBTlTRCamjD5xJb+AIgKydR
-# O94LnOBYmFhG6P8nrkOr5w88ngBMWMgmrP/w5cg=
+# zj0EAwIESDBGAiEAyXS5xTC/sql9MwYN1pYgpLCj9vitgA+i121o9cBrVrICIQCk
+# PdyZxepU8yeCqXnAQDK9PkdV77vjP9DSvENDFlKAqA==
 # SIG # End signature block

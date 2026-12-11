@@ -280,7 +280,7 @@ Describe 'Private creation of the data, log and report folders' {
 Describe 'CSV report of a run' {
     It 'puts an apostrophe before a text that starts like a formula, and nowhere else' -ForEach @(
         @{ Text = '=1+1'; Expected = "'=1+1" }, @{ Text = '+x'; Expected = "'+x" }, @{ Text = '-x'; Expected = "'-x" }, @{ Text = '@x'; Expected = "'@x" }
-        @{ Text = "`tx"; Expected = "'`tx" }, @{ Text = "`rx"; Expected = "'`rx" }, @{ Text = 'alice@contoso.com'; Expected = 'alice@contoso.com' }, @{ Text = ''; Expected = '' }
+        @{ Text = "`tx"; Expected = "'`tx" }, @{ Text = "`rx"; Expected = '<0x0D>x' }, @{ Text = 'alice@contoso.com'; Expected = 'alice@contoso.com' }, @{ Text = ''; Expected = '' }
     ) {
         ConvertTo-PcmCsvCell $Text | Should -Be $Expected
     }

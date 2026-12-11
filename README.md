@@ -6,7 +6,9 @@
 </p>
 
 <p align="center">
+  <a href="#before-you-start"><b>Before you start</b></a> &nbsp;&middot;&nbsp;
   <a href="#get-started"><b>Get started</b></a> &nbsp;&middot;&nbsp;
+  <a href="#special-cases"><b>Special cases</b></a> &nbsp;&middot;&nbsp;
   <a href="#protect-the-snapshot"><b>Protect the snapshot</b></a> &nbsp;&middot;&nbsp;
   <a href="#how-it-works"><b>How it works</b></a> &nbsp;&middot;&nbsp;
   <a href="#convert-and-recover"><b>Convert and Recover</b></a> &nbsp;&middot;&nbsp;
@@ -22,104 +24,110 @@
 </p>
 
 > [!TIP]
-> **Download the latest release.** Open the [latest release](https://github.com/Nico77600/PraCloudMailbox/releases/latest) and download **`PraCloudMailbox-2.2.2.zip`** and **`PraCloudMailbox-2.2.2.zip.sha256`** under *Assets*. That ZIP is the owner-signed tool, with the HTML guides and bundled SQLite. Do not use the **Source code** archives or the green **Code** button: they are a copy of the repository, not the release package.
-
-> [!IMPORTANT]
-> Files downloaded from the Internet may be blocked by Windows and fail to run. Before using this project, unblock every file in the downloaded folder:
->
-> ```powershell
-> Get-ChildItem "C:\Chemin\Du\Dossier" -Recurse -File -Force | Unblock-File
-> ```
->
-> Replace the example path with the folder where you downloaded or extracted this project.
->
-> The `Install-Module` commands in this documentation use `-Force`, so they also update or reinstall a module that is already installed. If an older version still conflicts, close every PowerShell window, open a new one (as administrator for `-Scope AllUsers`), run `Uninstall-Module <ModuleName> -AllVersions -Force`, then run the `Install-Module` command again.
-
-> [!IMPORTANT]
-> **PowerShell 7.6 is required (`pwsh.exe`).** Windows PowerShell 5.1 and PowerShell 7.5 or earlier are refused before any code runs (Collect and the console included); install PowerShell 7.6 LTS first (`winget install Microsoft.PowerShell`, or the MSI from https://aka.ms/powershell). Existing schema 3 snapshots and journals stay compatible across upgrades ([Upgrading](#upgrading)).
-
-## Why
-
-In a hybrid organisation, a mailbox hosted on-premises is only a *mail user* for Exchange Online. When **Active Directory, Exchange and Entra Connect** are lost at the same time — ransomware, loss of the site — the users can still sign in to Microsoft 365 and Teams still works, but nobody has a mailbox any more, and nothing can be written in AD to fix it. *PRA* stands for *Plan de Reprise d'Activité*, the disaster recovery plan; this is its **scenario 2** (scenario 1, Exchange servers lost with AD alive, is [PRA Remote Mailbox](https://github.com/Nico77600/PraRemoteMailbox)). The two tools can be installed on the same computer and loaded in the same PowerShell session.
-
-Done by hand, giving each user a cloud mailbox means changing the source of authority of every identity, licensing it in the right order, recreating the shared mailboxes with their permissions — which can no longer be read on-premises — and, months later, undoing all of it **without deleting the mails received in the cloud**. This tool collects what it needs before the disaster, then does the conversion and the rollback in the order proven against a real tenant, verified at each step and journaled.
-
-**Author:** Nicolas Fabert · **Version:** 2.2.2, 2026-11-30 ([changelog](CHANGELOG.md)).
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="package/docs/images/readme-principles-dark.png">
-  <img alt="Design principles: collected before the disaster, preview first, journaled recovery, user/shared mail protected; unprotected native-resource bookings are not preserved" src="package/docs/images/readme-principles-light.png">
-</picture>
+> **Download the latest release.** Open the [latest release](https://github.com/Nico77600/PraCloudMailbox/releases/latest) and download **`PraCloudMailbox-2.3.0.zip`** and **`PraCloudMailbox-2.3.0.zip.sha256`** under *Assets*. That ZIP is the owner-signed tool, with the HTML guides and bundled SQLite. Do not use the **Source code** archives or the green **Code** button: they are a copy of the repository, not the release package.
 
 > [!CAUTION]
 > The on-premises mailbox contents are **not migrated**. User and shared-mailbox cloud data is protected during Recover (eDiscovery case hold and inactive mailbox). New opt-in native resources follow a separate **destructive** lifecycle: no hold, no inactive copy, and cloud-created bookings/messages are **not preserved or merged** — export/reconcile them before Recover.
 
+## Before you start
+
+| You need | Notes |
+|---|---|
+| **A snapshot taken before the disaster** | A daily **Collect** writes it. After the disaster nothing on-premises can be read, so the snapshot is the only copy of your directory data: [protect it](#protect-the-snapshot). |
+| **PowerShell 7.6 LTS** (`pwsh.exe`) | `winget install Microsoft.PowerShell`. Windows PowerShell 5.1 and PowerShell 7.5 are refused. |
+| **Two computers, two jobs** | A **domain-joined Collect host** that reaches an Exchange server, and a separate **non-domain-joined cloud admin server** that reaches Microsoft 365. The cloud admin server is any Windows machine of yours that does not depend on the lost domain, not a server hosted in the cloud. A rehearsal can use one computer. |
+| **The two cloud modules, for PowerShell 7** | `Microsoft.Graph.Authentication` 2.41.1+ and `ExchangeOnlineManagement` 3.10.1+ on the cloud admin server. Commands in step 2 below. Nothing to install on the Collect host. |
+| **A way to sign in to Microsoft 365** | An app registration with a certificate, or an administrator who signs in (interactive sign-in). |
+| **Your rights** | No Domain Admin, no Global Administrator: see *Minimum permissions* under [Requirements](#requirements). |
+| **A licence group and the holds** | A licence group with an Exchange Online plan, free units for the shared mailboxes, an eDiscovery case hold policy and a retention policy for the inactive shared mailboxes. |
+| **The release ZIP, unblocked** | Windows blocks downloaded files: unblock the whole folder (step 1). |
+| **A safe place for the backups** | A location that survives the loss of the domain, for the snapshot, its `.sha256` file and the journal. |
+
 ## Get started
 
-One path for everyone, split cleanly between two hosts: the **domain-joined Collect host** (before the disaster) and the **non-domain-joined cloud admin server** (during the disaster and rollback). Set the tool up once (**1 to 4**), then take branch **A** to move the mailboxes to the cloud, branch **B** to go back, or both. **Always try one mailbox first** (step 5). The [user guide](package/docs/PraCloudMailbox-UserGuide.md) shows each step with pictures, in both the console and the command line.
-
-### Set up once · 1 to 4
+The **console** is the normal way to use the tool. Set it up once (**1 to 4**), then follow its pages: one path for everyone, split between the two computers. The console detects the job of the computer it runs on (**Collect**, **Cloud actions**, or **Everything**). **Always try one mailbox first.** The [user guide](package/docs/PraCloudMailbox-UserGuide.md) shows each step with a picture, in the console and on the command line.
 
 ```powershell
-# 1 · Download PraCloudMailbox-2.2.2.zip and .sha256 from the latest release (under Assets, not Source code), verify and extract to C:\PRA\PraCloudMailbox
-(Get-FileHash .\PraCloudMailbox-2.2.2.zip -Algorithm SHA256).Hash
-Get-Content .\PraCloudMailbox-2.2.2.zip.sha256
+# 1 · Download PraCloudMailbox-2.3.0.zip and .sha256 from the latest release (under Assets, not Source code), verify and extract to C:\PRA\PraCloudMailbox
+(Get-FileHash .\PraCloudMailbox-2.3.0.zip -Algorithm SHA256).Hash
+Get-Content .\PraCloudMailbox-2.3.0.zip.sha256
 Get-ChildItem C:\PRA\PraCloudMailbox -Recurse -File -Force | Unblock-File
 Get-AuthenticodeSignature C:\PRA\PraCloudMailbox\module\Test-PackageIntegrity.ps1 | Format-List Status, SignerCertificate
-gh attestation verify PraCloudMailbox-2.2.2.zip --repo Nico77600/PraCloudMailbox
+gh attestation verify PraCloudMailbox-2.3.0.zip --repo Nico77600/PraCloudMailbox
 
 # 2 · On the cloud admin server (PowerShell 7.6 as administrator): install the two cloud modules
 Install-Module Microsoft.Graph.Authentication -MinimumVersion 2.41.1 -Scope AllUsers -Force
 Install-Module ExchangeOnlineManagement -MinimumVersion 3.10.1 -Scope AllUsers -Force
 
-# 3 · Fill in the settings (Exchange.Server, tenant, app certificate or interactive sign-in, licences, holds, Entra Connect) and copy the same file to both hosts
+# 3 · Fill in the settings (Exchange.Server, tenant, app certificate or interactive sign-in, licences, holds, Entra Connect) and copy the same file to both computers
 notepad C:\PRA\PraCloudMailbox\config\PraCloudMailbox.config.psd1
 
-# 4 · On the domain-joined Collect host (PowerShell 7.6 as administrator): schedule the daily Collect, then copy the snapshot + .sha256 off-site and to the cloud admin server
-cd C:\PRA\PraCloudMailbox
-.\Invoke-PraCloudMailbox.ps1 -Action Schedule                  # Preview: checks, registers nothing
-.\Invoke-PraCloudMailbox.ps1 -Action Schedule -Mode Apply      # asks for the domain account and registers the daily task
+# 4 · Open the console (start it as administrator on the Collect host, to schedule the daily Collect from its Collect page)
+pwsh -STA -File C:\PRA\PraCloudMailbox\Invoke-PraCloudMailbox.ps1 -Gui
 ```
+
+The `Install-Module` commands use `-Force`, so they also update or reinstall a module that is already installed. If an older version still conflicts, close every PowerShell window, open a new one (as administrator for `-Scope AllUsers`), run `Uninstall-Module <ModuleName> -AllVersions -Force`, then run the `Install-Module` command again.
+
+The server cannot check the certificate of the publisher, or a console window stays open alone? See [Special cases](#special-cases).
+
+**In the console**, five pages, from left to right:
+
+1. **Setup**: one light per prerequisite, and what this computer can run. A red light says what is missing. The last light, **Protection**, only shows the optional protections of the configuration; it never changes anything.
+2. **Task**: choose **Collect a snapshot** (Collect host), **Move mailboxes to Exchange Online** (A), **Roll back a conversion** (B) or **Check**. Start with **One mailbox (try one first)**: one mailbox first, always.
+3. **Verify**: **Preview** (nothing is changed), type the confirmation word (`CONVERT`, `RECOVER` or `COLLECT`), then the red button.
+4. **Run**: the steps, their waits and their warnings. **Stop after the current object** ends a run cleanly.
+5. **Next steps**: the result, the reports, the **batch ID** to write down, and the exact next command.
 
 <details>
 <summary><b>What you see</b> · the Setup page of the console: one light per prerequisite and what this computer can run (Collect, Cloud actions, or Everything)</summary>
 <br>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="package/docs/images/console-setup-dark.png">
-  <img alt="The Setup page of the console: PowerShell, cloud modules, Microsoft 365, sign-in, snapshot, journal and Exchange lights, all green" src="package/docs/images/console-setup-light.png">
+  <img alt="The Setup page of the console: PowerShell, cloud modules, Microsoft 365, sign-in, snapshot, journal, Exchange and protection lights, all green or grey" src="package/docs/images/console-setup-light.png">
 </picture>
 </details>
 
-### A · Move mailboxes to the cloud · 5 to 7
+<details>
+<summary><b>Command line</b> · the same path without the console (scripts, scheduled tasks)</summary>
 
 ```powershell
-# 5 · On the cloud admin server: Check (read-only), then try ONE mailbox first (Preview, then Apply)
 cd C:\PRA\PraCloudMailbox
+# On the Collect host (PowerShell 7.6 as administrator): schedule the daily Collect, then copy the snapshot + .sha256 off-site and to the cloud admin server
+.\Invoke-PraCloudMailbox.ps1 -Action Schedule                  # Preview: checks, registers nothing
+.\Invoke-PraCloudMailbox.ps1 -Action Schedule -Mode Apply      # asks for the domain account and registers the daily task
+
+# On the cloud admin server. A · Move: Check (read-only), then ONE mailbox first (Preview, then Apply), then a wave or everyone
 .\Invoke-PraCloudMailbox.ps1 -Action Check
 .\Invoke-PraCloudMailbox.ps1 -Action Convert -Identity adele.vance@contoso.com
 .\Invoke-PraCloudMailbox.ps1 -Action Convert -Identity adele.vance@contoso.com -Mode Apply
-
-# 6 · Move a wave or everyone (-Group, -SearchBase, -CsvPath, or the configured scope)
 .\Invoke-PraCloudMailbox.ps1 -Action Convert -Group 'PRA-Wave1'                # preview
 .\Invoke-PraCloudMailbox.ps1 -Action Convert -Group 'PRA-Wave1' -Mode Apply    # journaled conversion
 
-# 7 · Follow the batch and read the global report (note the batch ID printed by Apply)
+# Follow the batch (note the batch ID printed by Apply)
 .\Invoke-PraCloudMailbox.ps1 -Action Check -Batch <ID> -Expect Provisioned -Once
-```
 
-### B · Go back · 5 to 7
-
-```powershell
-# 5 · Once AD, Exchange and Entra Connect are rebuilt: Preview, then Apply with the Convert batch ID
+# B · Go back, once AD, Exchange and Entra Connect are rebuilt: Preview, then Apply with the Convert batch ID, then follow the rollback
 .\Invoke-PraCloudMailbox.ps1 -Action Recover -Batch <ID>
 .\Invoke-PraCloudMailbox.ps1 -Action Recover -Batch <ID> -Mode Apply
-
-# 6 · Follow the rollback (users back under case hold, shared mailboxes inactive and recreated by Entra Connect)
 .\Invoke-PraCloudMailbox.ps1 -Action Check -Batch <ID> -Expect Retained -Once
-
-# 7 · Or run every step through the guided console (Setup, Task, Verify, Run, Next steps)
-pwsh -STA -File C:\PRA\PraCloudMailbox\Invoke-PraCloudMailbox.ps1 -Gui
 ```
+
+Without `-Mode Apply` the tool only reads. Every Apply prints the batch ID and the exact next command. Copy that command as it is printed: it puts the batch ID between single quotes when PowerShell would read it as a number (`96829e48`, `00123456`).
+</details>
+
+## Special cases
+
+| Situation | What you see | What to do |
+|---|---|---|
+| **The server cannot check the certificate of the publisher**: no Internet, no root certificate or no revocation list, as on a server rebuilt after a disaster | PowerShell refuses the script, or a PowerShell window stays open on its own (an orphan window) while the console waits | Open the console with **`pwsh -ExecutionPolicy Bypass -STA -File C:\PRA\PraCloudMailbox\Invoke-PraCloudMailbox.ps1 -Gui`**. Bypass applies to this window and to the windows it opens, nothing else. The tool still checks its own signature and every file at each start, and refuses a changed file. |
+| The execution policy is set by **Group Policy** | `-ExecutionPolicy Bypass` changes nothing | Trust the publisher on the server, or ask for an exception: [administrator guide, chapter 5](package/docs/PraCloudMailbox-Guide.md#execution-policy-publisher-trust-and-application-control). |
+| **AllSigned**, with Internet | PowerShell asks whether to run software from this publisher | Add the publisher to the Trusted Publishers once, after checking the thumbprint ([SECURITY.md](SECURITY.md)). On the **Collect host** do it before you register the daily task: a scheduled task cannot answer that question. No sign-in to Exchange Online works under AllSigned, the certificate sign-in included: run Check, Convert and Recover on a computer whose policy is RemoteSigned. |
+| Files **still blocked** | *cannot be loaded*, or a security warning for each file | Unblock the whole folder again (step 1). |
+| An orange line *Package integrity: the certificate chain of the publisher cannot be built* | The tool starts anyway | Normal on an isolated server: the signature itself is valid. Installing the root certificate removes the line. |
+| The **sign-in window** does not appear (interactive sign-in) | A run waits at the Microsoft sign-in | Look in the taskbar for the window *PRA Cloud Mailbox - cloud sign-in*: the sign-in may be behind it. Or set `Exo.DisableWAM = $true` for a browser sign-in. |
+| `… is not validly signed by Microsoft` | The run stops before any sign-in | The error names the folder of the module copy that PowerShell finds first. Delete a copy that you did not install, or install the module again ([administrator guide, appendix A](package/docs/PraCloudMailbox-Guide.md#appendix-a---troubleshooting)). |
+| **Two computers**: the Collect host does not reach Microsoft 365, the cloud admin server does not reach Exchange | The Setup page says **Collect** or **Cloud actions** | Normal: run each part on its computer and copy the snapshot with its `.sha256` file. |
+| **No one at the keyboard** (scheduled task) | No prompt can be answered | The daily Collect is unattended by design. For the cloud actions use the certificate sign-in and `-Force`: [administrator guide, chapter 4.3](package/docs/PraCloudMailbox-Guide.md#43-app-registration-and-interactive-sign-in). |
 
 ## Protect the snapshot
 
@@ -130,6 +138,19 @@ pwsh -STA -File C:\PRA\PraCloudMailbox\Invoke-PraCloudMailbox.ps1 -Gui
 > - **Protect access to the file and to its backups.** They hold names, addresses, GUIDs and permissions: a restricted access list, no share open to *Domain Users*.
 > - **Copy the `.sha256` file with the snapshot** (and record the `PCMFP1` content fingerprint off-site for `-ExpectedFingerprint`). Check, Convert and Recover verify the file against it. If it says the file **changed**, restore it from the external backup. `-AcceptUnverifiedSnapshot` is only for when you know why. Without a `.sha256` file a Preview and a Check only warn, and a Convert or a Recover in Apply mode stops (`-AcceptUnverifiedSnapshot` accepts it).
 > - **Back up the journal too, during the operations.** `data\PraCloudMailbox-journal.db` is written by Convert and Recover themselves, so the hash does not cover it. It is the only input of the rollback.
+
+## Why
+
+In a hybrid organisation, a mailbox hosted on-premises is only a *mail user* for Exchange Online. When **Active Directory, Exchange and Entra Connect** are lost at the same time — ransomware, loss of the site — the users can still sign in to Microsoft 365 and Teams still works, but nobody has a mailbox any more, and nothing can be written in AD to fix it. *PRA* stands for *Plan de Reprise d'Activité*, the disaster recovery plan; this is its **scenario 2** (scenario 1, Exchange servers lost with AD alive, is [PRA Remote Mailbox](https://github.com/Nico77600/PraRemoteMailbox)). The two tools can be installed on the same computer and loaded in the same PowerShell session.
+
+Done by hand, giving each user a cloud mailbox means changing the source of authority of every identity, licensing it in the right order, recreating the shared mailboxes with their permissions — which can no longer be read on-premises — and, months later, undoing all of it **without deleting the mails received in the cloud**. This tool collects what it needs before the disaster, then does the conversion and the rollback in the order proven against a real tenant, verified at each step and journaled.
+
+**Author:** Nicolas Fabert · **Version:** 2.3.0, 2026-12-11 ([changelog](CHANGELOG.md)).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="package/docs/images/readme-principles-dark.png">
+  <img alt="Design principles: collected before the disaster, preview first, journaled recovery, user/shared mail protected; unprotected native-resource bookings are not preserved" src="package/docs/images/readme-principles-light.png">
+</picture>
 
 ## How it works
 
@@ -144,6 +165,7 @@ pwsh -STA -File C:\PRA\PraCloudMailbox\Invoke-PraCloudMailbox.ps1 -Gui
 - **Preview by default, one batch ID.** Without `-Mode Apply` nothing is changed. Apply asks one confirmation, journals the original state of every object, and prints the batch ID with the exact next command, also after a failure.
 - **Follow the batch.** `Check -Batch <ID> -Expect Provisioned|Deprovisioned|Retained [-Once]` reads the objects of a batch and tells whether they are in the state they should be in. It follows **every** object of the batch, also the ones that Convert never started, and never says "provisioned" while the batch is not Complete. One **global report** follows the batch from end to end: every object and every step of its journey, with no limit, in one page and in two CSV files.
 - **Back without losing a mail.** `Recover -Batch <ID>` gives the identities back to AD in waves (one scheduler pause and one synchronisation per wave, not per object); the users' cloud data stays under an **eDiscovery case hold** (several policies in the same case once 1,000 mailboxes is reached), the cloud shared mailboxes become **inactive mailboxes**, and every licence is put back exactly as it was.
+- **Checked modules, a few seconds per run.** Before the first cloud call, the tool checks that every file of the Microsoft Graph (`Microsoft.Graph.Authentication`) and Exchange Online modules carries a valid Microsoft signature, and imports the checked copy by its full path, so a copy of the same name that sits earlier in the module path never runs. A refusal names the folder and the commands to fix it ([administrator guide, chapter 4.2](package/docs/PraCloudMailbox-Guide.md#42-cloud-actions-cloud-admin-server)).
 - **What is not recreated.** Convert and Recover work on mailboxes: users, shared mailboxes and, if you turn it on, native rooms and equipment. **Contacts, distribution groups, mail-enabled security groups, dynamic distribution groups and Microsoft 365 groups are not recreated.** Collect can keep contacts, distribution groups and dynamic distribution groups in the snapshot, for reference only; Microsoft 365 groups are not collected. **Calendar settings are restored only for the native rooms and equipment** of the opt-in `CloudResource` mode.
 
 ## Convert and Recover
@@ -190,7 +212,7 @@ Unlike scenario 1, Active Directory is also unavailable during the disaster: per
 
 ## Console
 
-Open the console with `pwsh -STA -File .\Invoke-PraCloudMailbox.ps1 -Gui` (PowerShell 7.6 or later, Fluent theme, light or dark). Five pages guide the operator, who always **sees a preview before a change** and confirms by typing the action word. On a domain-joined Collect host it enables **Collect** and **Schedule** without requiring cloud modules; on a cloud admin server it enables **Check**, **Convert** and **Recover** without requiring Exchange reachability:
+Open the console with `pwsh -STA -File .\Invoke-PraCloudMailbox.ps1 -Gui` (PowerShell 7.6 LTS, Fluent theme, light or dark). Five pages guide the operator, who always **sees a preview before a change** and confirms by typing the action word. On a domain-joined Collect host it enables **Collect** and **Schedule** without requiring cloud modules; on a cloud admin server it enables **Check**, **Convert** and **Recover** without requiring Exchange reachability:
 
 <table>
   <tr>
@@ -203,7 +225,7 @@ Open the console with `pwsh -STA -File .\Invoke-PraCloudMailbox.ps1 -Gui` (Power
   </tr>
 </table>
 
-The settings changed in the console apply **to that run only**; the configuration file is never written. An interactive sign-in is available besides the certificate. The [user guide](package/docs/PraCloudMailbox-UserGuide.md#8-picture-dictionary) shows every page.
+The settings changed in the console apply **to that run only**; the configuration file is never written. An interactive sign-in is available besides the certificate. The Setup page also shows a read-only **Protection** light for the optional protections of the configuration. The [user guide](package/docs/PraCloudMailbox-UserGuide.md#8-picture-dictionary) shows every page.
 
 ## Reports
 
@@ -225,11 +247,11 @@ Every run also writes a log, a PowerShell transcript, a CSV and an HTML report; 
 | Item | Requirement |
 |---|---|
 | Scenario | Hybrid Exchange organisation synchronised by **Entra Connect**. After the disaster: AD restored from a backup (same objectGUID), Exchange, and Entra Connect **2.5.76.0** or later |
-| PowerShell | **PowerShell 7.6** (`pwsh.exe`) for every action, Collect included, and for the console. Windows PowerShell 5.1 and PowerShell 7.5 or earlier are refused before any code runs |
-| Collect host | A dedicated domain-joined computer with PowerShell 7.6+ that reaches an Exchange server (`Exchange.Server`, remote Exchange PowerShell with Kerberos) and a domain user in *View-Only Organization Management*. Nothing else to install (SQLite 3.54.1 is bundled) |
-| Cloud admin server | A separate non-domain-joined server that does not depend on the on-premises AD, PowerShell 7.6+, `Microsoft.Graph.Authentication` 2.41.1+ and `ExchangeOnlineManagement` 3.10.1+ |
+| PowerShell | **PowerShell 7.6 LTS** (`pwsh.exe`) for every action, Collect included, and for the console. Windows PowerShell 5.1 and PowerShell 7.5 or earlier are refused before any code runs |
+| Collect host | A dedicated domain-joined computer with PowerShell 7.6 that reaches an Exchange server (`Exchange.Server`, remote Exchange PowerShell with Kerberos) and a domain user in *View-Only Organization Management*. Nothing else to install (SQLite 3.55.0 is bundled) |
+| Cloud admin server | A separate non-domain-joined server that does not depend on the on-premises AD, PowerShell 7.6, `Microsoft.Graph.Authentication` 2.41.1+ and `ExchangeOnlineManagement` 3.10.1+ |
 | Licences and holds | A licence group with an Exchange Online plan (or the Kiosk plan of the Teams licence, or direct licences), free units for the shared mailboxes (one per mailbox of a wave), an eDiscovery case hold policy, a retention policy for the inactive shared mailboxes |
-| Console | Windows 10/11 or Windows Server 2016+, PowerShell 7.6+ (Fluent theme). Windows Terminal for emoji and colours in the command line |
+| Console | Windows 10/11 or Windows Server 2016+, PowerShell 7.6 (Fluent theme). Windows Terminal for emoji and colours in the command line |
 
 ### Minimum permissions
 
@@ -245,22 +267,21 @@ Derived from the code, not from habit: no Domain Admin, no Global Administrator.
 
 ## Quick start
 
-The short version of [Get started](#get-started), once the rights, configuration and snapshot are ready. PowerShell 7.6, in the tool folder:
+The full path, with the commands, is in [Get started](#get-started). In short:
 
-```powershell
-cd C:\PRA\PraCloudMailbox
-Get-ChildItem . -Recurse -File -Force | Unblock-File
-pwsh -STA -File .\Invoke-PraCloudMailbox.ps1 -Gui                             # guided console: Setup, Task, Verify, Run, Next steps
-.\Invoke-PraCloudMailbox.ps1 -Action Check                                    # read-only readiness check on the cloud admin server
-.\Invoke-PraCloudMailbox.ps1 -Action Convert -Identity adele.vance@contoso.com  # preview one mailbox first
-```
+1. **Verify and extract** the release ZIP on the Collect host and on the cloud admin server, and unblock every file.
+2. **Install** `Microsoft.Graph.Authentication` and `ExchangeOnlineManagement` on the cloud admin server.
+3. **Fill in** `config\PraCloudMailbox.config.psd1` and copy the same file to both computers.
+4. **Open the console** (`pwsh -STA -File .\Invoke-PraCloudMailbox.ps1 -Gui`), check the **Setup** lights, schedule the daily **Collect**, and [protect the snapshot](#protect-the-snapshot).
+5. **Move one mailbox first**: Preview, then Apply, and write down the batch ID. **Go back** with Recover and that batch ID once AD, Exchange and Entra Connect are rebuilt ([Convert and Recover](#convert-and-recover)).
 
 ## Upgrading
 
-- **From 2.2.0 or 2.2.1:** replace the whole package folder with 2.2.2; keep your `config\` file and `data\`, `logs\` and `reports\` folders unchanged.
+- **From 2.2.2:** replace the whole package folder with 2.3.0; keep your `config\` file and `data\`, `logs\` and `reports\` folders unchanged. Snapshots, journals and backups of 2.2.2 and of older versions are read as before, and nothing is imposed: the two new settings, `Exo.DisableWAM` and `Security.AcceptedModuleFileHashes`, are optional, and a configuration without them behaves as in 2.2.2. Each run now spends a few seconds checking the Microsoft modules before it imports them. Add the new keys to a configuration shared with other hosts only after every host runs 2.3.0: an older version refuses a key it does not know.
+- **From 2.2.0 or 2.2.1:** replace the whole package folder with 2.3.0, keep the same folders, and read the note of 2.2.2 below.
 - **Built-in accounts (2.2.2):** `Collect.ExcludeBuiltInBySid` is now on by default: a new snapshot no longer contains the built-in privileged trustees (Administrator, Domain Admins and the like, recognised by SID in any Windows language). Snapshots written earlier are read unchanged; set the key to `$false` to keep them. A configuration copied from 2.2.1 still says `ExcludeBuiltInBySid = $false`: set it to `$true`.
-- **From 2.1.1:** upgrade the **cloud admin server first**, then the Collect host. Upgrade PowerShell to **7.6+** on every host and re-register the scheduled Collect task (`-Action Schedule -Mode Apply`) if it still points to a 7.5 `pwsh.exe`. Existing schema 3 snapshots and journals stay compatible; add new 2.2.x configuration keys only after every host runs 2.2.x.
-- **From 1.x:** recreate the scheduled task of Collect with `pwsh.exe` 7.6+ (not `powershell.exe`), set `Exchange.Server` and remove `Exchange.ConnectionMode`. Snapshots written before 2.0.0 have no `.sha256` file, so Convert or Recover in Apply mode stops until you run a Collect (or add `-AcceptUnverifiedSnapshot`).
+- **From 2.1.1:** upgrade the **cloud admin server first**, then the Collect host. Upgrade PowerShell to **7.6 LTS** on every host and re-register the scheduled Collect task (`-Action Schedule -Mode Apply`) if it still points to a 7.5 `pwsh.exe`. Existing schema 3 snapshots and journals stay compatible; add new 2.2.x configuration keys only after every host runs 2.2.x.
+- **From 1.x:** recreate the scheduled task of Collect with `pwsh.exe` 7.6 (not `powershell.exe`), set `Exchange.Server` and remove `Exchange.ConnectionMode`. Snapshots written before 2.0.0 have no `.sha256` file, so Convert or Recover in Apply mode stops until you run a Collect (or add `-AcceptUnverifiedSnapshot`).
 - Replace the whole package folder, `lib` included, with the new one; move your `config\` file and `data\`, `logs\` and `reports\` folders over.
 
 ## Documentation

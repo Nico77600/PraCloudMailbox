@@ -1201,6 +1201,7 @@ Describe 'Cloud rules: tenant and licences' {
 Describe 'Licences restored as before Convert (mocked Graph)' {
     BeforeAll {
         if (-not (Get-Command Invoke-MgGraphRequest -ErrorAction SilentlyContinue)) { function global:Invoke-MgGraphRequest { param($Method, $Uri, $Body, $ContentType, $OutputType) } }
+        Initialize-PraFakeGraphModule
         function script:New-Licence { param([object[]]$States) [pscustomobject]@{ licenseAssignmentStates = $States } }
     }
     AfterAll { Remove-Item -Path 'function:global:Invoke-MgGraphRequest' -ErrorAction SilentlyContinue }
@@ -1570,6 +1571,7 @@ Describe 'Convert helpers (pure)' {
 Describe 'Cloud calls (mocked Graph)' {
     BeforeAll {
         if (-not (Get-Command Invoke-MgGraphRequest -ErrorAction SilentlyContinue)) { function global:Invoke-MgGraphRequest { param($Method, $Uri, $Body, $ContentType, $OutputType) } }
+        Initialize-PraFakeGraphModule
         function script:New-GraphError {
             param([string]$Code, [string]$Message)
             $record = [System.Management.Automation.ErrorRecord]::new([Exception]::new('Response status code does not indicate success: BadRequest (Bad Request).'), 'Graph', 'InvalidOperation', $null)

@@ -1,5 +1,33 @@
 # Changelog
 
+## 2.3.0 - 2026-12-11
+
+Highlights, in plain words:
+
+### Fixed
+
+- **Batch IDs in printed commands.** A batch ID that PowerShell would read as a number (`96829e48`, `00123456`) is now quoted in every command that a run prints or the console shows, so the command works when copied.
+- **Control characters in CSV files.** A control character or a bidirectional mark in a name is written as a visible `<0xNN>` placeholder, as in the console and the log; a text that starts like a formula keeps its guard.
+- **Resource keys with an apostrophe.** The address or alias of a native room or equipment that holds an apostrophe is read through its identity instead of a filter that Exchange Online refuses. When several recipients match, that resource stops with a message that names the key.
+- **The Microsoft Graph sign-in option.** The interactive sign-in no longer changes a Microsoft Graph option of your profile for good. With `Exo.DisableWAM = $true` the option is set for the sign-in only and put back, also when a window was closed during the sign-in.
+
+### Changed
+
+- **The Microsoft modules are checked before they are imported.** Before the first cloud call, the tool checks the Microsoft signature of every file of the Graph (Authentication) and Exchange Online modules and imports the checked copy by its full path, so a copy of the same name that sits earlier in the module path never runs. The one unsigned Graph file is accepted only when its SHA-256 is pinned or listed in your configuration. A refusal names the folder and the commands to fix it. It takes a few seconds per run.
+- **The domain of a snapshot.** When two records hold different halves of a domain identity, the warning now says that they cannot be compared.
+- **Documents.** The README and the guides are reorganised: the console first, a *Before you start* table, a *Special cases* table, a chapter on execution policy, publisher trust and application control, and a troubleshooting that follows the moments of a run. PowerShell 7.6 LTS is named as the supported line.
+- **SQLite.** The bundled engine is SQLite 3.55.0 with System.Data.SQLite 2.0.5.
+- **Upgrading from 2.2.2.** Replace the package folder; snapshots, journals and backups are read as before, and both new settings are optional. Add them to a shared configuration only after every host runs 2.3.0.
+
+### Added
+
+- **`Exo.DisableWAM`** (default `$false`): signs in through the browser instead of the Windows account broker, for Exchange Online and Microsoft Graph, for the interactive sign-in only.
+- **`Security.AcceptedModuleFileHashes`** (default empty): SHA-256 values of the unsigned Graph loader file that you accept besides the pinned ones.
+- **A notice for the sign-in window.** The console window of a run says where an interactive sign-in waits, as the Microsoft window can hide behind other windows.
+- **Inherited SendAs holders.** Collect warns, once per shared mailbox, about SendAs holders that come only from inheritance on premises and are not reproduced in Exchange Online; the list is in the log.
+- **The X500 address of the cloud mailbox.** After a Recover, one warning per recreated shared mailbox gives the exact `Set-ADUser` command when the object lacks that address; the tool never writes to Active Directory.
+- **A Protection light** on the Setup page of the console: a read-only summary of the optional protections of the configuration.
+
 ## 2.2.2 - 2026-11-30
 
 Highlights, in plain words:

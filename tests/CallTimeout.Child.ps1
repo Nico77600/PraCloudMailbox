@@ -68,7 +68,7 @@ if (-not (Test-Path -LiteralPath $config)) {
 # The waits of the tenant happen on the next tick, as in the other suites; the calls that must not answer sleep with the real command.
 function global:Start-Sleep { Step-PraFake }
 function global:Get-PcmGraphRole { @('User.ReadWrite.All', 'User-OnPremisesSyncBehavior.ReadWrite.All', 'LicenseAssignment.ReadWrite.All', 'Organization.Read.All', 'GroupMember.ReadWrite.All', 'Group-OnPremisesSyncBehavior.ReadWrite.All') }
-function global:Get-PcmCloudModuleReport { param($MinExo) [pscustomobject]@{ Ok = $true; Graph = [pscustomobject]@{ Version = '2.41.1' }; Exo = [pscustomobject]@{ Version = '3.10.1' }; Messages = @() } }
+function global:Get-PcmCloudModuleReport { param($MinExo) [pscustomobject]@{ Ok = $true; Graph = [pscustomobject]@{ Ok = $true; Version = '2.41.1'; Skipped = @() }; Exo = [pscustomobject]@{ Version = '3.10.1' }; Messages = @() } }
 function global:Invoke-PcmEntraConnect { param([hashtable]$Context, [string]$Operation, [object]$Caller) $null = Invoke-PraFakeEntraConnect -Operation $Operation; 'SyncCycleEnabled=True InProgress=False' }
 function global:Wait-PcmCondition { param([scriptblock]$Test, [int]$TimeoutSeconds, [int]$IntervalSeconds) Invoke-PraFakeWait -Test $Test -TimeoutSeconds $TimeoutSeconds -IntervalSeconds $IntervalSeconds }
 & (Get-Module PRA.Cloud) { function script:Wait-PcmCondition { param([scriptblock]$Test, [int]$TimeoutSeconds, [int]$IntervalSeconds) Invoke-PraFakeWait -Test $Test -TimeoutSeconds $TimeoutSeconds -IntervalSeconds $IntervalSeconds } }
@@ -91,6 +91,12 @@ function global:Set-MailUser {
 # The sign-in is replaced; the watchdog and the guard of the commands are the real ones, with a deadline of a few seconds.
 function global:Connect-PcmCloud {
     param([hashtable]$Context)
+    if ($env:PCM_TEST_SCENARIO -eq 'ModuleRefusal') {
+        $Context['NextSteps'] = @('Install the module again from the PowerShell Gallery: Install-Module ExchangeOnlineManagement -MinimumVersion 3.10.1 -Force -Scope AllUsers, in a window opened as administrator.')
+        $Context['NextOnFailure'] = $true
+        $Context['ModuleAdvice'] = @($Context['NextSteps'])
+        throw 'ExchangeOnlineManagement 3.10.1 (C:\Synthetic\Modules) is not validly signed by Microsoft: SYNTHETIC.'
+    }
     Start-PcmCallGuard -Context $Context
     & (Get-Module PRA.Cloud) { $script:CallGuard.Seconds = 3; $script:CallGuard.Grace = 3 }
     Install-PcmCallGuard

@@ -22,6 +22,7 @@ Describe 'Graph transport lifecycle (offline context model)' {
             param($ClientId, $TenantId, $CertificateThumbprint, $ContextScope, [switch]$NoWelcome)
         }
         function global:Disconnect-MgGraph { [CmdletBinding()]param() }
+        Initialize-PraFakeGraphModule
         . (Join-Path $PSScriptRoot 'ExoSession.Fake.ps1')
     }
     BeforeEach {
@@ -33,6 +34,9 @@ Describe 'Graph transport lifecycle (offline context model)' {
         $global:PraFakeGraphRequest.MaxRetry = 3
         $context = @{ Config = @{ Cloud = @{ TenantId = 'synthetic'; Organization = 'synthetic'; AppId = 'synthetic'; CertificateThumbprint = '12345678' }; Scope = @{} }
             Approval = { param($Target, $Operation) $true } }
+        Mock Get-PcmCloudModuleReport -ModuleName PRA.Cloud { [pscustomobject]@{ Ok = $true; Messages = @(); Graph = [pscustomobject]@{ Ok = $true; Version = '2.41.1'; Message = ''; Skipped = @() }; Exo = [pscustomobject]@{ Ok = $true; Version = '3.10.1'; Message = '' } } }
+        Mock Get-PcmVerifiedModule -ModuleName PRA.Cloud { [pscustomobject]@{ Name = $Name; ManifestPath = ('C:\Modules\' + $Name + '.psd1'); ModuleBase = ('C:\Modules\' + $Name); Version = '2.41.1'; MinimumVersion = '' } }
+        Mock Import-PcmVerifiedModule -ModuleName PRA.Cloud { }
         Mock Import-Module -ModuleName PRA.Cloud { }
         Mock Get-ChildItem -ModuleName PRA.Cloud { [pscustomobject]@{ HasPrivateKey = $true; NotAfter = (Get-Date).AddYears(1) } }
         Reset-PraFakeExoSession
@@ -48,6 +52,7 @@ Describe 'Graph transport lifecycle (offline context model)' {
         foreach ($name in @('Get-MgContext', 'Get-MgRequestContext', 'Set-MgRequestContext', 'Reset-PraFakeGraphTransport', 'Connect-MgGraph', 'Disconnect-MgGraph')) {
             Remove-Item -Path "function:$name" -ErrorAction SilentlyContinue
         }
+        Remove-PraFakeGraphModule
         Remove-PraFakeExoSession
     }
     It 'initializes before authentication and restores only after disconnect, preserving other request settings' {
@@ -273,6 +278,7 @@ Describe 'Retry-After of a direct Graph request' {
     BeforeAll {
         Import-Module (Join-Path $script:Package 'module\PRA.Cloud.psm1') -Force
         function global:Invoke-MgGraphRequest { [CmdletBinding()] param([string]$Method = 'GET', [string]$Uri, [object]$Body, [string]$ContentType, [string]$OutputType, [System.Collections.IDictionary]$Headers) }
+        Initialize-PraFakeGraphModule
         function global:New-PcmThrottleFailure {
             param([int]$Code, [string]$RetryAfter = '')
             $response = [System.Net.Http.HttpResponseMessage]::new([System.Net.HttpStatusCode]$Code)
@@ -291,6 +297,7 @@ Describe 'Retry-After of a direct Graph request' {
         Mock Invoke-MgGraphRequest -ModuleName PRA.Cloud { if ($global:PcmGraphFailures.Count) { throw $global:PcmGraphFailures.Dequeue() }; [pscustomobject]@{ ok = $true } }
     }
     AfterAll {
+        Remove-PraFakeGraphModule
         foreach ($name in 'Invoke-MgGraphRequest', 'New-PcmThrottleFailure') { Remove-Item -Path "Function:\$name" -ErrorAction SilentlyContinue }
         Remove-Variable -Name PcmSlept, PcmGraphFailures -Scope Global -ErrorAction SilentlyContinue
     }

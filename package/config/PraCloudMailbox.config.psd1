@@ -2,7 +2,7 @@
 #  PRA Cloud Mailbox - configuration file
 #  --------------------------------------------------------------------------
 #  Author  : Nicolas Fabert
-#  Version : 2.2.2
+#  Version : 2.3.0
 #
 #  This file is read by Invoke-PraCloudMailbox.ps1. It is a PowerShell data
 #  file: text between quotes, $true / $false, numbers, and @( ) for lists.
@@ -153,8 +153,13 @@
 
     # Exchange Online module of the cloud admin server. The run stops before any change when it is older than this
     # (Microsoft.Graph.Authentication 2.41.1 or later is also required).
+    # The modules are checked before they are imported: every file of the copy that the tool imports must have a valid Microsoft signature (see Security.AcceptedModuleFileHashes for the one file
+    # of Microsoft.Graph.Authentication that Microsoft publishes unsigned).
+    #   DisableWAM : only for Cloud.SignIn = Interactive. $false (default) = sign-in through the Windows account broker (WAM); $true = sign-in in the browser instead, for Exchange Online
+    #                (-DisableWAM) and for Microsoft Graph (its option DisableLoginByWAM, set for the sign-in only and put back after it).
     Exo = @{
         MinModuleVersion = '3.10.1'
+        DisableWAM       = $false
     }
 
     # How long the cloud actions wait (Exchange Online provisioning, Entra Connect, holds) and how often they look.
@@ -255,11 +260,16 @@
     #   RequireProtectedFolders : $false (default) warns when non-trusted SIDs can modify package/config/data/script paths
     #                             or read data/log/report folders; $true refuses Apply runs on exposed package/data paths.
     #   AcceptedWriterSids      : optional list of additional trusted SIDs (e.g. @('S-1-5-21-...-1001')) silenced by the folder check.
+    #   AcceptedModuleFileHashes : SHA-256 values (64 hexadecimal characters, any letter case) of Microsoft.Graph.Authentication.Loader.dll, the one file of the Microsoft Graph module
+    #                             that Microsoft publishes unsigned (no file of Exchange Online is concerned). The tool pins the one of Microsoft.Graph.Authentication 2.41.1, 2.41.2 and 2.42.0.
+    #                             With several Graph versions installed it takes the highest whose file is pinned or listed here. Only when none is, the error names the file and its
+    #                             SHA-256: install a pinned version, or, after checking the file, put its SHA-256 here. A pinned version whose file differs is reinstalled, never listed. Empty by default.
     Security = @{
-        AcceptedHostTopology    = $false
-        TypedConsents           = $false
-        RequireProtectedFolders = $false
-        AcceptedWriterSids      = @()
+        AcceptedHostTopology     = $false
+        TypedConsents            = $false
+        RequireProtectedFolders  = $false
+        AcceptedWriterSids       = @()
+        AcceptedModuleFileHashes = @()
     }
 
     Logging = @{

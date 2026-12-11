@@ -1,6 +1,6 @@
 # PRA Cloud Mailbox
 
-When Active Directory, Exchange and Entra Connect are all lost, gives every user and shared mailbox a mailbox in Exchange Online, and rolls everything back when the infrastructure is rebuilt. PowerShell 7.6 engine, guided console. Author: Nicolas Fabert. Version 2.2.2.
+When Active Directory, Exchange and Entra Connect are all lost, gives every user and shared mailbox a mailbox in Exchange Online, and rolls everything back when the infrastructure is rebuilt. PowerShell 7.6 engine, used through its guided console or the command line. Author: Nicolas Fabert. Version 2.3.0.
 
 This folder contains everything needed to run the tool: `Invoke-PraCloudMailbox.ps1`, its modules and the WPF console, the configuration and samples, the report template, the SQLite library and the two guides (user guide and administrator guide). Tests and build tools stay outside it, in the repository.
 
@@ -17,18 +17,29 @@ This folder contains everything needed to run the tool: `Invoke-PraCloudMailbox.
 
 ## Requirements
 
-- PowerShell 7.6 or later (`pwsh.exe`) for every action, Collect included, and for the console. Windows PowerShell 5.1 and PowerShell 7.5 are not supported; the 1.x releases are the version that ran Collect in Windows PowerShell 5.1.
+- PowerShell 7.6 LTS (`pwsh.exe`) for every action, Collect included, and for the console. Windows PowerShell 5.1 and PowerShell 7.5 or earlier are refused; the 1.x releases are the version that ran Collect in Windows PowerShell 5.1.
 - Collect: a dedicated domain-joined Windows server that reaches an Exchange server with Kerberos (the remote Exchange PowerShell endpoint, `http://<server>/PowerShell/`) and an account that reads recipients and permissions. Set `Exchange.Server` in the configuration.
-- Check, Convert, Recover: a separate non-domain-joined cloud admin server with `ExchangeOnlineManagement` 3.10.1 or later and `Microsoft.Graph.Authentication` 2.41.1 or later, installed for PowerShell 7, and an app registration with a certificate (or an administrator signing in).
+- Check, Convert, Recover: a separate non-domain-joined cloud admin server with `ExchangeOnlineManagement` 3.10.1 or later and `Microsoft.Graph.Authentication` 2.41.1 or later, installed for PowerShell 7, and an app registration with a certificate (or an administrator signing in). Before the first cloud call the tool checks the Microsoft signature of every file of these two modules and imports the checked copy by its full path (a few seconds per run, [administrator guide, chapter 4.2](docs/PraCloudMailbox-Guide.md#42-cloud-actions-cloud-admin-server)).
 - Windows Terminal for emoji and colours.
 - To read the HTML report: a current desktop Microsoft Edge or Google Chrome (the CSV with the same name works everywhere).
 
 ## Quick start
 
-1. Check the download: compare the hash of the zip with its `.sha256` file (`(Get-FileHash .\PraCloudMailbox-2.2.2.zip -Algorithm SHA256).Hash`), extract it, and check that `Get-AuthenticodeSignature .\module\Test-PackageIntegrity.ps1` says `Valid`.
-2. Unblock the files (box above) and install the two modules in an administrator PowerShell 7: `Install-Module Microsoft.Graph.Authentication -MinimumVersion 2.41.1 -Scope AllUsers -Force`, then `Install-Module ExchangeOnlineManagement -MinimumVersion 3.10.1 -Scope AllUsers -Force`.
-3. Fill in the configuration: `notepad .\config\PraCloudMailbox.config.psd1` (`Exchange.Server`, tenant, app registration or interactive sign-in, licences, case hold, Entra Connect).
-4. Schedule the daily Collect with `pwsh.exe`, before the disaster. In an administrator PowerShell 7 on the Collect computer, one command checks the account (a domain user that Exchange accepts) and registers the task:
+The console is the usual way to use the tool. First check the download: compare the hash of the zip with its `.sha256` file (`(Get-FileHash .\PraCloudMailbox-2.3.0.zip -Algorithm SHA256).Hash`), extract it, and check that `Get-AuthenticodeSignature .\module\Test-PackageIntegrity.ps1` says `Valid`. Then, in PowerShell 7.6 (as administrator on the cloud admin server, which needs the two modules), in this folder:
+
+```powershell
+Get-ChildItem . -Recurse -File -Force | Unblock-File   # once: Windows blocks downloaded files
+Install-Module Microsoft.Graph.Authentication -MinimumVersion 2.41.1 -Scope AllUsers -Force   # cloud admin server only, one module per command
+Install-Module ExchangeOnlineManagement -MinimumVersion 3.10.1 -Scope AllUsers -Force
+notepad .\config\PraCloudMailbox.config.psd1           # Exchange.Server, tenant, app registration or interactive sign-in, licences, case hold, Entra Connect
+pwsh -STA -File .\Invoke-PraCloudMailbox.ps1 -Gui      # the console: Setup, Task, Verify, Run, Next steps
+```
+
+**The server cannot check the publisher's certificate** (no Internet, as on a server rebuilt after a disaster): PowerShell may refuse the script, or a PowerShell window may stay open on its own while the console waits. Start the console with `pwsh -ExecutionPolicy Bypass -STA -File .\Invoke-PraCloudMailbox.ps1 -Gui`. The tool still checks its own signatures and every file at each start. A policy set by Group Policy wins over `-ExecutionPolicy`: see the [administrator guide, chapter 5](docs/PraCloudMailbox-Guide.md#execution-policy-publisher-trust-and-application-control).
+
+The same work from the command line (Preview unless `-Mode Apply`):
+
+1. Schedule the daily Collect with `pwsh.exe`, before the disaster. In an administrator PowerShell 7 on the Collect computer, one command checks the account (a domain user that Exchange accepts) and registers the task:
 
    ```powershell
    .\Invoke-PraCloudMailbox.ps1 -Action Schedule                  # Preview: checks, registers nothing
@@ -36,15 +47,16 @@ This folder contains everything needed to run the tool: `Invoke-PraCloudMailbox.
    ```
 
    The task runs `pwsh.exe -NoProfile -NonInteractive -File "<full path>\Invoke-PraCloudMailbox.ps1" -Action Collect -Mode Apply -Force` (an absolute path): it writes a snapshot and its `.sha256` file.
-5. Protect the snapshot (below), then copy it with its `.sha256` file to the cloud admin server.
-6. Check, then the disaster, then the rollback:
+2. Protect the snapshot (below), then copy it with its `.sha256` file to the cloud admin server.
+3. Check, then the disaster, then the rollback:
 
    ```powershell
    pwsh -File .\Invoke-PraCloudMailbox.ps1 -Action Check                         # is every object ready? (nothing is written)
    pwsh -File .\Invoke-PraCloudMailbox.ps1 -Action Convert -Mode Apply           # give every object its cloud mailbox
    pwsh -File .\Invoke-PraCloudMailbox.ps1 -Action Recover -Mode Apply -Batch 1d5ac20b   # roll a batch back
-   pwsh -STA -File .\Invoke-PraCloudMailbox.ps1 -Gui                             # the guided console
    ```
+
+   Copy the command that a run prints as it is printed: it puts the batch ID between single quotes when PowerShell would read it as a number (`96829e48`, `00123456`).
 
 `Check -Batch <id>` follows every object of a batch, also the ones Convert never started, and never says "provisioned" while the batch is not Complete. An object found in Microsoft Entra ID by its UPN only, with another mailbox GUID, is refused (`ENTRA_WRONG_OBJECT`). A run interrupted by Ctrl+C ends with `RESULT: FAIL`, and a Convert is not resumed once a Recover rolled it back. Recover uses the licence mode of the batch (`Licensing.Users.Mode`).
 
@@ -52,7 +64,7 @@ Every command can be narrowed: `-Identity`, `-CsvPath`, `-SearchBase`, `-Group`,
 
 What Convert and Recover handle: user mailboxes, shared mailboxes and, if you turn it on, native rooms and equipment. They do **not** recreate contacts, distribution groups, mail-enabled security groups, dynamic distribution groups or Microsoft 365 groups. Collect can keep contacts, distribution groups and dynamic distribution groups in the snapshot, for reference only; Microsoft 365 groups are not collected. The members of the groups you name are used only to choose the objects of a run with `-Group`. Calendar settings are restored only for the native rooms and equipment of the `CloudResource` mode.
 
-**Upgrading.** Replace the whole package folder, `lib` included, with the new one; do not copy the new files over the old ones. The integrity check refuses a leftover file that the new package does not list, for example the `lib\sqlite\netstandard2.0\x64\SQLite.Interop.dll` of an earlier version. Move your `config\` file and the `data\`, `logs\` and `reports\` folders from the old folder to the new one.
+**Upgrading.** Replace the whole package folder, `lib` included, with the new one; do not copy the new files over the old ones. The integrity check refuses a leftover file that the new package does not list, for example the `lib\sqlite\netstandard2.0\x64\SQLite.Interop.dll` of an earlier version. Move your `config\` file and the `data\`, `logs\` and `reports\` folders from the old folder to the new one. **From 2.2.2 to 2.3.0**, nothing else is imposed: snapshots, journals and backups are read as before, and the two new settings, `Exo.DisableWAM` and `Security.AcceptedModuleFileHashes`, are optional. Add them to a configuration shared with other hosts only after every host runs 2.3.0.
 
 ## Protect the snapshot
 
@@ -74,7 +86,7 @@ Output folders: `Store.Path`, `Store.BackupFolder`, `Store.JournalPath`, `Loggin
 | `module\` | Modules, WPF console (`PRA.Gui*.ps1`, `PRA.Gui.xaml`) and the integrity verifier. |
 | `config\` | Configuration to fill in, the CSV sample and the Entra Connect script sample. |
 | `templates\` | HTML report templates: the report of a run and the global report of a batch. |
-| `lib\sqlite\` | System.Data.SQLite 2.0.4 and the official SQLite 3.54.1 library (public domain) for PowerShell 7. |
+| `lib\sqlite\` | System.Data.SQLite 2.0.5 and the official SQLite 3.55.0 library (public domain) for PowerShell 7. |
 | `docs\` | User guide and administrator guide, Markdown and self-contained HTML, with images. |
 | `PraCloudMailbox.psd1`, `PraCloudMailbox.psm1` | Module manifest and root module (loaded by the script). |
 | `PackageIntegrity.psd1` | Owner-signed manifest of the stable files. |

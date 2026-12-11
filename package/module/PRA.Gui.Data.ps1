@@ -184,10 +184,17 @@ function Get-PcmGuiCommand {
     # The names of the options are shown as they are; every value goes through ConvertTo-PcmGuiShownArgument.
     $optionNames = [Collections.Generic.HashSet[int]]::new()
     $addName = { param([string]$Text) [void]$optionNames.Add($options.Count); $options.Add($Text) }
+    $batchValues = [Collections.Generic.HashSet[int]]::new()
     & $addName '-Action'; $options.Add($action)
     if ($action -ne 'Check') { & $addName '-Mode'; $options.Add($mode) }
     if ($Request.Contains('Scope') -and $Request.Scope -and -not (Test-PcmGuiOrdinal $Request.Scope 'All')) { & $addName '-Scope'; $options.Add([string]$Request.Scope) }
-    foreach ($name in @('Batch', 'Identity', 'CsvPath', 'SearchBase', 'Group')) { if ($Request.Contains($name) -and $Request[$name]) { & $addName ('-' + $name); $options.Add([string]$Request[$name]) } }
+    foreach ($name in @('Batch', 'Identity', 'CsvPath', 'SearchBase', 'Group')) {
+        if ($Request.Contains($name) -and $Request[$name]) {
+            & $addName ('-' + $name)
+            if ($name -eq 'Batch') { [void]$batchValues.Add($options.Count) }
+            $options.Add([string]$Request[$name])
+        }
+    }
     if ($Request.Contains('MaxObjects') -and [int]$Request.MaxObjects -gt 0) { & $addName '-MaxObjects'; $options.Add([string][int]$Request.MaxObjects) }
     if ($Request.Contains('Snapshot') -and [long]$Request.Snapshot -gt 0) { & $addName '-Snapshot'; $options.Add([string][long]$Request.Snapshot) }
     if ($Request.Contains('Expect') -and $Request.Expect) { & $addName '-Expect'; $options.Add([string]$Request.Expect) }
@@ -202,7 +209,7 @@ function Get-PcmGuiCommand {
     # As an operator would type it in the package folder: the script as .\Invoke-PraCloudMailbox.ps1, the original configuration file only when it is not the default one.
     $shown = [Collections.Generic.List[string]]::new()
     $shown.Add('.\Invoke-PraCloudMailbox.ps1')
-    for ($i = 0; $i -lt $options.Count; $i++) { $shown.Add($(if ($optionNames.Contains($i)) { $options[$i] } else { ConvertTo-PcmGuiShownArgument $options[$i] })) }
+    for ($i = 0; $i -lt $options.Count; $i++) { $shown.Add($(if ($optionNames.Contains($i)) { $options[$i] } elseif ($batchValues.Contains($i)) { ConvertTo-PcmBatchArgument $options[$i] } else { ConvertTo-PcmGuiShownArgument $options[$i] })) }
     $shownConfig = if ($BaseConfigPath) { $BaseConfigPath } else { $ConfigPath }
     $defaultConfig = Join-Path $Root 'config\PraCloudMailbox.config.psd1'
     if (-not (Test-PcmGuiSamePath $shownConfig $defaultConfig)) { $shown.Add('-ConfigPath'); $shown.Add((ConvertTo-PcmGuiShownArgument $shownConfig)) }
@@ -622,10 +629,10 @@ function Get-PcmGuiSnapshotFact {
 #endregion
 
 # SIG # Begin signature block
-# MIImKwYJKoZIhvcNAQcCoIImHDCCJhgCAQExDzANBglghkgBZQMEAgEFADB5Bgor
+# MIImKgYJKoZIhvcNAQcCoIImGzCCJhcCAQExDzANBglghkgBZQMEAgEFADB5Bgor
 # BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
-# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCD9+7kUhOFv3fk1
-# S8bqfBOSGww+A+gvAu8NTs+kzci5HqCCDW8wggZyMIIEWqADAgECAghkM1HTxzif
+# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCAnvTxUKBSp+ziG
+# jdG3+MNbW+Uif7wqsAub5JLcqGBvTKCCDW8wggZyMIIEWqADAgECAghkM1HTxzif
 # CDANBgkqhkiG9w0BAQsFADB8MQswCQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMx
 # EDAOBgNVBAcMB0hvdXN0b24xGDAWBgNVBAoMD1NTTCBDb3Jwb3JhdGlvbjExMC8G
 # A1UEAwwoU1NMLmNvbSBSb290IENlcnRpZmljYXRpb24gQXV0aG9yaXR5IFJTQTAe
@@ -697,28 +704,28 @@ function Get-PcmGuiSnapshotFact {
 # ULeH38N0Vr83psiJVuBSxQyt5nRVrpYz7FACq5gtXELkyViq/rGOlJKaRrgQ6WWq
 # eoIXqKhVFAdP/jAEm2M8ezoVYsUgPyKY2OcuecV9coulAcxUIUydx6qYiOfsGj5u
 # Dy7l4aYjvB771wkUMzUQwxzcDYXJtMMTaWRe6n9EemR67jc73u5CJyFg3PfA5WR1
-# wZislcdCZuS6MYIYEjCCGA4CAQEwgYwweDELMAkGA1UEBhMCVVMxDjAMBgNVBAgM
+# wZislcdCZuS6MYIYETCCGA0CAQEwgYwweDELMAkGA1UEBhMCVVMxDjAMBgNVBAgM
 # BVRleGFzMRAwDgYDVQQHDAdIb3VzdG9uMREwDwYDVQQKDAhTU0wgQ29ycDE0MDIG
 # A1UEAwwrU1NMLmNvbSBDb2RlIFNpZ25pbmcgSW50ZXJtZWRpYXRlIENBIFJTQSBS
 # MQIQBof4ljXihJpmCqqt2mhAWzANBglghkgBZQMEAgEFAKCBhDAYBgorBgEEAYI3
 # AgEMMQowCKACgAChAoAAMBkGCSqGSIb3DQEJAzEMBgorBgEEAYI3AgEEMBwGCisG
-# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCDY4FOCGRnl
-# EIjK5pgIr2ik/DsAz7nFujA6nCq1WlulszANBgkqhkiG9w0BAQEFAASCAgACKb2N
-# 7U25PYQTrqGU6b9IteFtyQWS8LjtSc1k1PebS4KMTgQIoYc7aLcX7N5FWpBBM3VU
-# nq6vDgHdss9p+6YIv3MdD3LLPKl4uM7n0NPwb8VOFSnNCUUOzoBoyJNrSha1LYAM
-# c4ZpLt7G1q8FgOObbHyrHdgc5QVZjVXTDJUoD9xZRz8vWdFIu4a/FrsnD9hRtQET
-# CgCRPaC81burV6jpJLbBXotZag8XIkC94QMgE0c+J2GGSldYKsm+EoycQFpHgw1o
-# QAGbos96bc51PmbHjaIBswZznfjF6qE+fkwO7hDopCTI0JpBLwF2jHehl44vPIL8
-# aeq8f8Hdc4LI7bggxTdgONpQx5DYjx0dy8oopYdZdn81i+RtjArqQXLziwO0nOx3
-# VAnNbgq/LcPUXndIkUOg3XPeMf1o7NwF/Gs6RJNKLfxaGae+IAE1iJBDz/Y6hq40
-# c2g/VmpUZx5dEyUgcKYWG3DpN3igqWFRJwg9ylp+V0M0NVobziy7thP1IqI/yvYm
-# CDNw8C4gUtt8s2tTpBudnMFzjIgj1s0uo7yjkwQcVakVXyDaqeSE672n5NVlB1Vt
-# 34I6GV1kRen31YRpylUGCfy/hmIL6tdQmvgZn2v1NAy9D0wMfXEZ++9tV80qFbik
-# cqFhqDYv4I/vOVCLPCzl0Jk0D3H5ymCheDs8+aGCFM8wghTLBgorBgEEAYI3AwMB
-# MYIUuzCCFLcGCSqGSIb3DQEHAqCCFKgwghSkAgEDMQ0wCwYJYIZIAWUDBAIBMIGJ
+# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCAnw9KwoACC
+# 7d8tNswSv2zGEfyzG+KvIgqu3VGwIK4S0DANBgkqhkiG9w0BAQEFAASCAgCkL+6x
+# lxqKBr/xmixam4gMp0V5SQvsDpJO65Uvq49zD+ZfGpFao1rhFRBDbjC+Nv7An72F
+# 4yWAzOoxLiQpByXL86kZY/L32G+uKb0/Mjfxuc2B5X0zTLJkwF4ALFlD2LoWjKzt
+# TmeCk+1LLMyCA5fkWeoCtley7vDx+453VLYHH4VCNd+ZNy1EUkBJNp9rH9tEW8zG
+# 0dFlwKEP8PNvhP45dH3Ac3HDVCBRi6OxmqzPwcYOD8C/ZG6ut57zLoPLj1QGVvFY
+# nf2S5wPEcutb5d+tQQlfodrZbx5jXFHclPxx+Afg52NeDsN0ivQQLWTzRH3Ah8Kn
+# g6+Rk0wzHscGCSBSOpm3QwWOLu1uCADCwJ/1C21TD4qh2iJ358GgAIiCyHet7nyV
+# yyw0e6pJ70C6dVZQ9IhMRpEpbXC9YBbyVTehE/ki9hJw1ev0R2NI+78WPkpMH+tQ
+# +QiOaSGBs3i0NIB4Sft0yFEwzObec4v7XUOM4Tl8GRkcqsSRnoQjcZSd9NIktLBe
+# 0Z337B35rJWwNn566bPlXiXFm+5GoiR4Xm2oGhls6aSRwTTUKtq4YTItpldvX+60
+# j1WkugHDRunza8pJZMKPk/vsyx/hLGPARTKR8qV743kyRiQ2nDyCqWkiGDB0mWC7
+# uIOSyfEqObw3mBaEQrPvF6xSb318KX+TQJu9WKGCFM4wghTKBgorBgEEAYI3AwMB
+# MYIUujCCFLYGCSqGSIb3DQEHAqCCFKcwghSjAgEDMQ0wCwYJYIZIAWUDBAIBMIGJ
 # BgsqhkiG9w0BCRABBKB6BHgwdgIBAQYMKwYBBAGCqTABAwYBMDEwDQYJYIZIAWUD
-# BAIBBQAEILcQ6lObDXOiUo3GmltsPBxKpWKUVpYB1FFz1gy/bBX5AggptlVuBEJU
-# YRgPMjAyNjExMzAxOTQ4NDNaMAMCAQECEH0d55dyKr/QXgEtBY+JRr+gghGnMIIE
+# BAIBBQAEIJa+gMyCxttWkIq1/wlFnM/RThptf2hEM5nsVLdOQ6h2AghshYjTkqOT
+# FRgPMjAyNjEyMTExMzQyMjhaMAMCAQECEGV1+TY/rdhuM9uXROZ+pTugghGnMIIE
 # 8zCCAtugAwIBAgIQVEP4N71a7hgBhHK4XNqO4zANBgkqhkiG9w0BAQsFADByMQsw
 # CQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMxEDAOBgNVBAcMB0hvdXN0b24xETAP
 # BgNVBAoMCFNTTCBDb3JwMS4wLAYDVQQDDCVTU0wuY29tIFRpbWVzdGFtcGluZyBJ
@@ -813,17 +820,17 @@ function Get-PcmGuiSnapshotFact {
 # rDMtXndUg3qhJL4pA3ZUlo7w5lM5ml+A7ijr/3Gk2v4QRoDeE2ShmTXdHgtqo8L/
 # fT119mYcETycE2NYGRXsBl3N0rzDsHRr8P3TrprqhRrX04iS0P7eQ+lDxgS3yhGn
 # 3OzWGhDt9Gf2x1qe0/qdhFAVOkXxzMZz4Uat6xsAfzX0+/m8GEKW5Ojw/HY+kLvV
-# wzSPOzGCAlcwggJTAgEBMIGGMHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhh
+# wzSPOzGCAlYwggJSAgEBMIGGMHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhh
 # czEQMA4GA1UEBwwHSG91c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMM
 # JVNTTC5jb20gVGltZXN0YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4Y
 # AYRyuFzajuMwCwYJYIZIAWUDBAIBoIIBYDAaBgkqhkiG9w0BCQMxDQYLKoZIhvcN
-# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTEzMDE5NDg0M1owKAYJKoZIhvcNAQk0
-# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEIC18
-# DwRppvESsVo58SoMthldho8gz6F4xymQruLMUTuFMIHIBgsqhkiG9w0BCRACLzGB
+# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTIxMTEzNDIyOFowKAYJKoZIhvcNAQk0
+# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEIF8j
+# KIQnwXYIz1bnpY2KCdI+PAvjZyPo1j4fUtTiRlHsMIHIBgsqhkiG9w0BCRACLzGB
 # uDCBtTCBsjCBrwQgV0/qF6r6XnxqK5sIyZixc15FCzhzykTmokygkw5j87AwgYow
 # dqR0MHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhhczEQMA4GA1UEBwwHSG91
 # c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMMJVNTTC5jb20gVGltZXN0
 # YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4YAYRyuFzajuMwCgYIKoZI
-# zj0EAwIESDBGAiEAwJLiqtJ3vV12crvfs6LmlOMKcNEG2b1PuPpddSbSpusCIQDn
-# Mnf4eQn70JmLyLWSyzfQP/SO3OHbfjlJdZSZz9+cvA==
+# zj0EAwIERzBFAiB+YMDbTkLIPHSQXlVdNhDYKrkJ4mjreoNPDqk3Mqsn/wIhAKnQ
+# VgMhqnWCKquxq0MOXxR0RzSzXS5EhhqSWF1E1fKz
 # SIG # End signature block

@@ -16,7 +16,7 @@
 
 .NOTES
     Author  : Nicolas Fabert
-    Version : 2.2.2
+    Version : 2.3.0
 #>
 #Requires -Version 7.6
 Set-StrictMode -Version Latest
@@ -469,10 +469,15 @@ function Invoke-PcmGuiDetection {
     $request = @{ SignIn = (Get-PcmGuiField 'Signin'); Thumbprint = (Get-PcmGuiField 'Thumb'); AppId = (Get-PcmGuiField 'AppId'); Tenant = (Get-PcmGuiField 'Tenant') }
     if ($config) {
         $request.MinExoVersion = [string]$config.Exo.MinModuleVersion
+        $wamSetting = Get-PcmValue $config.Exo 'DisableWAM' $false
+        $request.DisableWam = ($wamSetting -is [bool]) -and $wamSetting
+        $request.DisableWamInvalid = ($wamSetting -isnot [bool])
+        $request.AcceptedModuleHash = [string[]]@(Get-PcmAcceptedModuleHash -Config $config)
         $request.ExchangeServer = [string]$config.Exchange.Server
         $request.Snapshot = Get-PcmGuiSnapshotInfo -State $g.State
         $request.Journal = [pscustomobject]@{ Path = [string]$config.Store.JournalPath; Exists = [bool]$g.State.JournalExists; Batches = @($g.State.Batches).Count; Error = [string]$g.State.JournalError }
         $request.AcceptedHostTopology = [bool](Get-PcmValue (Get-PcmValue $config 'Security' @{}) 'AcceptedHostTopology' $false)
+        $request.Protection = @{ Config = $config; Root = [string]$g.State.Root }
     }
     if ($Refresh) { $request.Refresh = $true; Stop-PcmGuiProbe }
     $g.Detect = & $g.Probe $request
@@ -664,7 +669,7 @@ function Get-PcmGuiBlocker {
     if (-not (Test-PcmGuiCanCloud)) {
         $reason = ''
         if (Test-PcmGuiNetworkDown) { $net = @($g.Detect.Lights | Where-Object { Test-PcmGuiOrdinal $_.Name $script:GuiNetLight }); $reason = if ($net.Count) { [string]$net[0].Detail } else { 'Microsoft 365 is not reachable from this computer.' } }
-        else { foreach ($light in $g.Detect.Lights) { if ((Test-PcmGuiOrdinal $light.Status 'Fail') -and -not (Test-PcmGuiOrdinal $light.Name 'Snapshot')) { $reason = [string]$light.Detail; break } } }
+        else { foreach ($light in $g.Detect.Lights) { if ((Test-PcmGuiOrdinal $light.Status 'Fail') -and -not (Test-PcmGuiOrdinalIn $light.Name @('Snapshot', 'Protection'))) { $reason = [string]$light.Detail; break } } }
         if (-not $reason) { $reason = 'a prerequisite is missing.' }
         return ('This computer cannot run the cloud actions yet: {0} Fix it on the Setup page, or run this on the cloud admin server.' -f $reason)
     }
@@ -1273,10 +1278,10 @@ Export-ModuleMember -Function Show-PcmGui, New-PcmGuiWindow, New-PcmGuiRequest, 
     Get-PcmGuiGroupInSnapshot, Start-PcmGuiChildProcess, Get-PcmGuiNetworkLight, Get-PcmGuiExchangeLight, Get-PcmGuiSnapshotInfo, Get-PcmGuiSignInLight
 
 # SIG # Begin signature block
-# MIImKgYJKoZIhvcNAQcCoIImGzCCJhcCAQExDzANBglghkgBZQMEAgEFADB5Bgor
+# MIImKQYJKoZIhvcNAQcCoIImGjCCJhYCAQExDzANBglghkgBZQMEAgEFADB5Bgor
 # BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
-# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCBbwhzeYvy1mA+E
-# MDMb2P2cGYus1z/XXpuyun2RfxwvvqCCDW8wggZyMIIEWqADAgECAghkM1HTxzif
+# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCDtXdGKRaubifdR
+# WiW3jhIFIjcl5Ri7QCj/9Yedo1X9FKCCDW8wggZyMIIEWqADAgECAghkM1HTxzif
 # CDANBgkqhkiG9w0BAQsFADB8MQswCQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMx
 # EDAOBgNVBAcMB0hvdXN0b24xGDAWBgNVBAoMD1NTTCBDb3Jwb3JhdGlvbjExMC8G
 # A1UEAwwoU1NMLmNvbSBSb290IENlcnRpZmljYXRpb24gQXV0aG9yaXR5IFJTQTAe
@@ -1348,28 +1353,28 @@ Export-ModuleMember -Function Show-PcmGui, New-PcmGuiWindow, New-PcmGuiRequest, 
 # ULeH38N0Vr83psiJVuBSxQyt5nRVrpYz7FACq5gtXELkyViq/rGOlJKaRrgQ6WWq
 # eoIXqKhVFAdP/jAEm2M8ezoVYsUgPyKY2OcuecV9coulAcxUIUydx6qYiOfsGj5u
 # Dy7l4aYjvB771wkUMzUQwxzcDYXJtMMTaWRe6n9EemR67jc73u5CJyFg3PfA5WR1
-# wZislcdCZuS6MYIYETCCGA0CAQEwgYwweDELMAkGA1UEBhMCVVMxDjAMBgNVBAgM
+# wZislcdCZuS6MYIYEDCCGAwCAQEwgYwweDELMAkGA1UEBhMCVVMxDjAMBgNVBAgM
 # BVRleGFzMRAwDgYDVQQHDAdIb3VzdG9uMREwDwYDVQQKDAhTU0wgQ29ycDE0MDIG
 # A1UEAwwrU1NMLmNvbSBDb2RlIFNpZ25pbmcgSW50ZXJtZWRpYXRlIENBIFJTQSBS
 # MQIQBof4ljXihJpmCqqt2mhAWzANBglghkgBZQMEAgEFAKCBhDAYBgorBgEEAYI3
 # AgEMMQowCKACgAChAoAAMBkGCSqGSIb3DQEJAzEMBgorBgEEAYI3AgEEMBwGCisG
-# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCCx47+wLIOb
-# MdZ0rOD2M77E30k0LRzgsUTzs2mcUyc4jjANBgkqhkiG9w0BAQEFAASCAgCdlBq3
-# vd9E73U2zsBYZeOEEnE8jrGVoWKUQNHOr5+aI9UU5KNB9Y/OXrGMfdhxItP1khPG
-# R+iJpyb/btHDgx+aM2rv4WdWK1B/84cpYuZ2JQBEY/8r9XVRsL1xrSZTxI93Yp6d
-# hDhOuKIijaDBjszLSKON25+gR76+26IXFk15p1i1jy1jJK5Dcb+GY7g91vsZBSjF
-# Iw0+Jyi8AEke2BrsY5Eg+DUTTxqqa7QasUoGZThnISdDRwtfOyIVFw3p1c1yAbXv
-# ufR83sPfWmO20nC5ciSOlfMxbjdzk2Sf9ZeqVGYu4QRaKmcRBbwojZ75JzzUv3V8
-# Ir6SW052C8nX+UwfU2I5O4ZoDghDuztgItlclpyUjPhibw0O0bE6e46tABn6KzoY
-# nKpTiazajBt1BchotAdBUYpcPYAx7GVOXPgqp9TgBkZLjcxOeq4nMT4ZcH+HdFHF
-# 7xrC61mCRkxmPg82lcbI0SkL2WnYyRa2j62F93Py52mCgJ+57Beoho3M1CdGkCzr
-# vFRKfhv+sWoara3tCQg4vAzR5uin2qiKtIHr28FdI6r/QdaGb/N8RZxTCOvOPPiF
-# cyCmskZVfR92bSi7NXvsSBYHrsAlQaXmsV+LwHlOlJmBAKxFXoMSXipznkvpAMmf
-# OeNuhhLL8hXcrkU94dDaE30ROog4JZJ4M1yfraGCFM4wghTKBgorBgEEAYI3AwMB
-# MYIUujCCFLYGCSqGSIb3DQEHAqCCFKcwghSjAgEDMQ0wCwYJYIZIAWUDBAIBMIGJ
+# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCBeVgAINf2D
+# MmtN6maPtkGomCjP7+B0z95nfn43oygHgzANBgkqhkiG9w0BAQEFAASCAgBHdGaF
+# Fk9AdS8bJeDxDOesL9aMA+gUMCXDnczVJGBHDsCG7EbrsBNAntBfwVe4Lq2Ttjcz
+# GoUimkOSgHl4SEASiw9NtO0OTsmbZEJvCSNiVSeGJ0VrD1vFmaAvsEaYv0dOPeqY
+# MghDbHUqWewQuMP+OCdd8ZdgWxSdscxrpBT9xwMs8eDnmaz8nZL/rSkJkzikeAPI
+# Uc7XY4jU6Y753kMBkoYumBix4z9Xzj1rzzzQ+Q34wQkynOOYB1AWjfGU37Qn90a9
+# Y3GCTLbMLSpu/DTmtjD6lQ3EyeFOZ0zQqsR3vcJGbmr8o/RQYP8Cjoo3MxIVtKc9
+# u+rZlUQQ2XTITzEtpV+fR2Njq4RisU8+wyjgzs9gQfUSxThaXSTvFKWCcBk2ujp4
+# YaEPPOCGHzFhCdZTU8R6qBZkPo3A1OnYCEySh9kuUtFp1XU5m3Wu8Q1piZ34Lk3M
+# O3jtPeLtsTipf1YCOBgvUMPd3kr4EAhYuNHc+mz9XoMWzDRc6woNDxsDs6DKRCkq
+# iJ3j8Fnu5j2yFhwuiUtbG0dGNo9nLPx4Gb8FdXNhPL1nw877Lzx45Fa8sAQnrQbn
+# pMee2rAAcI6mmw4q5crsLmuqOA77Ve1vVKYa9X9kZycEw2oeYsrdo4zYN0bQwK5g
+# OdmdM7T40d2OvIwJS1+vFofzThPXhVCw4PA02qGCFM0wghTJBgorBgEEAYI3AwMB
+# MYIUuTCCFLUGCSqGSIb3DQEHAqCCFKYwghSiAgEDMQ0wCwYJYIZIAWUDBAIBMIGJ
 # BgsqhkiG9w0BCRABBKB6BHgwdgIBAQYMKwYBBAGCqTABAwYBMDEwDQYJYIZIAWUD
-# BAIBBQAEIBA3sgTkZ1IGGH+YNjV05MsD6dbkTSM17ebzCKGvOXh9AggRxIxA9Udy
-# 5hgPMjAyNjExMzAxOTQ4NTRaMAMCAQECEBf6apQh/OF2Rv6x5yh/qMSgghGnMIIE
+# BAIBBQAEIL6zUJY2VskoMH4HGGeakLKOmRoygy+ZDLI/dDRM9S7QAggYhQOlzISm
+# 4xgPMjAyNjEyMTExMzQyMzdaMAMCAQECEGPAPD6la/fOTfrSG3qJAkqgghGnMIIE
 # 8zCCAtugAwIBAgIQVEP4N71a7hgBhHK4XNqO4zANBgkqhkiG9w0BAQsFADByMQsw
 # CQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMxEDAOBgNVBAcMB0hvdXN0b24xETAP
 # BgNVBAoMCFNTTCBDb3JwMS4wLAYDVQQDDCVTU0wuY29tIFRpbWVzdGFtcGluZyBJ
@@ -1464,17 +1469,17 @@ Export-ModuleMember -Function Show-PcmGui, New-PcmGuiWindow, New-PcmGuiRequest, 
 # rDMtXndUg3qhJL4pA3ZUlo7w5lM5ml+A7ijr/3Gk2v4QRoDeE2ShmTXdHgtqo8L/
 # fT119mYcETycE2NYGRXsBl3N0rzDsHRr8P3TrprqhRrX04iS0P7eQ+lDxgS3yhGn
 # 3OzWGhDt9Gf2x1qe0/qdhFAVOkXxzMZz4Uat6xsAfzX0+/m8GEKW5Ojw/HY+kLvV
-# wzSPOzGCAlYwggJSAgEBMIGGMHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhh
+# wzSPOzGCAlUwggJRAgEBMIGGMHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhh
 # czEQMA4GA1UEBwwHSG91c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMM
 # JVNTTC5jb20gVGltZXN0YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4Y
 # AYRyuFzajuMwCwYJYIZIAWUDBAIBoIIBYDAaBgkqhkiG9w0BCQMxDQYLKoZIhvcN
-# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTEzMDE5NDg1NFowKAYJKoZIhvcNAQk0
-# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEIKN+
-# /81qsSUNfNkFKh6Pt8HO3mKQQpOOnAx1Pp+Vm1/RMIHIBgsqhkiG9w0BCRACLzGB
+# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTIxMTEzNDIzN1owKAYJKoZIhvcNAQk0
+# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEIISr
+# 1JPItWmaAXGosUcvk1cJZj62Ve0eVUFaBCAS3ePeMIHIBgsqhkiG9w0BCRACLzGB
 # uDCBtTCBsjCBrwQgV0/qF6r6XnxqK5sIyZixc15FCzhzykTmokygkw5j87AwgYow
 # dqR0MHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhhczEQMA4GA1UEBwwHSG91
 # c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMMJVNTTC5jb20gVGltZXN0
 # YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4YAYRyuFzajuMwCgYIKoZI
-# zj0EAwIERzBFAiAyKvpIYNlYukywAqPjUiK/jTbfYDHpYBYiVFCGEBHKJAIhAOlc
-# 1y4VQ3hzEpXSTtScAZuBiORL1aLk1A8M86Nc9qUj
+# zj0EAwIERjBEAiBWWVcE0DIqJvvfw9tuzDg9frdpdYO87DrxuLpMK4d7TgIgWuul
+# 3n0d5UXoMKaGcUuGUifFo8Rop0sEHMyAengx4Do=
 # SIG # End signature block

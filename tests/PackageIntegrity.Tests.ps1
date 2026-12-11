@@ -119,14 +119,26 @@ Describe 'Static package contract' {
         $gui = [IO.File]::ReadAllText((Join-Path $script:Source 'module\PRA.Gui.psm1'))
         $gui.IndexOf('# <<< PRA package integrity bootstrap') | Should -BeLessThan $gui.IndexOf("PRA.Gui.Data.ps1')")
     }
-    It 'has exactly eight native signature call sites in the package and none unqualified' {
+    It 'has exactly ten native signature call sites in the package and none unqualified: the bootstraps and the verifier, and one more in Common and in Cloud for the check of the Microsoft modules' {
         $sites = 0
         foreach ($file in Get-ChildItem -LiteralPath $script:Source -Recurse -File | Where-Object { $_.Extension -in '.ps1', '.psm1' }) {
             $text = [IO.File]::ReadAllText($file.FullName)
-            $sites += ([regex]::Matches($text, [regex]::Escape($global:PcmIntegrity.Token))).Count
+            $count = ([regex]::Matches($text, [regex]::Escape($global:PcmIntegrity.Token))).Count
+            $sites += $count
+            $count | Should -Be $(if ($file.Name -in @('PRA.Common.psm1', 'PRA.Cloud.psm1')) { 2 } elseif ($file.Name -in @('Invoke-PraCloudMailbox.ps1', 'PraCloudMailbox.psm1', 'PRA.Store.psm1', 'PRA.Collect.psm1', 'PRA.Gui.psm1', 'Test-PackageIntegrity.ps1')) { 1 } else { 0 }) -Because $file.Name
             ([regex]::Matches($text, '(?<!Security\\)Get-AuthenticodeSignature')).Count | Should -Be 0 -Because $file.Name
         }
-        $sites | Should -Be 8
+        $sites | Should -Be 10
+    }
+    It 'keeps the bootstrap as the first signature call of Common and Cloud, which is the one that the test fixture replaces' {
+        foreach ($relative in 'module\PRA.Common.psm1', 'module\PRA.Cloud.psm1') {
+            $text = [IO.File]::ReadAllText((Join-Path $script:Source $relative))
+            $first = $text.IndexOf($global:PcmIntegrity.Token, [StringComparison]::Ordinal)
+            $bootstrapEnd = $text.IndexOf('# <<< PRA package integrity bootstrap', [StringComparison]::Ordinal)
+            $first | Should -BeGreaterThan 0 -Because $relative
+            $first | Should -BeLessThan $bootstrapEnd -Because $relative
+            $text.IndexOf($global:PcmIntegrity.Token, $bootstrapEnd, [StringComparison]::Ordinal) | Should -BeGreaterThan $bootstrapEnd -Because $relative
+        }
     }
     It 'offers no unsigned mode, switch or environment bypass' {
         foreach ($file in Get-ChildItem -LiteralPath $script:Source -Recurse -File | Where-Object { $_.Extension -in '.ps1', '.psm1' }) {

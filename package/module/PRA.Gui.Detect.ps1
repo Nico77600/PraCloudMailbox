@@ -1,4 +1,4 @@
-﻿# What this computer can do: the lights of the Setup page (PowerShell, cloud modules, Microsoft 365, sign-in, snapshot, journal, Exchange) and the role
+﻿# What this computer can do: the lights of the Setup page (PowerShell, cloud modules, Microsoft 365, sign-in, snapshot, journal, protection, Exchange) and the role
 # that follows (Collect, cloud actions, both or nothing). Nothing is imported, connected or changed here. Dot-sourced by PRA.Gui.psm1.
 
 $script:GuiM365Hosts = @('login.microsoftonline.com', 'outlook.office365.com')
@@ -13,7 +13,7 @@ function Get-PcmGuiInstalledModule {
     if (-not $Refresh -and $null -ne $script:GuiModuleCache) { return $script:GuiModuleCache }
     $names = @('Microsoft.Graph.Authentication', 'ExchangeOnlineManagement')
     $found = [Collections.Generic.List[object]]::new()
-    foreach ($module in @(Get-Module -ListAvailable -Name $names -SkipEditionCheck -ErrorAction SilentlyContinue)) { $found.Add([pscustomobject]@{ Name = [string]$module.Name; Version = [version]$module.Version }) }
+    foreach ($module in @(Get-Module -ListAvailable -Name $names -SkipEditionCheck -ErrorAction SilentlyContinue)) { $found.Add([pscustomobject]@{ Name = [string]$module.Name; Version = [version]$module.Version; ModuleBase = [string]$module.ModuleBase }) }
     $script:GuiModuleCache = $found.ToArray()
     return $script:GuiModuleCache
 }
@@ -33,11 +33,13 @@ function Find-PcmGuiCertificate {
 
 function Get-PcmGuiSignInLight {
     <# The light of the sign-in: the certificate (store, expiry, private key, host topology) or the interactive sign-in. Returns Status, Name, Detail and Ok. #>
-    param([string]$SignIn = 'Certificate', [string]$Thumbprint = '', [string]$AppId = '', [string]$Tenant = '', [object]$Find, [AllowNull()][object]$PartOfDomain = $null, [bool]$AcceptedHostTopology = $false)
+    param([string]$SignIn = 'Certificate', [string]$Thumbprint = '', [string]$AppId = '', [string]$Tenant = '', [object]$Find, [AllowNull()][object]$PartOfDomain = $null, [bool]$AcceptedHostTopology = $false, [bool]$DisableWam = $false, [bool]$DisableWamInvalid = $false)
     if ([string]::Equals($SignIn, 'Interactive', [StringComparison]::OrdinalIgnoreCase)) {
         $build = [Environment]::OSVersion.Version.Build
         if ($build -lt 17763) { return @{ Name = 'Sign-in: interactive'; Status = 'Fail'; Ok = $false; Detail = 'The Windows account broker needs Windows 10 version 1809 or later.' } }
         if (-not $Tenant) { return @{ Name = 'Sign-in: interactive'; Status = 'Fail'; Ok = $false; Detail = 'An interactive sign-in needs the Tenant ID (Settings for this run, or Cloud.TenantId in the configuration).' } }
+        if ($DisableWamInvalid) { return @{ Name = 'Sign-in: interactive'; Status = 'Fail'; Ok = $false; Detail = 'Exo.DisableWAM in the configuration must be $true or $false: the interactive sign-in stops with this value. Correct it in the configuration file.' } }
+        if ($DisableWam) { return @{ Name = 'Sign-in: interactive'; Status = 'Warn'; Ok = $true; Detail = 'The configuration disables the Windows account broker (Exo.DisableWAM) for Exchange Online and Microsoft Graph: the sign-in opens in your browser when the run starts. Sign in with an administrator account; the run waits for you.' } }
         return @{ Name = 'Sign-in: interactive'; Status = 'Ok'; Ok = $true; Detail = 'A Microsoft sign-in window opens when the run starts. Sign in with an administrator account; the run waits for you.' }
     }
     $name = 'Sign-in: certificate'
@@ -66,13 +68,157 @@ function Get-PcmGuiSignInLight {
     return @{ Name = $name; Status = $status; Ok = $true; Detail = $detail }
 }
 
+$script:GuiExposureCache = $null
+$script:GuiProtectionGuide = 'Read more in the Administrator guide, section 7 (Collect), "Protect the snapshot", and in the user guide, "Protect the snapshot".'
+
+function Get-PcmGuiFolderExposure {
+    <# The folder exposure that the engine computes (Get-PcmFolderExposure), read only. The answer is kept for a minute, or until -Refresh. #>
+    param([Parameter(Mandatory)][string]$Root, [Parameter(Mandatory)][hashtable]$Config, [switch]$Refresh)
+    $key = '{0}|{1}' -f $Root, [string](Get-PcmValue $Config '_Path' '')
+    $cache = $script:GuiExposureCache
+    if (-not $Refresh -and $cache -and [string]::Equals([string]$cache.Key, $key, [StringComparison]::OrdinalIgnoreCase) -and ([datetime]::UtcNow - $cache.At).TotalSeconds -lt 60) { return $cache.Answer }
+    $answer = Get-PcmFolderExposure -Root $Root -Config $Config
+    $script:GuiExposureCache = @{ Key = $key; At = [datetime]::UtcNow; Answer = $answer }
+    return $answer
+}
+
+function Format-PcmGuiExposureFinding {
+    <# One exposed location as text: its role and path, then the accounts by SID, with the display name when there is one. #>
+    param([Parameter(Mandatory)]$Finding)
+    $who = @(for ($i = 0; $i -lt @($Finding.Sids).Count; $i++) { '*' + $Finding.Sids[$i] + $(if (@($Finding.Names).Count -gt $i -and $Finding.Names[$i]) { ' (' + $Finding.Names[$i] + ')' } else { '' }) }) -join ', '
+    return ('{0} {1}: {2}' -f $Finding.Role, $Finding.Path, $who)
+}
+
+function Get-PcmGuiProtectionLight {
+    <#
+        The light of the optional protections of the configuration in use, read only: encryption at rest (Storage.Protect), snapshot authentication (Snapshot.Authenticate), journal seal
+        (Journal.Seal), Security.RequireProtectedFolders and the folder permissions the engine computes. Only the presence of a key file or of a certificate is looked at, never its content.
+        Ok when what is on is usable, Info when everything optional is off, Warn when a protection is on without its key or certificate (or folders are exposed while the protection is not
+        required, or the detection failed), Fail only when RequireProtectedFolders is on and the folders are exposed. Returns Name, Status, Ok and Detail; never throws.
+        -Exposure, -FindCertificate (thumbprint to Certificate and Store) are for tests and pictures.
+    #>
+    param([AllowNull()][object]$Config, [string]$Root = '', [AllowNull()][object]$Exposure = $null, [scriptblock]$FindCertificate, [switch]$Refresh)
+    $name = 'Protection'
+    try {
+        $lines = [Collections.Generic.List[string]]::new()
+        $problems = 0
+        $on = 0
+        $find = $FindCertificate
+        $short = { param([string]$Thumbprint) $clean = ($Thumbprint -replace '\s', '').ToUpperInvariant(); if ($clean.Length -gt 12) { $clean.Substring(0, 6) + '...' + $clean.Substring($clean.Length - 4) } else { $clean } }
+        $checkFile = {
+            param([string]$Label, [string]$Path)
+            if (-not $Path) { return @{ Ok = $false; Text = ('{0} is not set' -f $Label) } }
+            $exists = $false
+            try { $exists = [IO.File]::Exists($Path) } catch { $null = $_ }
+            if ($exists) { return @{ Ok = $true; Text = ('{0} found ({1})' -f $Label, $Path) } }
+            return @{ Ok = $false; Text = ('{0} not found ({1})' -f $Label, $Path) }
+        }
+        $checkCertificate = {
+            param([string]$Label, [string]$Thumbprint, [bool]$NeedKey)
+            if (-not $Thumbprint) { return @{ Ok = $false; Text = ('{0} is not set' -f $Label) } }
+            $found = if ($find) { & $find $Thumbprint } else { Find-PcmGuiCertificate -Thumbprint $Thumbprint }
+            if (-not $found) { return @{ Ok = $false; Text = ('{0} {1} not found in Cert:\CurrentUser\My or Cert:\LocalMachine\My' -f $Label, (& $short $Thumbprint)) } }
+            if ($NeedKey) {
+                if (-not [bool]$found.Certificate.HasPrivateKey) { return @{ Ok = $false; Text = ('{0} {1} found without its private key' -f $Label, (& $short $Thumbprint)) } }
+                return @{ Ok = $true; Text = ('{0} {1} found with its private key' -f $Label, (& $short $Thumbprint)) }
+            }
+            return @{ Ok = $true; Text = ('{0} {1} found (its private key stays offline)' -f $Label, (& $short $Thumbprint)) }
+        }
+
+        $storage = Get-PcmValue $Config 'Storage' @{}
+        $mode = ([string](Get-PcmValue $storage 'Protect' 'Off')).Trim()
+        if (-not $mode -or [string]::Equals($mode, 'Off', [StringComparison]::OrdinalIgnoreCase)) {
+            $lines.Add('Encryption at rest (Storage.Protect): off.')
+        } elseif ([string]::Equals($mode, 'KeyFile', [StringComparison]::OrdinalIgnoreCase)) {
+            $on++
+            $primary = & $checkFile 'primary key file' ([string](Get-PcmValue $storage 'KeyFile' ''))
+            $recovery = & $checkFile 'recovery key file' ([string](Get-PcmValue $storage 'RecoveryKeyFile' ''))
+            $bad = -not ($primary.Ok -and $recovery.Ok)
+            if ($bad) { $problems++ }
+            $lines.Add(('Encryption at rest (Storage.Protect = KeyFile): {0}; {1}.{2}' -f $primary.Text, $recovery.Text, $(if ($bad) { ' Needs attention.' } else { '' })))
+        } elseif ([string]::Equals($mode, 'Certificate', [StringComparison]::OrdinalIgnoreCase)) {
+            $on++
+            $primary = & $checkCertificate 'primary certificate' ([string](Get-PcmValue $storage 'CertificateThumbprint' '')) $true
+            $recovery = & $checkCertificate 'recovery certificate' ([string](Get-PcmValue $storage 'RecoveryCertificateThumbprint' '')) $false
+            $bad = -not ($primary.Ok -and $recovery.Ok)
+            if ($bad) { $problems++ }
+            $lines.Add(('Encryption at rest (Storage.Protect = Certificate): {0}; {1}.{2}' -f $primary.Text, $recovery.Text, $(if ($bad) { ' Needs attention.' } else { '' })))
+        } else {
+            $on++; $problems++
+            $lines.Add(('Encryption at rest (Storage.Protect): the value "{0}" is not Off, KeyFile or Certificate. Needs attention.' -f $mode))
+        }
+
+        $snapshot = Get-PcmValue $Config 'Snapshot' @{}
+        $authenticate = [bool](Get-PcmValue $snapshot 'Authenticate' $false)
+        $authRequired = [bool](Get-PcmValue $snapshot 'RequireAuthentication' $false)
+        if ($authenticate -or $authRequired) {
+            $on++
+            $key = & $checkFile 'key file' ([string](Get-PcmValue $snapshot 'KeyFile' ''))
+            if (-not $key.Ok) { $problems++ }
+            $lines.Add(('Snapshot authentication (Snapshot.Authenticate): on{0}; {1}.{2}' -f $(if ($authRequired) { ', required' } else { '' }), $key.Text, $(if (-not $key.Ok) { ' Needs attention.' } else { '' })))
+        } else { $lines.Add('Snapshot authentication (Snapshot.Authenticate): off.') }
+
+        $journal = Get-PcmValue $Config 'Journal' @{}
+        $seal = [bool](Get-PcmValue $journal 'Seal' $false)
+        $sealRequired = [bool](Get-PcmValue $journal 'RequireSeal' $false)
+        if ($seal -or $sealRequired) {
+            $on++
+            $key = & $checkFile 'key file' ([string](Get-PcmValue $journal 'KeyFile' ''))
+            if (-not $key.Ok) { $problems++ }
+            $lines.Add(('Journal seal (Journal.Seal): on{0}; {1}.{2}' -f $(if ($sealRequired) { ', required' } else { '' }), $key.Text, $(if (-not $key.Ok) { ' Needs attention.' } else { '' })))
+        } else { $lines.Add('Journal seal (Journal.Seal): off.') }
+
+        $require = [bool](Get-PcmValue (Get-PcmValue $Config 'Security' @{}) 'RequireProtectedFolders' $false)
+        if ($require) { $on++ }
+        $requireText = if ($require) { 'on' } else { 'off' }
+        $exposureError = ''
+        if ($null -eq $Exposure) {
+            try {
+                if (-not $Root) { throw 'the tool folder is not known' }
+                $Exposure = Get-PcmGuiFolderExposure -Root $Root -Config $Config -Refresh:$Refresh
+            } catch { $exposureError = $_.Exception.Message }
+        }
+        $blocking = 0; $fix = ''
+        if ($exposureError) {
+            $problems++
+            $lines.Add(('Folder permissions (Security.RequireProtectedFolders: {0}): could not be read ({1}). Needs attention.' -f $requireText, $exposureError))
+        } else {
+            $blockingFindings = @($Exposure.Blocking)
+            $blocking = $blockingFindings.Count
+            $others = @($Exposure.Findings).Count - $blocking
+            $notAssessed = @($Exposure.NotAssessed).Count
+            $extra = ''
+            if ($others -gt 0) { $extra += (' {0} PowerShell or module location(s) are warned about in the log of a run only.' -f $others) }
+            if ($notAssessed -gt 0) { $extra += (' {0} location(s) cannot be assessed from here (network share or unreadable permissions).' -f $notAssessed) }
+            if ($blocking -eq 0) {
+                $lines.Add(('Folder permissions (Security.RequireProtectedFolders: {0}): no location of the tool or of its data is exposed.{1}' -f $requireText, $extra))
+            } else {
+                $shown = @($blockingFindings | Select-Object -First 3 | ForEach-Object { Format-PcmGuiExposureFinding $_ }) -join '; '
+                if ($blocking -gt 3) { $shown += ('; and {0} more' -f ($blocking - 3)) }
+                $fix = [string]$blockingFindings[0].Fix
+                if (-not $require) { $problems++ }
+                $lines.Add(('Folder permissions (Security.RequireProtectedFolders: {0}): {1} location(s) of the tool or of its data are exposed: {2}.{3}{4}' -f $requireText, $blocking, $shown, $extra, $(if ($require) { ' An Apply would stop.' } else { ' Needs attention.' })))
+                if ($fix) { $lines.Add(('To remove these rights, for example: {0}' -f $fix)) }
+            }
+        }
+
+        if ($require -and $blocking -gt 0) { $status = 'Fail'; $headline = 'Security.RequireProtectedFolders is on and the folders are exposed: an Apply would stop.' }
+        elseif ($problems -gt 0) { $status = 'Warn'; $headline = 'A protection needs attention.' }
+        elseif ($on -gt 0) { $status = 'Ok'; $headline = 'The protections that are on are usable.' }
+        else { $status = 'Info'; $headline = 'Optional protections are off.' }
+        return @{ Name = $name; Status = $status; Ok = ($status -ne 'Fail'); Detail = ($headline + "`n" + ($lines -join "`n") + "`n" + $script:GuiProtectionGuide) }
+    } catch {
+        return @{ Name = $name; Status = 'Warn'; Ok = $true; Detail = ('The protections could not be read: {0}' -f $_.Exception.Message) + "`n" + $script:GuiProtectionGuide }
+    }
+}
+
 function Get-PcmGuiPrerequisite {
     <#
     .SYNOPSIS
         What this computer can do, from what is installed here: the lights of the Setup page and the capabilities behind them. Microsoft 365 and Exchange are not tested here (the window
         does it in the background, with Add-PcmGuiProbeLight).
     .PARAMETER Request
-        MinExoVersion, SignIn, Thumbprint, AppId, Tenant, ExchangeServer, Snapshot (Path, Exists, Id, Taken, AgeHours, MaxAgeDays, Error), Journal (Path, Exists, Batches, Error),
+        MinExoVersion, AcceptedModuleHash, DisableWam, DisableWamInvalid, SignIn, Thumbprint, AppId, Tenant, ExchangeServer, Snapshot (Path, Exists, Id, Taken, AgeHours, MaxAgeDays, Error), Journal (Path, Exists, Batches, Error), Protection (Config, Root, and for the tests Exposure, FindCertificate),
         Refresh, and for the tests Edition, Version, Pwsh (the engine of the actions: Ok, Path, Version), Certificate, Modules, Task.
     .OUTPUTS
         Lights (Name, Status Ok/Warn/Fail/NA/Info, Detail), CanCollect (PowerShell 7.6 and Exchange.Server set), CanCloudBase (everything but Microsoft 365).
@@ -97,11 +243,11 @@ function Get-PcmGuiPrerequisite {
     $modules = & $get 'Modules' $null
     if ($null -eq $modules) { $modules = Get-PcmGuiInstalledModule -Refresh:$refresh }
     $minExo = [string](& $get 'MinExoVersion' '3.10.1')
-    $report = Get-PcmCloudModuleReport -MinExo $minExo -Available @($modules) -Loaded @()
+    $report = Get-PcmCloudModuleReport -MinExo $minExo -Available @($modules) -Loaded @() -AcceptedHash @(& $get 'AcceptedModuleHash' @())
     $modulesOk = [bool]$report.Graph.Ok -and [bool]$report.Exo.Ok
     if ($modulesOk) { & $light 'Cloud modules' 'Ok' ('Microsoft.Graph.Authentication {0}, ExchangeOnlineManagement {1}.' -f $report.Graph.Version, $report.Exo.Version) }
     else { & $light 'Cloud modules' 'Fail' (@($report.Messages) -join ' ') }
-    $signLight = Get-PcmGuiSignInLight -SignIn ([string](& $get 'SignIn' 'Certificate')) -Thumbprint ([string](& $get 'Thumbprint' '')) -AppId ([string](& $get 'AppId' '')) -Tenant ([string](& $get 'Tenant' '')) -Find (& $get 'Certificate' $null) -PartOfDomain (& $get 'PartOfDomain' $null) -AcceptedHostTopology ([bool](& $get 'AcceptedHostTopology' $false))
+    $signLight = Get-PcmGuiSignInLight -SignIn ([string](& $get 'SignIn' 'Certificate')) -Thumbprint ([string](& $get 'Thumbprint' '')) -AppId ([string](& $get 'AppId' '')) -Tenant ([string](& $get 'Tenant' '')) -Find (& $get 'Certificate' $null) -PartOfDomain (& $get 'PartOfDomain' $null) -AcceptedHostTopology ([bool](& $get 'AcceptedHostTopology' $false)) -DisableWam ([bool](& $get 'DisableWam' $false)) -DisableWamInvalid ([bool](& $get 'DisableWamInvalid' $false))
     & $light $signLight.Name $signLight.Status $signLight.Detail
     $cloudBase = $coreOk -and $modulesOk -and [bool]$signLight.Ok
 
@@ -129,6 +275,11 @@ function Get-PcmGuiPrerequisite {
         if ($journal.Error) { & $light 'Journal' 'Fail' ('{0} cannot be read: {1}' -f $journal.Path, $journal.Error) }
         elseif (-not $journal.Exists) { & $light 'Journal' 'Ok' ('{0} does not exist yet: the first Convert creates it.' -f $journal.Path) }
         else { & $light 'Journal' 'Ok' ('{0} found. {1}.' -f $journal.Path, $(if ([int]$journal.Batches -eq 1) { '1 batch recorded' } else { '{0} batches recorded' -f [int]$journal.Batches })) }
+    }
+    $protection = & $get 'Protection' $null
+    if ($protection) {
+        $protectionLight = Get-PcmGuiProtectionLight -Config (Get-PcmValue $protection 'Config' $null) -Root ([string](Get-PcmValue $protection 'Root' '')) -Exposure (Get-PcmValue $protection 'Exposure' $null) -FindCertificate (Get-PcmValue $protection 'FindCertificate' $null) -Refresh:$refresh
+        & $light $protectionLight.Name $protectionLight.Status $protectionLight.Detail
     }
     $task = & $get 'Task' $null
     if ($null -eq $task) { $task = Get-PcmGuiCollectTask -Refresh:$refresh }
@@ -347,8 +498,8 @@ function Get-PcmGuiExchangeLight {
 # SIG # Begin signature block
 # MIImKQYJKoZIhvcNAQcCoIImGjCCJhYCAQExDzANBglghkgBZQMEAgEFADB5Bgor
 # BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
-# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCCBHrkXxp1WBskj
-# tSyh1g+DwtMJrQrCnnY0l7n4CXDDsqCCDW8wggZyMIIEWqADAgECAghkM1HTxzif
+# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCA40ib6zceFwzVM
+# ImGIfxFJoOX/UUYZMVWnz2gCecnCRqCCDW8wggZyMIIEWqADAgECAghkM1HTxzif
 # CDANBgkqhkiG9w0BAQsFADB8MQswCQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMx
 # EDAOBgNVBAcMB0hvdXN0b24xGDAWBgNVBAoMD1NTTCBDb3Jwb3JhdGlvbjExMC8G
 # A1UEAwwoU1NMLmNvbSBSb290IENlcnRpZmljYXRpb24gQXV0aG9yaXR5IFJTQTAe
@@ -425,23 +576,23 @@ function Get-PcmGuiExchangeLight {
 # A1UEAwwrU1NMLmNvbSBDb2RlIFNpZ25pbmcgSW50ZXJtZWRpYXRlIENBIFJTQSBS
 # MQIQBof4ljXihJpmCqqt2mhAWzANBglghkgBZQMEAgEFAKCBhDAYBgorBgEEAYI3
 # AgEMMQowCKACgAChAoAAMBkGCSqGSIb3DQEJAzEMBgorBgEEAYI3AgEEMBwGCisG
-# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCCVJxqq7cAo
-# JD0slcYzryO9NwdaQvNCWH2og4sMne6suDANBgkqhkiG9w0BAQEFAASCAgBnFNnn
-# QSToinf0/xtJoWvjklhbYd4WwwaAQ/M0Drtzs/rag3itZp+URHBBHkoqpR2r91zA
-# LWIrqhP/hNPP87f8H00iTH+NdyMp7ZA9TgA0r6ZaGrX95F9BifzMrXeu5CNgnY7M
-# BLBSCmFbYkxT16e3S+cSjnnN0CwrwEQgHG3+IcYcVHvVSv7QCwUPbqXYaLvCQDxn
-# Ior1uBE7FmsoXEPg9jqKT+i0GfFK08ZZUqUo4EGC7cEaVfdG8oJxENwhYViOdfUN
-# i8Fhc+CNgsGatFc4qeqrTbOPxpMJbYiiFA4G0aXdIf9nxm7dLcMDYtrMUbZqdv0K
-# LcIv0+FyK3S6z7OlcVZ9S8N+Dlrkz1MI4Qv0swnBDxb2hGiTCsUuuCavNmQX4WaH
-# GjvUW+clcJ8YHQph4qZ76huEVS99w5cBsqgaouKseLCBH9Qm9r8LJRHsURjYRfPr
-# WrJrq28nhXLdkE9/1wtrd0oHNOk7N8ORgT76Tan+/I9RlAiW2luv6kvoPL5vzaDl
-# 7foJRvhm4swRbHng5Qot6YA1rfxOSR58kHXKJAw7frazzawkYL059S81PtL6+DfT
-# cm8lwSm4/juG6s+2R2+nx5WHoboaMLUUQGS9Hv4kYdDs9LKkp/3dy8HnuvWNG60w
-# glLPKbWqYZ7gayv/2i8PokvX/3rRN1Asxy4zj6GCFM0wghTJBgorBgEEAYI3AwMB
+# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCDXUV7V2Zza
+# z07WAax3UhcFfa9b1SrzGlUXsH3zMCK1oTANBgkqhkiG9w0BAQEFAASCAgAaOsGF
+# HNaS6Hk75/La3MEHaHH8eSYiftzfsXbPA6kbgjfb3+ElYplMd0q1JKuBrSI6T8E7
+# U+5sSRSre/xY5pmvbtv2i3pwRvJ12jAxqfXbPb2VgBFg1q93Ai7KeD0d/CjhIpva
+# MaOOPmVCbsr1KJ7oVBjpDA9ARCC9R1cWfQV6tntrZN/ks8XUsvsp7+I+zMpkkSAq
+# Qm0MAj8t4fXChkBf5PqIubBG+DoGQMoaw/wdgJEG1QgD7TdfT0TshEtF5E47mknw
+# 0W4mzsqcxwCF5gdPT7YGWJcEpkggoFJwC3sJcrG1SaCiTG6XpRiWAAwer48tXr34
+# KcoEnFft2JGbnMv6J0dEOhV9WVDdWqLBjrRUaBXSfdDf213AB0mVfwLNZvOmZVih
+# 3QlubQdrOY4qFET2/h4QrS8vC60xFkz9o1LwfK9ouDHAkj1d9AI8IzGJWyOyoFvj
+# LeILMBGmctegy62dBAObthfQM3dTJgTix7NuU/03712esZjMixEu20aEIbqv/SvF
+# 6c85MfvS6El1XRC8UNT4QJbMZB5Q6zyCr7RjjD/hCZwMocG9KosIuoxbQo562P5V
+# 3J/CDqaagoD5941uErVuT31c4b6MgPp125xuo6fIeXjAkd5w3e3xIlUYcTEKOzkc
+# lLJcMrzclyNJNa+5j2HPpoGBFnnPHA1+ubdYkKGCFM0wghTJBgorBgEEAYI3AwMB
 # MYIUuTCCFLUGCSqGSIb3DQEHAqCCFKYwghSiAgEDMQ0wCwYJYIZIAWUDBAIBMIGJ
 # BgsqhkiG9w0BCRABBKB6BHgwdgIBAQYMKwYBBAGCqTABAwYBMDEwDQYJYIZIAWUD
-# BAIBBQAEIDNmtI503ieZ4YUS4suZ+0b4pvDoX/ep1ydwxpmr2Jl5Agg1IjAiboOC
-# pBgPMjAyNjExMzAxOTQ4NDZaMAMCAQECEEUlJhDORN+k+/2UKuHXiq2gghGnMIIE
+# BAIBBQAEILP/wrdD+dvki8x1iuHpGptWQSNUO0UyH1qyBjXQzoH3AghzvOxLpPlL
+# hxgPMjAyNjEyMTExMzQyMzFaMAMCAQECEAuJ4y9bBzp29bG7LDiNAvKgghGnMIIE
 # 8zCCAtugAwIBAgIQVEP4N71a7hgBhHK4XNqO4zANBgkqhkiG9w0BAQsFADByMQsw
 # CQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMxEDAOBgNVBAcMB0hvdXN0b24xETAP
 # BgNVBAoMCFNTTCBDb3JwMS4wLAYDVQQDDCVTU0wuY29tIFRpbWVzdGFtcGluZyBJ
@@ -540,13 +691,13 @@ function Get-PcmGuiExchangeLight {
 # czEQMA4GA1UEBwwHSG91c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMM
 # JVNTTC5jb20gVGltZXN0YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4Y
 # AYRyuFzajuMwCwYJYIZIAWUDBAIBoIIBYDAaBgkqhkiG9w0BCQMxDQYLKoZIhvcN
-# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTEzMDE5NDg0NlowKAYJKoZIhvcNAQk0
-# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEIDEN
-# ZzLrz/GBT5/0a95lBaJlJgU8qi9cqZsSy1M+oFQxMIHIBgsqhkiG9w0BCRACLzGB
+# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTIxMTEzNDIzMVowKAYJKoZIhvcNAQk0
+# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEIBIa
+# Of3RamhVd7Sriof7iBPjcjLph24B5E6136jFszkIMIHIBgsqhkiG9w0BCRACLzGB
 # uDCBtTCBsjCBrwQgV0/qF6r6XnxqK5sIyZixc15FCzhzykTmokygkw5j87AwgYow
 # dqR0MHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhhczEQMA4GA1UEBwwHSG91
 # c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMMJVNTTC5jb20gVGltZXN0
 # YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4YAYRyuFzajuMwCgYIKoZI
-# zj0EAwIERjBEAiB3UjeWmNx1t5W/zb/VuYhtGcxTwJ5x9TA4ef/U+NuU9gIgQCuh
-# LkuyMGVczinCjPQVCURGInUZJOvtX2EmxYDE5HE=
+# zj0EAwIERjBEAiB/cxddaGSCVbfhg56jbp3LwL7PjUbH96Fdcv+RkDJOrAIgaGc2
+# l61RNrqcSn4uWwSVIos99MY+XkdVlzN/BMAJW2c=
 # SIG # End signature block

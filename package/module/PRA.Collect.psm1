@@ -22,7 +22,7 @@
 
 .NOTES
     Author  : Nicolas Fabert
-    Version : 2.2.2
+    Version : 2.3.0
 #>
 #Requires -Version 7.6
 Set-StrictMode -Version Latest
@@ -1076,6 +1076,20 @@ function Get-PcmDelegateListLink {
     finally { $entry.Dispose() }
 }
 
+function Get-PcmInheritedSendAsWarning {
+    <# The one warning about the SendAs holders of a shared mailbox that come only from an inherited entry of its security descriptor: how many they are, why they are not reproduced, where the list is and what to do. #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][int]$Count, [int]$Unresolved = 0)
+    $advice = 'Grant SendAs in Exchange Online after the conversion to the ones that must keep it (Add-RecipientPermission -Identity <mailbox> -Trustee <user> -AccessRights SendAs).'
+    if ($Count -eq 0) {
+        return ('{0}: {1} inherited SendAs entr{2} could not be resolved, so the SendAs holders that come only from inheritance on premises are not known; they are not reproduced in Exchange Online (only the entries of the object itself are). {3}' -f $Name, $Unresolved, $(if ($Unresolved -gt 1) { 'ies' } else { 'y' }), $advice)
+    }
+    $tail = if ($Unresolved -gt 0) { ' {0} inherited entr{1} could not be resolved: the holders behind {2} are not counted.' -f $Unresolved, $(if ($Unresolved -gt 1) { 'ies' } else { 'y' }), $(if ($Unresolved -gt 1) { 'them' } else { 'it' }) } else { '' }
+    return (('{0}: {1} SendAs holder{2} come{3} only from inheritance on premises and {4} not reproduced in Exchange Online (only the entries of the object itself are). The list is in the log, on the line PERMISSIONS INHERITED SENDAS of this object. {5}' -f
+        $Name, $Count, $(if ($Count -gt 1) { 's' } else { '' }), $(if ($Count -gt 1) { '' } else { 's' }), $(if ($Count -gt 1) { 'are' } else { 'is' }), $advice) + $tail)
+}
+
 function Get-PcmSharedPermission {
     <#
     .SYNOPSIS
@@ -1100,9 +1114,16 @@ function Get-PcmSharedPermission {
         $aceSid = if ($ace.PSObject.Properties['UserSid'] -and $ace.UserSid) { [string]$ace.UserSid } else { '' }
         [void]$entries.Add(@{ Right = 'FullAccess'; Trustee = [string]$ace.User; Sid = $aceSid })
     }
+    $inheritedSendAs = [System.Collections.Generic.List[object]]::new()
     foreach ($ace in @(Get-ADPermission -Identity $identity -ErrorAction Stop @dc)) {
-        if ($ace.IsInherited) { continue }
         if (-not (@($ace.ExtendedRights | ForEach-Object { [string]$_ }) -match 'Send-As')) { continue }
+        if ($ace.IsInherited) {
+            if (-not $ace.Deny) {
+                $inheritedSid = if ($ace.PSObject.Properties['UserSid'] -and $ace.UserSid) { [string]$ace.UserSid } else { '' }
+                [void]$inheritedSendAs.Add(@{ Trustee = [string]$ace.User; Sid = $inheritedSid })
+            }
+            continue
+        }
         if ($ace.Deny) {
             [void]$warnings.Add(('{0}: explicit Deny SendAs ACE for {1} is not reproduced in Exchange Online' -f $Mailbox.PrimarySmtpAddress, [string]$ace.User))
             continue
@@ -1155,6 +1176,43 @@ function Get-PcmSharedPermission {
                 }
             } catch { [void]$warnings.Add(('{0}: members of group {1} not read ({2})' -f $Mailbox.PrimarySmtpAddress, $resolved.Name, $_.Exception.Message)) }
         }
+    }
+    $inheritedOnly = [System.Collections.Generic.List[string]]::new()
+    $inheritedKnown = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $inheritedUnresolved = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $canLog = [bool](Get-Command Write-PcmLog -ErrorAction SilentlyContinue)
+    foreach ($item in $inheritedSendAs) {
+        $trustee = [string]$item.Trustee
+        $sid = [string]$item.Sid
+        if (-not $sid -and $trustee -match '^S-1-\d+(?:-\d+)+\z') { $sid = $trustee }
+        try {
+            if (Test-PcmExcludedTrustee -Context $Context -Trustee $trustee -TrusteeSid $sid) { continue }
+            $resolved = Resolve-PcmTrustee -Context $Context -Trustee $trustee
+            if (Test-PcmBuiltInObject -Context $Context -Object $resolved) { continue }
+            if ($resolved.Guid -and $resolved.Guid -eq $mailboxGuid) { continue }
+            if (-not $resolved.Resolved) {
+                $key = if ($sid) { $sid } else { $trustee }
+                if (-not $seenPair.ContainsKey('SendAs|' + $trustee.ToLowerInvariant()) -and $inheritedUnresolved.Add($key) -and $canLog) {
+                    Write-PcmLog -Context $Context -Message ('PERMISSIONS INHERITED SENDAS UNRESOLVED | {0} | {1} | {2}' -f $Mailbox.SamAccountName, $key, $resolved.Note) -Level Detail
+                }
+                continue
+            }
+            if ($seenPair.ContainsKey('SendAs|' + $resolved.Guid) -or -not $inheritedKnown.Add([string]$resolved.Guid)) { continue }
+            $label = foreach ($candidate in @($resolved.Upn, $resolved.Smtp, $resolved.Name, $sid, $trustee)) { if ($candidate) { [string]$candidate; break } }
+            [void]$inheritedOnly.Add($label)
+        } catch {
+            if ($inheritedUnresolved.Add($(if ($sid) { $sid } else { $trustee })) -and $canLog) {
+                Write-PcmLog -Context $Context -Message ('PERMISSIONS INHERITED SENDAS UNRESOLVED | {0} | {1} | {2}' -f $Mailbox.SamAccountName, $(if ($sid) { $sid } else { $trustee }), $_.Exception.Message) -Level Detail
+            }
+        }
+    }
+    if ($inheritedOnly.Count -or $inheritedUnresolved.Count) {
+        $holders = [string[]]@(([System.Collections.Generic.HashSet[string]]::new([string[]]$inheritedOnly.ToArray(), [StringComparer]::OrdinalIgnoreCase)))
+        [Array]::Sort($holders, [StringComparer]::OrdinalIgnoreCase)
+        if ($holders.Count -and $canLog) {
+            Write-PcmLog -Context $Context -Message ('PERMISSIONS INHERITED SENDAS | {0} | ({1}) | {2}' -f $Mailbox.SamAccountName, $holders.Count, ($holders -join ', ')) -Level Detail
+        }
+        [void]$warnings.Add((Get-PcmInheritedSendAsWarning -Name ([string]$Mailbox.PrimarySmtpAddress) -Count $holders.Count -Unresolved $inheritedUnresolved.Count))
     }
     return @{ Permissions = $permissions.ToArray(); Members = $members.ToArray(); Warnings = $warnings.ToArray() }
 }
@@ -1606,15 +1664,15 @@ function Register-PcmCollectTask {
 
 Export-ModuleMember -Function Connect-PcmExchange, Disconnect-PcmExchange, Get-PcmRecipientType, Get-PcmScopeMailbox, Get-PcmGroupMemberDn,
     ConvertTo-PcmImmutableId, ConvertTo-PcmSizeBytes, ConvertTo-PcmMailboxRecord, Test-PcmBuiltInSid, Test-PcmBuiltInObject, Test-PcmBuiltInExclusionOn, Get-PcmPrivilegedMailboxWarning, Get-PcmUnreadableObjectWarning, Add-PcmUnreadableObject, Find-PcmAdminCountGuid, Test-PcmExcludedTrustee, Resolve-PcmTrustee,
-    Get-PcmDelegateListLink, Get-PcmSharedPermission, Get-PcmContact, Get-PcmDistributionGroup, Get-PcmResourceSettings, Get-PcmTargetGroup, Find-PcmExchangeGroup, Get-PcmDirectoryObject, Get-PcmDomainIdentity, Get-PcmLdapPath, Test-PcmNotFoundError,
+    Get-PcmDelegateListLink, Get-PcmInheritedSendAsWarning, Get-PcmSharedPermission, Get-PcmContact, Get-PcmDistributionGroup, Get-PcmResourceSettings, Get-PcmTargetGroup, Find-PcmExchangeGroup, Get-PcmDirectoryObject, Get-PcmDomainIdentity, Get-PcmLdapPath, Test-PcmNotFoundError,
     Test-PcmElevated, Test-PcmInteractiveHost, Test-PcmScheduleWindow, Get-PcmPowerShellLoggingWarning, Hide-PcmPassword, Get-PcmScheduleSetting, Get-PcmDirectoryAccount, Get-PcmScheduleAccount, Test-PcmExchangeAccess,
     Test-PcmDomainController, Export-PcmUserRight, Test-PcmBatchLogonRight, Get-PcmScheduledCollectTask, Register-PcmCollectTask
 
 # SIG # Begin signature block
-# MIImKQYJKoZIhvcNAQcCoIImGjCCJhYCAQExDzANBglghkgBZQMEAgEFADB5Bgor
+# MIImKwYJKoZIhvcNAQcCoIImHDCCJhgCAQExDzANBglghkgBZQMEAgEFADB5Bgor
 # BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
-# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCDpQmaLOGhUidFb
-# 44aFNGb4aAig9uvPIIGU6S6ysoDXP6CCDW8wggZyMIIEWqADAgECAghkM1HTxzif
+# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCCSJcHnjhlOEhaD
+# edIVVccc6QHG/B+Ou8RvJhntcexJG6CCDW8wggZyMIIEWqADAgECAghkM1HTxzif
 # CDANBgkqhkiG9w0BAQsFADB8MQswCQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMx
 # EDAOBgNVBAcMB0hvdXN0b24xGDAWBgNVBAoMD1NTTCBDb3Jwb3JhdGlvbjExMC8G
 # A1UEAwwoU1NMLmNvbSBSb290IENlcnRpZmljYXRpb24gQXV0aG9yaXR5IFJTQTAe
@@ -1686,28 +1744,28 @@ Export-ModuleMember -Function Connect-PcmExchange, Disconnect-PcmExchange, Get-P
 # ULeH38N0Vr83psiJVuBSxQyt5nRVrpYz7FACq5gtXELkyViq/rGOlJKaRrgQ6WWq
 # eoIXqKhVFAdP/jAEm2M8ezoVYsUgPyKY2OcuecV9coulAcxUIUydx6qYiOfsGj5u
 # Dy7l4aYjvB771wkUMzUQwxzcDYXJtMMTaWRe6n9EemR67jc73u5CJyFg3PfA5WR1
-# wZislcdCZuS6MYIYEDCCGAwCAQEwgYwweDELMAkGA1UEBhMCVVMxDjAMBgNVBAgM
+# wZislcdCZuS6MYIYEjCCGA4CAQEwgYwweDELMAkGA1UEBhMCVVMxDjAMBgNVBAgM
 # BVRleGFzMRAwDgYDVQQHDAdIb3VzdG9uMREwDwYDVQQKDAhTU0wgQ29ycDE0MDIG
 # A1UEAwwrU1NMLmNvbSBDb2RlIFNpZ25pbmcgSW50ZXJtZWRpYXRlIENBIFJTQSBS
 # MQIQBof4ljXihJpmCqqt2mhAWzANBglghkgBZQMEAgEFAKCBhDAYBgorBgEEAYI3
 # AgEMMQowCKACgAChAoAAMBkGCSqGSIb3DQEJAzEMBgorBgEEAYI3AgEEMBwGCisG
-# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCAXOhgX6mBR
-# ks4MRI/c6/KGW5WuUP/nkB/qrEDvNcCKHzANBgkqhkiG9w0BAQEFAASCAgAb6E8h
-# MZNiP/YZ36hej5p787QLmyjFWysih1JA+4cHMZYA8eDuU6VHOH/Cm+z9bhhe7TJz
-# XlQSMMKf9zvVOl8YjVNzzo19BOEcf0TNAfUS8ZxDLuxN4sZtrabN9hzAX7X2T6Nc
-# emi44XCdkH0nd/v+nEFcgNs8cSHM2EaITQ9fQyywu+3LEZY0PsHShkfMT1dsUgnU
-# keYniX4PL6RCUTVN172yPdv4TfFwFu01INTUMcIlEapnDX/DstUcL95bQHPysBKm
-# K6wG1vOPYkjmdYFkCjbO+UIHeHo5cFqKcG4Yoa+puBBR2rJg5+0iMXoZWR8rZc90
-# WKw7hJX5TeU/Uq42cmVl0M5Y3BHyr292cBH8EiSExd9x0DEZRmEl4dUtUjWAx18R
-# Hwr3RV+aAcJ/i7QbJwSFaP13b0jo7oK8ecITQBu0kQebdj1ePVEclfIEDmDyovIh
-# Bc9mDEL0ippib0PP0My34PS3hIdUUC1AEOT01uMiyEGCiauYp4wrta0IYSctYCZA
-# GljDdqPElpfjLOQ9/mVm2ntdYHNa38DRYx8qEki3LHICG7F2OzI7rRkxgv6KTyKS
-# ajedq/uZH7BEAOyjgTfHNlyAKQcjz6e5+taAAkBtbcFe8rBgeUW0D5SoQMcb4eaQ
-# PbCaH3Bvkz05RRYeUb35rtR2BzvnNNYcI5PvPqGCFM0wghTJBgorBgEEAYI3AwMB
-# MYIUuTCCFLUGCSqGSIb3DQEHAqCCFKYwghSiAgEDMQ0wCwYJYIZIAWUDBAIBMIGJ
+# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCAJjrfHTs72
+# mr0PaDWl/XwfVkWzRRsPuG7zNGDhDMj/zzANBgkqhkiG9w0BAQEFAASCAgACJQxQ
+# GwGxxHg1xQLq2h8efX+2h+qGjOL/C4eUakfq4l3J3Jg1jXuACNfiKwqwPxku1/p5
+# k/YS4d8/wuAC/1wuSs+nrv6MzcNFzUk+huPYl60ly8AuBHXpZBIW0CFt1ci4ROUv
+# 1Dbu5yXXPewvNljGjGWaglSe8PvErk8m8Rx4lMxbhOhY0DXvtIW+ZMj4Q8UBZQVW
+# E5K4Ktyz3TC/UmjuBIw9AhL+lGACg+6EAdOICPs6SV9RFyJ28fzEpNaanDWQ8lo5
+# N0hkx+y7fam8E3kNduhcS+o4hun0c0ZXq7FQSTHLfNPUEl7zubhfYHtQ0w+dc5F7
+# mIDsY6ZZmX0F8W/ZclqE5NpAXALe2VZeIsy3e9IfPASR02feXrblBO8B9FWXHY/j
+# FxpUzc0zuxgU609KM/F4kWjSpZiGNXIVQ43b5HuJW9Nv8d8KKkomgauApWyfG2Oq
+# RssBdbpV+eBr1dbfZDHp8tV1aPJ3PGWyLQbcHE8rPNvHJN/3/DuHY9NJUqnz30UJ
+# IGli7OekuJzUEuLzy+PElgiRRA6V5v6PQ54v6wqFplNVGjR4Iy0JZqXgtfb3Jq7U
+# Cmpm6tymCIEBh8ZzpnIt+48XZvoEbfTx/27LMgGfp/Yi9KL8sx0wL1ukjDvEqJdN
+# jQITaukQvtvbxeqih/DMCF1lZQa1wc1KFiUs+aGCFM8wghTLBgorBgEEAYI3AwMB
+# MYIUuzCCFLcGCSqGSIb3DQEHAqCCFKgwghSkAgEDMQ0wCwYJYIZIAWUDBAIBMIGJ
 # BgsqhkiG9w0BCRABBKB6BHgwdgIBAQYMKwYBBAGCqTABAwYBMDEwDQYJYIZIAWUD
-# BAIBBQAEIOyh83d7SRLvHAJIxZ181fjiDwTUZ4/MGTFNFo2onI9iAggr59JNn1jA
-# ZRgPMjAyNjExMzAxOTQ4MzdaMAMCAQECEAVh9/j7hte42U10dv65YDKgghGnMIIE
+# BAIBBQAEIEW1cGKVHVjygADoZX51XKTP/aASGnrs6uqBZx2h5ebsAghpU5MNiWtS
+# gRgPMjAyNjEyMTExMzQyMjFaMAMCAQECEHHeKlmGJ2fZba7b3+k2fOegghGnMIIE
 # 8zCCAtugAwIBAgIQVEP4N71a7hgBhHK4XNqO4zANBgkqhkiG9w0BAQsFADByMQsw
 # CQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMxEDAOBgNVBAcMB0hvdXN0b24xETAP
 # BgNVBAoMCFNTTCBDb3JwMS4wLAYDVQQDDCVTU0wuY29tIFRpbWVzdGFtcGluZyBJ
@@ -1802,17 +1860,17 @@ Export-ModuleMember -Function Connect-PcmExchange, Disconnect-PcmExchange, Get-P
 # rDMtXndUg3qhJL4pA3ZUlo7w5lM5ml+A7ijr/3Gk2v4QRoDeE2ShmTXdHgtqo8L/
 # fT119mYcETycE2NYGRXsBl3N0rzDsHRr8P3TrprqhRrX04iS0P7eQ+lDxgS3yhGn
 # 3OzWGhDt9Gf2x1qe0/qdhFAVOkXxzMZz4Uat6xsAfzX0+/m8GEKW5Ojw/HY+kLvV
-# wzSPOzGCAlUwggJRAgEBMIGGMHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhh
+# wzSPOzGCAlcwggJTAgEBMIGGMHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhh
 # czEQMA4GA1UEBwwHSG91c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMM
 # JVNTTC5jb20gVGltZXN0YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4Y
 # AYRyuFzajuMwCwYJYIZIAWUDBAIBoIIBYDAaBgkqhkiG9w0BCQMxDQYLKoZIhvcN
-# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTEzMDE5NDgzN1owKAYJKoZIhvcNAQk0
-# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEIKDM
-# pwbAAhilmwmrEZiKQROBAjTvQQ7crsxV+RY2tx5tMIHIBgsqhkiG9w0BCRACLzGB
+# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTIxMTEzNDIyMVowKAYJKoZIhvcNAQk0
+# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEIGR2
+# sgGFSeQUCPULSpjXhDXOjuszLBP8fMoG0x4svWRIMIHIBgsqhkiG9w0BCRACLzGB
 # uDCBtTCBsjCBrwQgV0/qF6r6XnxqK5sIyZixc15FCzhzykTmokygkw5j87AwgYow
 # dqR0MHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhhczEQMA4GA1UEBwwHSG91
 # c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMMJVNTTC5jb20gVGltZXN0
 # YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4YAYRyuFzajuMwCgYIKoZI
-# zj0EAwIERjBEAiAnvvU56FQiWMvS+4kcJbdi2oJW+1bJbRw46G3CTSkfZgIgVleT
-# nkdOMR+19iQnac3/vb3/GZzWLe3QDkI12/QJlXY=
+# zj0EAwIESDBGAiEA4g5qUB8UoTHoRgQkJGUL2HxZXL3Oyt5XlP8njRN5z+QCIQD+
+# 1uY3ymaIeKqz3PpethbLEA94GIPytbfJNHKtLoyLUg==
 # SIG # End signature block

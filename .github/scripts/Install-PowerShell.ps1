@@ -23,8 +23,8 @@
 param(
     [string]$Line = '7.6',
     [string]$PinsPath = (Join-Path $PSScriptRoot '..\ci-pins.json'),
-    [string]$Version = '7.6.10',
-    [string]$Sha256 = '7D871531806EB1646264E4BBABD9F0C30C23355591BC756BB9909448C29AE166',
+    [string]$Version = '7.6.11',
+    [string]$Sha256 = '6BE9B24D7675E053209E4C7A388F01524D95C8EB083523B45EE40523D91A463A',
     [string]$ArchivePath
 )
 

@@ -58,6 +58,7 @@ try {
             param($Request, $IsCloud, $Modules, $Certificate)
             $r = @{}; foreach ($key in $Request.Keys) { $r[$key] = $Request[$key] }
             $r.Edition = 'Core'; $r.Version = [version]'7.6.10'
+            if ($r.ContainsKey('Protection')) { $r.Protection = @{ Config = $r.Protection.Config; Root = $r.Protection.Root; Exposure = [pscustomobject]@{ Findings = @(); NotAssessed = @(); Checked = 12; Blocking = @() } } }
             $r.Task = [pscustomobject]@{ Found = $true; Text = ('Scheduled task "PRA Collect" found. Last run {0}: succeeded.' -f (Get-Date).AddHours(-14).ToString('yyyy-MM-dd HH:mm', [Globalization.CultureInfo]::InvariantCulture)) }
             if ($IsCloud) { $r.Modules = $Modules; $r.Certificate = $Certificate } else { $r.Modules = @() }
             $d = Get-PcmGuiPrerequisite -Request $r

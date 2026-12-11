@@ -555,8 +555,90 @@ Describe 'Native resource safety rules' {
             $inventory = Get-PcmResourceInventory -Records @($record)
             $inventory.Recipients.Count | Should -Be 1
             $inventory.Recipients[0].Guid | Should -Be exact
-            $global:PraFake.RecipientQueries[0].Filter | Should -Match "o''brien"
+            @($global:PraFake.RecipientQueries | Where-Object Filter).Count | Should -Be 0 -Because 'the filter of the REST cmdlets refuses a quote: such keys are read through an identity'
             @($global:PraFake.RecipientQueries | Where-Object Identity).Identity | Should -Contain "/o=old/cn=o'brien*(test)"
+            @($global:PraFake.RecipientQueries | Where-Object Identity).Identity | Should -Contain "o'brien@contoso.com"
+        }
+
+        It 'reads a key that holds an apostrophe through its identity, in any letter case, and keeps the keys without one in the filter (<Case>)' -TestCases @(
+            @{ Case = 'primary address'; Address = "O'BRIEN-room@contoso.com"; Alias = 'plain-room' }
+            @{ Case = 'alias'; Address = 'plain-room@contoso.com'; Alias = "O'Brien-Room" }) {
+            param($Case, $Address, $Alias)
+            $record.alias = $Alias; $record.primary_smtp_address = $Address; $record.user_principal_name = ''; $record.email_addresses_json = '[]'; $record.legacy_exchange_dn = ''
+            $global:PraFake.Contacts['exact'] = @{ Guid = 'exact'; Identity = 'exact'; Alias = $Alias.ToLowerInvariant(); PrimarySmtpAddress = $Address.ToLowerInvariant(); EmailAddresses = @('smtp:' + $Address.ToLowerInvariant()); LegacyExchangeDN = ''; RecipientTypeDetails = 'MailContact' }
+            $global:PraFake.Contacts['foreign'] = @{ Guid = 'foreign'; Identity = 'foreign'; Alias = 'foreign'; PrimarySmtpAddress = 'foreign@contoso.com'; EmailAddresses = @(); LegacyExchangeDN = '' }
+            $inventory = Get-PcmResourceInventory -Records @($record)
+            @($inventory.Recipients | ForEach-Object { $_.Guid }) | Should -Be @('exact')
+            @(Get-PcmResourceCollisions -Record $record -Inventory $inventory).Count | Should -Be 1
+            $queries = @($global:PraFake.RecipientQueries)
+            foreach ($query in @($queries | Where-Object Filter)) { $query.Filter | Should -Not -Match "''" }
+            @($queries | Where-Object Identity).Count | Should -BeGreaterThan 0
+            @($queries | Where-Object Filter).Count | Should -BeGreaterThan 0 -Because 'the keys without an apostrophe stay in the filter'
+        }
+
+        It 'answers an absent recipient of an apostrophe key as empty, and never turns another failure into absence' {
+            $record.alias = "o'absent"; $record.primary_smtp_address = "o'absent@contoso.com"; $record.user_principal_name = ''; $record.email_addresses_json = '[]'; $record.legacy_exchange_dn = ''
+            $inventory = Get-PcmResourceInventory -Records @($record)
+            $inventory.Recipients.Count | Should -Be 0
+            @(Get-PcmResourceCollisions -Record $record -Inventory $inventory).Count | Should -Be 0
+            $global:PraFake.Faults.RecipientIdentityError = [System.Management.Automation.ErrorRecord]::new([Exception]::new('Access denied.'), 'AccessDenied', 'PermissionDenied', "o'absent@contoso.com")
+            { Get-PcmResourceInventory -Records @($record) } | Should -Throw
+        }
+
+        It 'drops what an identity returns when it does not carry the whole key, and refuses a key of a type that cannot be read without a filter' {
+            $answer = InModuleScope PRA.Cloud {
+                Mock Get-Recipient { [pscustomobject]@{ Guid = 'near'; PrimarySmtpAddress = "o'brien2@contoso.com"; Alias = "o'brien2"; EmailAddresses = @("smtp:o'brien2@contoso.com") } }
+                $near = @(Get-PcmRecipientByQuotedKey -Key "smtp:o'brien@contoso.com")
+                Mock Get-Recipient { [pscustomobject]@{ Guid = 'exact'; PrimarySmtpAddress = "O'BRIEN@CONTOSO.COM"; Alias = 'x'; EmailAddresses = @() } }
+                $exact = @(Get-PcmRecipientByQuotedKey -Key "smtp:o'brien@contoso.com")
+                $other = try { Get-PcmRecipientByQuotedKey -Key "sip:o'brien@contoso.com"; '' } catch { $_.Exception.Message }
+                [pscustomobject]@{ Near = $near.Count; Exact = @($exact | ForEach-Object { $_.Guid }); Other = $other }
+            }
+            $answer.Near | Should -Be 0
+            $answer.Exact | Should -Be @('exact')
+            $answer.Other | Should -BeLike '*holds an apostrophe*absence is not verified*'
+        }
+
+        It 'stops with a message that names the key and says what to do when the identity of an apostrophe key matches several recipients, and does so for no other failure (<Case>)' -ForEach @(
+            @{ Case = 'the exception type of the server'; Kind = 'Type'; Ambiguous = $true }
+            @{ Case = 'the error id only'; Kind = 'Id'; Ambiguous = $true }
+            @{ Case = 'another failure'; Kind = 'Other'; Ambiguous = $false }) {
+            $global:PraResState = @{ Kind = $Kind }
+            try {
+                $failure = InModuleScope PRA.Cloud {
+                    Mock Get-Recipient {
+                        $record = switch ($global:PraResState.Kind) {
+                            'Type' { $exception = [Exception]::new('SYNTHETIC'); $exception.Data['RemoteException'] = [pscustomobject]@{ TypeName = 'Microsoft.Exchange.Configuration.Tasks.ManagementObjectAmbiguousException' }; [System.Management.Automation.ErrorRecord]::new($exception, 'x', 'InvalidArgument', $null) }
+                            'Id' { [System.Management.Automation.ErrorRecord]::new([Exception]::new('SYNTHETIC'), 'Microsoft.Exchange.Configuration.Tasks.ManagementObjectAmbiguousException', 'InvalidArgument', $null) }
+                            default { [System.Management.Automation.ErrorRecord]::new([Exception]::new('Access denied.'), 'AccessDenied', 'PermissionDenied', $null) }
+                        }
+                        throw $record
+                    }
+                    try { $null = @(Get-PcmRecipientByQuotedKey -Key "alias:o'neil"); '' } catch { $_.Exception.Message }
+                }
+            } finally { Remove-Variable -Name PraResState -Scope Global -ErrorAction SilentlyContinue }
+            if ($Ambiguous) {
+                $failure | Should -BeLike "Exchange Online finds several recipients for the resource key alias:o'neil *this resource is not converted. List the recipients that carry it, including the soft-deleted ones: Get-Recipient -ResultSize Unlimited -IncludeSoftDeletedRecipients | Where-Object { @(`$_.EmailAddresses) -contains 'alias:o''neil' -or `$_.Alias -eq 'o''neil' } | Format-List Name, RecipientTypeDetails, PrimarySmtpAddress. Remove the address (or the duplicate object) so that a single recipient carries it, then run the same command again."
+            }
+            else { $failure | Should -BeExactly 'Access denied.' }
+        }
+
+        It 'stops with a message that names the key, its type and what to do for an apostrophe key of a type that is read only by a filter' {
+            $failure = InModuleScope PRA.Cloud { try { $null = @(Get-PcmRecipientByQuotedKey -Key "sip:o'brien@contoso.com"); '' } catch { $_.Exception.Message } }
+            $failure | Should -BeLike "Resource key sip:o'brien@contoso.com is an address of type sip that holds an apostrophe*cannot check that no other recipient carries the address; absence is not verified and this resource is not converted. Remove the address from the resource on premises (or write it without the apostrophe), collect again, then run the same command again."
+        }
+
+        It 'reads a room list whose address holds an apostrophe through its identity, and compares the address whole' {
+            $calls = InModuleScope PRA.Cloud {
+                Mock ConvertTo-PcmRoomListRecord { [pscustomobject]@{ primary_smtp_address = "o'brien-rooms@contoso.com"; alias = "o'brien-rooms"; user_principal_name = ''; email_addresses_json = '[]'; legacy_exchange_dn = '' } }
+                Mock Get-PcmResourceInventory { [pscustomobject]@{ Recipients = @(); Users = @(); RecipientKeys = @(); GraphImmutableIds = @() } }
+                Mock Get-PcmResourceCollisions { }
+                Mock Get-DistributionGroup { [pscustomobject]@{ Guid = 'other'; PrimarySmtpAddress = "o'brien-rooms2@contoso.com" } }
+                $found = Get-PcmResourceCloudRoomList -List ([pscustomobject]@{ PrimarySmtpAddress = "o'brien-rooms@contoso.com"; SourceGuid = 'g'; Alias = "o'brien-rooms" }) -Intent $null -AllowMissing
+                Should -Invoke Get-DistributionGroup -Times 1 -Exactly -ParameterFilter { $Identity -ceq "o'brien-rooms@contoso.com" -and -not $Filter }
+                $found
+            }
+            $calls | Should -BeNullOrEmpty -Because 'the group that the identity returned has another address: it is not this room list'
         }
 
         It 'deduplicates shared target keys and chunk results but not distinct recipients with duplicate claims' {
@@ -761,6 +843,17 @@ Describe 'Native resource safety rules' {
             $filters | Should -Match ([regex]::Escape("onPremisesImmutableId eq 'AbC+/''&?=='"))
             $queries = $global:PraFake.GraphQueries.Query -join ' '
             $queries | Should -Match '%2B'; $queries | Should -Match '%26'; $queries | Should -Match '%3F'
+        }
+
+        It 'doubles the apostrophe of an address like o''brien@contoso.com in the Graph filter and escapes it in the URL, and Graph finds the user' {
+            $record.alias = "o'brien"; $record.primary_smtp_address = "o'brien@contoso.com"; $record.user_principal_name = "o'brien@contoso.com"; $record.email_addresses_json = '[]'; $record.legacy_exchange_dn = ''
+            $user = Add-PraFakeUser -Upn "o'brien@contoso.com" -Id 'obrien'
+            $null = Add-PraFakeUser -Upn 'obrian@contoso.com' -Id 'other'
+            $inventory = Get-PcmResourceInventory -Records @($record)
+            @($inventory.Users | ForEach-Object { $_.id }) | Should -Be @('obrien')
+            ($global:PraFake.GraphQueries.Filter -join ' ') | Should -Match ([regex]::Escape("eq 'o''brien@contoso.com'"))
+            ($global:PraFake.GraphQueries.Query -join ' ') | Should -Match 'o%27%27brien%40contoso\.com'
+            $user.Id | Should -Be 'obrien'
         }
 
         It 'faithfully parses Graph AND/OR grouping and preserves the exact filter on every page' {

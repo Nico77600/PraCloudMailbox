@@ -2,7 +2,7 @@
 
 - Repository: https://github.com/Nico77600/PraCloudMailbox
 - Default branch: `main`
-- Last full public history audit: revision `50a37fea271dbfeb50d00cc658fb603827218a9a` (2026-11-30), made for release 2.2.2; refreshed at each release
+- Last full public history audit: revision `50d12f9855ae83004a2607ead550ab7722e3cdac` (2026-12-11), made for release 2.3.0; refreshed at each release
 - Assistant or automated-tool co-author trailers: none
 
 This declaration records the public commit-history provenance policy of the repository. It is not a cryptographic signature and does not make claims about how source code was authored.
