@@ -6,7 +6,7 @@ Highlights, in plain words:
 
 ### Added
 
-- **Exchange Online under the `AllSigned` execution policy.** `Exo.UseSubprocess` (default `$false`) runs every Exchange Online and Security & Compliance command of a run in one child PowerShell 7 process, and `Exo.ChildStart` (`Auto`, `Stdin` or `File`, default `Auto`) says how that child starts. Under `AllSigned`, `Auto` starts it from a temporary script file with `-ExecutionPolicy Bypass` for that process only, after the tool has checked the Microsoft signature of every file of the module. The certificate sign-in and the interactive sign-in both work in the child; Microsoft Graph stays in the process of the run.
+- **Exchange Online under the `AllSigned` execution policy.** `Exo.UseSubprocess` (default `$false`) runs every Exchange Online and Security & Compliance command of a run in one child PowerShell 7 process, and `Exo.ChildStart` (`Auto`, `Stdin` or `File`, default `Auto`) says how that child starts. Under `AllSigned`, `Auto` starts it with `-ExecutionPolicy Bypass` for that process only, after the tool has checked the Microsoft signature of every file of the module and noted its hash; the child checks the files again just before it imports the module. The script, the request and the token go through standard input, no script file is written, and the child answers with plain data. The certificate sign-in and the interactive sign-in both work in the child; Microsoft Graph stays in the process of the run.
 - **A clear refusal.** A policy set by Group Policy cannot be overridden by a child process: the run stops before anything is sent to Exchange Online, with a message and Next steps that say so. A refusal by the policy at an in-process sign-in names `Exo.UseSubprocess` as the next step.
 
 ### Changed

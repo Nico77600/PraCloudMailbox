@@ -26,37 +26,49 @@ BeforeAll {
     Initialize-PraFakeGraphModule
     $script:Tree = Join-Path ([IO.Path]::GetTempPath()) ('EXOCHILD-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
     $null = New-Item -ItemType Directory -Path $script:Tree -Force
-    $script:FakeModules = Join-Path $script:Tree 'fake'
-    $folder = Join-Path $script:FakeModules 'ExchangeOnlineManagement'
-    $null = New-Item -ItemType Directory -Path $folder -Force
-    # A stand-in ExchangeOnlineManagement: the sign-in defines the data commands in the global scope (as the real module does), the commands answer with values whose type the tests read.
-    [IO.File]::WriteAllText((Join-Path $folder 'ExchangeOnlineManagement.psm1'), @'
+    # The folders have a space and an apostrophe in their names: the module path, the manifest path and the module path of the child must stay whole.
+    $script:FakeModules = Join-Path $script:Tree "fake dir's"
+    $script:FakeText = @'
 $script:Connections = [System.Collections.Generic.List[object]]::new()
+function Write-FakeLog { param([string]$Text) if ($env:PCM_FAKE_EXO_LOG) { [IO.File]::AppendAllText($env:PCM_FAKE_EXO_LOG, $Text + "`n") } }
 function Get-ConnectionInformation { [CmdletBinding()] param() foreach ($item in $script:Connections) { $item } }
 function Connect-ExchangeOnline {
     [CmdletBinding()]
     param([string]$AppId, [string]$CertificateThumbprint, [string]$Organization, [switch]$ShowBanner, [switch]$DisableWAM, [string[]]$CommandName, [string]$UserPrincipalName)
     if ([string]$env:PCM_FAKE_EXO_CONNECT -eq 'refuse') { throw [System.Management.Automation.PSSecurityException]::new('SYNTHETIC refusal') }
-    [void]$script:Connections.Add([pscustomobject]@{ ConnectionId = [guid]::NewGuid().ToString(); TenantID = $Organization; AppId = $AppId; State = 'Connected' })
+    Write-FakeLog ('Connect-ExchangeOnline AppId=' + $AppId + ' DisableWAM=' + [bool]$DisableWAM + ' UPN=' + $UserPrincipalName)
+    [void]$script:Connections.Add([pscustomobject]@{ ConnectionId = [guid]::NewGuid().ToString(); TenantID = $Organization; AppId = $AppId; State = 'Connected'; Secret = 'must not cross' })
     Set-Item -Path Function:\global:Get-Recipient -Value {
         [CmdletBinding()] param([object]$Identity, [string]$Filter, [object]$ResultSize, [switch]$IncludeSoftDeletedRecipients)
-        if ([string]$Identity -eq 'missing') {
-            $exception = [System.Exception]::new('SYNTHETIC The operation could not be performed because object was not found.')
-            $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new($exception, '[Server=A,RequestId=B,TimeStamp=C] [FailureCategory=Cmdlet-ManagementObjectNotFoundException],Get-Recipient', [System.Management.Automation.ErrorCategory]::ObjectNotFound, $Identity))
-        }
+        $notFound = '[Server=A,RequestId=B,TimeStamp=C] [FailureCategory=Cmdlet-ManagementObjectNotFoundException],Get-Recipient'
+        if ([string]$Identity -eq 'missing') { $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([System.Exception]::new('SYNTHETIC The operation could not be performed because object was not found.'), $notFound, [System.Management.Automation.ErrorCategory]::ObjectNotFound, $Identity)); return }
+        if ([string]$Identity -eq 'hard') { $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new([System.Exception]::new('SYNTHETIC terminating'), 'HardError', [System.Management.Automation.ErrorCategory]::InvalidOperation, $null)) }
         if ([string]$Identity -eq 'warn') { Write-Warning 'SYNTHETIC warning of the module' }
         if ([string]$Identity -eq 'soft-error') { $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([System.Exception]::new('SYNTHETIC non-terminating'), 'SoftError', [System.Management.Automation.ErrorCategory]::NotSpecified, $null)); return }
-        if ($Filter -eq 'three') { foreach ($n in 1..3) { [pscustomobject]@{ Name = ('item' + $n); Number = $n } }; return }
-        [pscustomobject]@{ Identity = [string]$Identity; ExchangeGuid = [guid]'11111111-2222-3333-4444-555555555555'; IsShared = $true; Aliases = @('a', 'b'); Nested = [pscustomobject]@{ Name = 'inner'; Locations = @([pscustomobject]@{ ImmutableIdentity = 'x' }) }; Soft = [bool]$IncludeSoftDeletedRecipients }
+        if ([string]$Identity -eq 'partial') {
+            [pscustomobject]@{ Identity = 'partial-1'; Name = 'partial-1' }
+            $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([System.Exception]::new('SYNTHETIC one entry cannot be read'), 'PartialError', [System.Management.Automation.ErrorCategory]::NotSpecified, $null))
+            [pscustomobject]@{ Identity = 'partial-2'; Name = 'partial-2' }
+            return
+        }
+        if ($Filter -eq 'three') { foreach ($n in 1..3) { [pscustomobject]@{ Name = ('item' + $n); Identity = ('item' + $n) } }; return }
+        [pscustomobject]@{ Identity = [string]$Identity; Name = ('name:' + [string]$Identity); ExchangeGuid = [guid]'11111111-2222-3333-4444-555555555555'; Guid = [guid]'aaaaaaaa-2222-3333-4444-555555555555'
+            EmailAddresses = @('SMTP:a@x.test', 'smtp:b@x.test'); RecipientTypeDetails = [System.DayOfWeek]::Monday; WhenSoftDeleted = [datetime]::new(2026, 1, 2, 3, 4, 5, [DateTimeKind]::Utc)
+            ExternalDirectoryObjectId = $null; DisplayName = ('soft:' + [bool]$IncludeSoftDeletedRecipients); Secret = 'must not cross'; PrimarySmtpAddress = 'p@x.test' }
     }
     Set-Item -Path Function:\global:Get-Mailbox -Value {
         [CmdletBinding()] param([object]$Identity, [switch]$SoftDeletedMailbox)
-        if ([string]$Identity -eq 'die') { [Environment]::Exit(7) }
-        [pscustomobject]@{ Identity = [string]$Identity }
+        $text = [string]$Identity
+        if ($text -eq 'die') { [Environment]::Exit(7) }
+        if ($text -eq 'slow') { Start-Sleep -Seconds 60 }
+        if ($text -eq 'noguid') { [pscustomobject]@{ Identity = 'no guid here' }; return }
+        if ($text -eq 'huge') { [pscustomobject]@{ ExchangeGuid = [guid]::Empty; DisplayName = ('x' * 2097152) }; return }
+        if ($text -eq 'big') { foreach ($n in 1..3000) { [pscustomobject]@{ ExchangeGuid = [guid]::NewGuid(); Identity = ('mailbox' + $n); EmailAddresses = @(1..5 | ForEach-Object { 'smtp:' + ('a' * 100) + $_ + '@x.test' }) } }; return }
+        [pscustomobject]@{ Identity = $text; ExchangeGuid = [guid]'11111111-2222-3333-4444-555555555555' }
     }
     Set-Item -Path Function:\global:Set-Mailbox -Value {
         [CmdletBinding(SupportsShouldProcess)] param([object]$Identity, [object]$GrantSendOnBehalfTo, [object]$HiddenFromAddressListsEnabled, [object]$ExchangeGuid, [object]$Number, [string[]]$Names)
-        [pscustomobject]@{ GrantType = [string]$GrantSendOnBehalfTo.GetType().Name; GrantAdd = [string]$GrantSendOnBehalfTo['Add']; HiddenType = [string]$HiddenFromAddressListsEnabled.GetType().Name; GuidType = [string]$ExchangeGuid.GetType().Name; GuidValue = [string]$ExchangeGuid; NumberType = [string]$Number.GetType().Name; Names = @($Names); ConfirmPreference = [string]$ConfirmPreference; WhatIf = [bool]$WhatIfPreference }
+        Write-FakeLog ('Set-Mailbox GrantType=' + $GrantSendOnBehalfTo.GetType().Name + ' GrantAdd=' + $GrantSendOnBehalfTo['Add'] + ' HiddenType=' + $HiddenFromAddressListsEnabled.GetType().Name + ' GuidType=' + $ExchangeGuid.GetType().Name + ' GuidValue=' + $ExchangeGuid + ' NumberType=' + $Number.GetType().Name + ' Names=' + (@($Names) -join ',') + ' ConfirmPreference=' + $ConfirmPreference)
     }
 }
 function Connect-IPPSSession {
@@ -64,19 +76,33 @@ function Connect-IPPSSession {
     param([string]$AppId, [string]$CertificateThumbprint, [string]$Organization, [switch]$ShowBanner, [switch]$EnableSearchOnlySession, [string[]]$CommandName, [string]$UserPrincipalName)
     if ([string]$env:PCM_FAKE_EXO_CONNECT -eq 'refuse') { throw [System.Management.Automation.PSSecurityException]::new('SYNTHETIC refusal') }
     [void]$script:Connections.Add([pscustomobject]@{ ConnectionId = [guid]::NewGuid().ToString(); TenantID = $Organization; AppId = $AppId; State = 'Connected' })
-    Set-Item -Path Function:\global:Get-CaseHoldPolicy -Value { [CmdletBinding()] param([object]$Identity, [object]$Case) [pscustomobject]@{ Name = [string]$Identity; CaseId = 'case'; Mode = 'Enforce'; Guid = [guid]::Empty; ExchangeLocation = @() } }
+    Set-Item -Path Function:\global:Get-CaseHoldPolicy -Value {
+        [CmdletBinding()] param([object]$Identity, [object]$Case)
+        if ([string]$Identity -eq 'nopolicy') { [pscustomobject]@{ Name = 'nopolicy'; Mode = 'Enforce' }; return }
+        [pscustomobject]@{ Name = [string]$Identity; CaseId = 'case'; Mode = 'Enforce'; Guid = [guid]'bbbbbbbb-2222-3333-4444-555555555555'; ExchangeLocation = @([pscustomobject]@{ ImmutableIdentity = 'loc-1'; Name = 'Location One' }) }
+    }
 }
 function Disconnect-ExchangeOnline {
     [CmdletBinding(SupportsShouldProcess)]
     param([string]$ConnectionId)
     $null = $script:Connections.RemoveAll([Predicate[object]]{ param($c) $c.ConnectionId -eq $ConnectionId })
 }
-function Get-EXORecipient { [CmdletBinding()] param([string]$Filter, [object]$ResultSize, [string[]]$Properties) [pscustomobject]@{ Name = 'exo'; Filter = $Filter } }
-function Get-EXOMailbox { [CmdletBinding()] param([string]$Filter, [object]$ResultSize, [string[]]$Properties) [pscustomobject]@{ Name = 'exo-mailbox' } }
+function Get-EXORecipient { [CmdletBinding()] param([string]$Filter, [object]$ResultSize, [string[]]$Properties) [pscustomobject]@{ Name = 'exo'; ExternalDirectoryObjectId = 'e1'; RecipientTypeDetails = 'UserMailbox' } }
+function Get-EXOMailbox { [CmdletBinding()] param([string]$Filter, [object]$ResultSize, [string[]]$Properties) [pscustomobject]@{ ExternalDirectoryObjectId = 'e1'; InPlaceHolds = @('h1'); LitigationHoldEnabled = $false; MailboxLocations = @('1;a;b') } }
 Export-ModuleMember -Function Get-ConnectionInformation, Connect-ExchangeOnline, Connect-IPPSSession, Disconnect-ExchangeOnline, Get-EXORecipient, Get-EXOMailbox
-'@)
-    [IO.File]::WriteAllText((Join-Path $folder 'ExchangeOnlineManagement.psd1'), "@{ RootModule = 'ExchangeOnlineManagement.psm1'; ModuleVersion = '99.0.0'; GUID = '5b0c9f3e-6a54-4a52-9a7b-1f7a5a6c9d02'; FunctionsToExport = '*' }")
-    $script:Module = [pscustomobject]@{ Name = 'ExchangeOnlineManagement'; ManifestPath = (Join-Path $folder 'ExchangeOnlineManagement.psd1'); ModuleBase = $folder; Version = '99.0.0'; MinimumVersion = '3.10.1' }
+'@
+    $script:NewFakeModule = {
+        param([string]$Root, [string]$GuidText = '5b0c9f3e-6a54-4a52-9a7b-1f7a5a6c9d02')
+        $folder = Join-Path $Root 'ExchangeOnlineManagement'
+        $null = New-Item -ItemType Directory -Path $folder -Force
+        [IO.File]::WriteAllText((Join-Path $folder 'ExchangeOnlineManagement.psm1'), $script:FakeText)
+        [IO.File]::WriteAllText((Join-Path $folder 'ExchangeOnlineManagement.psd1'), "@{ RootModule = 'ExchangeOnlineManagement.psm1'; ModuleVersion = '99.0.0'; GUID = '$GuidText'; FunctionsToExport = '*' }")
+        $hashes = InModuleScope PRA.Cloud -Parameters @{ Base = $folder } { param($Base) Get-PcmModuleFileHash -ModuleBase $Base }
+        $record = [pscustomobject]@{ Name = 'ExchangeOnlineManagement'; ManifestPath = (Join-Path $folder 'ExchangeOnlineManagement.psd1'); ModuleBase = $folder; Version = '99.0.0'; MinimumVersion = '3.10.1' }
+        $record | Add-Member -NotePropertyName FileHashes -NotePropertyValue $hashes
+        $record
+    }
+    $script:Module = & $script:NewFakeModule $script:FakeModules
     $script:OriginalModulePath = $env:PSModulePath
 
     function script:New-ChildContext {
@@ -99,6 +125,7 @@ AfterAll {
     Remove-PcmTestPackage $script:Root
     Restore-PcmGlobalState $script:GlobalBefore
 }
+
 
 Describe 'Release 2.4.0 - Exo.UseSubprocess and Exo.ChildStart in the configuration (production Common module)' -Tag 'Release240A' {
     BeforeAll {
@@ -227,7 +254,7 @@ Describe 'Release 2.4.0 - the execution policy that applies, the refusal that it
         InModuleScope PRA.Cloud -Parameters @{ Effective = $Effective; Detail = $Detail } { param($Effective, $Detail) Test-PcmExoPolicyRefusal -Policy ([pscustomobject]@{ Effective = $Effective; Source = 'LocalMachine'; Enforced = $false }) -Detail $Detail } | Should -Be $Expect
     }
     It 'ends every refusal text with the original error and names the policy in force, never AllSigned when it is another one (<Mode>, <Effective>, <Source>)' -ForEach @(
-        @{ Mode = 'File'; Effective = 'AllSigned'; Source = 'CurrentUser'; Like = '*even in a child process started from a script file with -ExecutionPolicy Bypass*MachinePolicy and UserPolicy come first*Error: System.Management.Automation.PSSecurityException, UnauthorizedAccess,*'; Steps = 2 }
+        @{ Mode = 'File'; Effective = 'AllSigned'; Source = 'CurrentUser'; Like = '*even in a child process started with -ExecutionPolicy Bypass*MachinePolicy and UserPolicy come first*Error: System.Management.Automation.PSSecurityException, UnauthorizedAccess,*'; Steps = 2 }
         @{ Mode = 'Stdin'; Effective = 'AllSigned'; Source = 'CurrentUser'; Like = '*in the child process started from its standard input (ExchangeOnlineManagement writes an unsigned temporary module when it connects)*Exo.ChildStart = Stdin cannot work*Error: System.Management.Automation.PSSecurityException, UnauthorizedAccess,*'; Steps = 2 }
         @{ Mode = 'InProcess'; Effective = 'AllSigned'; Source = 'LocalMachine'; Like = '*in this PowerShell process (ExchangeOnlineManagement writes an unsigned temporary module when it connects)*Error: System.Management.Automation.PSSecurityException, UnauthorizedAccess,*'; Steps = 2 }
         @{ Mode = 'InProcess'; Effective = 'AllSigned'; Source = 'MachinePolicy'; Like = '*is set by Group Policy (MachinePolicy)*cannot override a Group Policy*Error: System.Management.Automation.PSSecurityException, UnauthorizedAccess,*'; Steps = 2 }
@@ -286,40 +313,21 @@ Describe 'Release 2.4.0 - the execution policy that applies, the refusal that it
     }
 }
 
-Describe 'Release 2.4.0 - the arguments, the line and the private folder of the child (production Cloud module)' -Tag 'Release240C' {
-    It 'starts from the standard input without any execution policy parameter, and from the file with -ExecutionPolicy Bypass for that process only' {
+
+Describe 'Release 2.4.0 - the arguments, the line, the pipe and the hashes of the module of the child (production Cloud module)' -Tag 'Release240C' {
+    It 'starts from the standard input in both modes, with -ExecutionPolicy Bypass for that process only in File mode, and without -NonInteractive for an interactive sign-in' {
         $arguments = InModuleScope PRA.Cloud {
-            [pscustomobject]@{ Stdin = @(Get-PcmExoChildArgumentList -Mode Stdin); File = @(Get-PcmExoChildArgumentList -Mode File -ScriptPath 'C:\Temp\pcmexo_1\child.ps1'); Lower = @(Get-PcmExoChildArgumentList -Mode stdin) }
+            [pscustomobject]@{ Stdin = @(Get-PcmExoChildArgumentList -Mode Stdin); File = @(Get-PcmExoChildArgumentList -Mode File); Lower = @(Get-PcmExoChildArgumentList -Mode stdin)
+                StdinInteractive = @(Get-PcmExoChildArgumentList -Mode Stdin -Interactive); FileInteractive = @(Get-PcmExoChildArgumentList -Mode File -Interactive) }
         }
         ($arguments.Stdin -join ' ') | Should -BeExactly '-NoLogo -NoProfile -NonInteractive -Command -'
-        $arguments.Stdin | Should -Not -Contain '-ExecutionPolicy'
-        $arguments.Stdin | Should -Not -Contain 'Bypass'
-        ($arguments.File -join ' ') | Should -BeExactly '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\Temp\pcmexo_1\child.ps1'
+        ($arguments.File -join ' ') | Should -BeExactly '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command -'
         ($arguments.Lower -join ' ') | Should -BeExactly ($arguments.Stdin -join ' ')
-        { InModuleScope PRA.Cloud { Get-PcmExoChildArgumentList -Mode File } } | Should -Throw '*script file*missing*'
-    }
-    It 'keeps a script path with spaces and apostrophes as ONE argument all the way to the child process (<Name>)' -ForEach @(
-        @{ Name = 'spaces'; Folder = 'a folder with spaces' }
-        @{ Name = 'apostrophe'; Folder = "o'brien" }
-        @{ Name = 'spaces and apostrophes'; Folder = "it's a 'quoted' folder" }
-        @{ Name = 'accent'; Folder = 'dossier d''été' }) {
-        $folder = Join-Path $script:Tree ($Folder + '-' + [guid]::NewGuid().ToString('N').Substring(0, 4))
-        $null = New-Item -ItemType Directory -Path $folder -Force
-        $script = Join-Path $folder 'echo.ps1'
-        [IO.File]::WriteAllText($script, "[Console]::OutputEncoding = [Text.UTF8Encoding]::new(`$false); [Console]::Out.Write(`$PSCommandPath)", (New-Object Text.UTF8Encoding($true)))
-        $arguments = InModuleScope PRA.Cloud -Parameters @{ Script = $script } { param($Script) , @(Get-PcmExoChildArgumentList -Mode File -ScriptPath $Script) }
-        $info = New-Object Diagnostics.ProcessStartInfo
-        $info.FileName = Join-Path $PSHOME 'pwsh.exe'
-        foreach ($argument in $arguments) { $info.ArgumentList.Add($argument) }
-        $info.UseShellExecute = $false; $info.CreateNoWindow = $true; $info.RedirectStandardOutput = $true; $info.RedirectStandardError = $true
-        $info.StandardOutputEncoding = New-Object Text.UTF8Encoding($false)
-        $process = [Diagnostics.Process]::Start($info)
-        try {
-            $out = $process.StandardOutput.ReadToEndAsync(); $err = $process.StandardError.ReadToEndAsync()
-            $process.WaitForExit(120000) | Should -BeTrue
-            $out.Result | Should -BeExactly $script -Because $err.Result
-        }
-        finally { $process.Dispose() }
+        $arguments.Stdin | Should -Not -Contain 'Bypass'
+        $arguments.Stdin | Should -Not -Contain '-File'
+        $arguments.File | Should -Not -Contain '-File'
+        ($arguments.StdinInteractive -join ' ') | Should -BeExactly '-NoLogo -NoProfile -Command -'
+        ($arguments.FileInteractive -join ' ') | Should -BeExactly '-NoLogo -NoProfile -ExecutionPolicy Bypass -Command -'
     }
     It 'writes the line of the standard input as one line that decodes and runs the script, whatever it holds' {
         $line = InModuleScope PRA.Cloud { Get-PcmExoChildStdinLine -Child "Write-Output 'o''brien é'`n# line two" }
@@ -329,7 +337,7 @@ Describe 'Release 2.4.0 - the arguments, the line and the private folder of the 
         $encoded = [regex]::Match($line, "FromBase64String\('([A-Za-z0-9+/=]+)'\)").Groups[1].Value
         [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encoded)) | Should -BeExactly "Write-Output 'o''brien é'`n# line two"
     }
-    It 'gives the script of the child no script that is not its own: the request holds the checked module path, the pipe, the token and the closed list of commands' {
+    It 'gives the script of the child nothing that is not its own: the request holds the checked module path, the hashes of its files, the pipe, the token and the closed list of commands, and nothing is written to disk' {
         $text = InModuleScope PRA.Cloud -Parameters @{ Module = $script:Module } {
             param($Module)
             Get-PcmExoChildScript -Pipe ('pcmexo_' + ('a' * 32)) -Token ('b' * 64) -Module $Module
@@ -338,68 +346,95 @@ Describe 'Release 2.4.0 - the arguments, the line and the private folder of the 
         $request = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encoded)) | ConvertFrom-Json
         $request.Protocol | Should -Be 1
         $request.ExoManifest | Should -BeExactly $script:Module.ManifestPath
+        $request.ExoBase | Should -BeExactly $script:Module.ModuleBase
         $request.ExoMinVersion | Should -BeExactly '3.10.1'
         $request.Pipe | Should -Match '^pcmexo_[a-f0-9]{32}$'
+        @($request.Files.PSObject.Properties.Name).Count | Should -Be 2
+        @($request.Files.PSObject.Properties.Name) | Should -Contain 'ExchangeOnlineManagement.psm1'
+        $request.Files.'ExchangeOnlineManagement.psm1' | Should -Match '^[0-9A-F]{64}$'
         @($request.Allowed) | Should -Contain 'Get-Recipient'
         @($request.Allowed) | Should -Contain 'Connect-IPPSSession'
         @($request.Allowed) | Should -Not -Contain 'Connect-MgGraph'
-        @($request.Allowed) | Should -Not -Contain 'Invoke-MgGraphRequest'
         @($request.Allowed) | Should -Not -Contain 'Invoke-Expression'
         $text | Should -Match 'function Test-PcmExoSecurityError'
         $text | Should -Match 'function Get-PcmExoErrorDetail'
         $text | Should -Not -Match '__[A-Z]+__'
+        $text | Should -Match '\$PSModuleAutoLoadingPreference = ''None'''
     }
-    It 'makes a new private folder for the script file, owned by the account of the run, with a fresh name, and deletes it' {
-        $result = InModuleScope PRA.Cloud -Parameters @{ Module = $script:Module } {
-            param($Module)
-            $launch = Start-PcmExoChildProcess -Mode File -Child 'Start-Sleep -Seconds 1; exit 0' -Context @{}
+    It 'hashes every file of a module folder when the tool checks it, and refuses a link to another place in it (<Case>)' -ForEach @(@{ Case = 'plain folder'; Link = $false }, @{ Case = 'junction'; Link = $true }) {
+        $base = Join-Path $script:Tree ('hash-' + [guid]::NewGuid().ToString('N').Substring(0, 6))
+        $null = New-Item -ItemType Directory -Path (Join-Path $base 'sub dir') -Force
+        [IO.File]::WriteAllText((Join-Path $base 'a.psm1'), 'one')
+        [IO.File]::WriteAllText((Join-Path $base 'sub dir\b.dll'), 'two')
+        if ($Link) { $target = Join-Path $script:Tree ('target-' + [guid]::NewGuid().ToString('N').Substring(0, 6)); $null = New-Item -ItemType Directory -Path $target; $null = New-Item -ItemType Junction -Path (Join-Path $base 'link') -Target $target }
+        $answer = InModuleScope PRA.Cloud -Parameters @{ Base = $base } { param($Base) Get-PcmModuleFileHash -ModuleBase $Base }
+        if ($Link) { $answer.Ok | Should -BeFalse; @($answer.Problems)[0] | Should -BeLike 'link*reparse point*' }
+        else {
+            $answer.Ok | Should -BeTrue
+            @($answer.Files.Keys | Sort-Object) | Should -Be @('a.psm1', 'sub dir\b.dll')
+            $answer.Files['a.psm1'] | Should -BeExactly ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes('one'))))
+            @($answer.Reparse).Count | Should -Be 0
+        }
+    }
+    It 'has a pipe for the current user alone, the first of its name, with buffers' {
+        $outcome = InModuleScope PRA.Cloud {
+            $name = 'pcmexo_' + [guid]::NewGuid().ToString('N')
+            $pipe = New-PcmExoPipe -Name $name
             try {
-                $owner = ([IO.FileSystemAclExtensions]::GetAccessControl((New-Object IO.DirectoryInfo $launch.Folder))).GetOwner([Security.Principal.SecurityIdentifier]).Value
-                $protected = ([IO.FileSystemAclExtensions]::GetAccessControl((New-Object IO.DirectoryInfo $launch.Folder))).AreAccessRulesProtected
-                [pscustomobject]@{ Folder = $launch.Folder; Exists = [IO.Directory]::Exists($launch.Folder); File = [IO.File]::Exists((Join-Path $launch.Folder 'child.ps1')); Owner = $owner; Protected = $protected; Leaf = (Split-Path $launch.Folder -Leaf); Parent = (Split-Path $launch.Folder -Parent) }
+                $rules = @([IO.Pipes.PipesAclExtensions]::GetAccessControl($pipe).GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier]))
+                $second = try { New-PcmExoPipe -Name $name; 'created' } catch { $_.Exception.GetType().Name }
+                [pscustomobject]@{ Sids = @($rules | ForEach-Object { [string]$_.IdentityReference.Value }); Types = @($rules | ForEach-Object { [string]$_.AccessControlType }); Second = $second }
             }
-            finally {
-                if (-not $launch.Process.WaitForExit(30000)) { $launch.Process.Kill($true) }
-                $launch.Process.Dispose()
-                Remove-PcmExoChildFolder -Path $launch.Folder -Context @{}
-            }
+            finally { $pipe.Dispose() }
         }
-        $result.Exists | Should -BeTrue
-        $result.File | Should -BeTrue
-        $result.Owner | Should -BeExactly ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
-        $result.Protected | Should -BeTrue
-        $result.Leaf | Should -Match '^pcmexo_[a-f0-9]{32}$'
-        $result.Parent | Should -BeExactly ([IO.Path]::GetTempPath().TrimEnd('\'))
-        [IO.Directory]::Exists($result.Folder) | Should -BeFalse
+        @($outcome.Sids) | Should -Be @([Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
+        @($outcome.Types) | Should -Be @('Allow')
+        $outcome.Second | Should -Not -BeExactly 'created' -Because 'a second server of the same name is refused'
     }
-    It 'refuses a folder that already exists, never uses it and never deletes it' {
-        $existing = Join-Path $script:Tree ('pcmexo_' + [guid]::NewGuid().ToString('N'))
-        $null = New-Item -ItemType Directory -Path $existing -Force
-        [IO.File]::WriteAllText((Join-Path $existing 'keep.txt'), 'keep')
-        $global:PcmChildFolder = $existing
+    It 'refuses a client that is not the child process that was started, before it can say anything (hostile pipe client)' {
+        $channel = [hashtable]::Synchronized(@{ Name = ''; Stop = $false })
+        $global:PcmHostile = $channel
+        $hostile = [powershell]::Create()
+        $null = $hostile.AddScript({
+                param($Channel)
+                $until = [DateTime]::UtcNow.AddSeconds(60)
+                while (-not $Channel.Name -and [DateTime]::UtcNow -lt $until) { Start-Sleep -Milliseconds 50 }
+                if (-not $Channel.Name) { return 'no pipe' }
+                $client = [IO.Pipes.NamedPipeClientStream]::new('.', $Channel.Name, [IO.Pipes.PipeDirection]::InOut, [IO.Pipes.PipeOptions]::CurrentUserOnly)
+                try {
+                    $client.Connect(20000)
+                    $writer = [IO.StreamWriter]::new($client, [Text.UTF8Encoding]::new($false)); $writer.AutoFlush = $true
+                    $writer.WriteLine('{"Protocol":1,"Token":"guess","Type":"Started","ProcessId":1}')
+                    Start-Sleep -Seconds 2
+                    return 'connected'
+                }
+                finally { $client.Dispose() }
+            }).AddArgument($channel)
+        $handle = $hostile.BeginInvoke()
+        $sleeper = $null
         try {
-            $message = InModuleScope PRA.Cloud {
-                Mock Get-PcmExoChildFolderPath { $global:PcmChildFolder }
-                try { Start-PcmExoChildProcess -Mode File -Child 'exit 0' -Context @{}; '' } catch { $_.Exception.Message }
+            $sleeper = [Diagnostics.Process]::Start([Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'), @('-NoLogo', '-NoProfile', '-Command', 'Start-Sleep -Seconds 120')))
+            $answer = InModuleScope PRA.Cloud -Parameters @{ Module = $script:Module; Sleeper = $sleeper } {
+                param($Module, $Sleeper)
+                $global:PcmSleeper = $Sleeper
+                Mock New-PcmExoPipe { $pipe = [IO.Pipes.NamedPipeServerStreamAcl]::Create($Name, [IO.Pipes.PipeDirection]::InOut, 1, [IO.Pipes.PipeTransmissionMode]::Byte, ([IO.Pipes.PipeOptions]::Asynchronous -bor [IO.Pipes.PipeOptions]::FirstPipeInstance), 65536, 65536, $null); $global:PcmHostile.Name = $Name; $pipe }
+                Mock Start-PcmExoChildProcess { [pscustomobject]@{ Process = $global:PcmSleeper; Out = [Threading.Tasks.Task]::FromResult(''); Err = [Threading.Tasks.Task]::FromResult('') } }
+                $session = @{ Mode = ''; Token = ''; Pipe = $null; Reader = $null; Writer = $null; Process = $null; Out = $null; Err = $null; Interactive = $false }
+                try { Start-PcmExoChildAttempt -Session $session -Mode Stdin -Module $Module } finally { Remove-Variable -Name PcmSleeper -Scope Global -ErrorAction SilentlyContinue }
             }
+            $answer.Ok | Should -BeFalse
+            $answer.Started | Should -BeFalse
+            $answer.Failure | Should -BeLike '*is not the child process that was started*'
         }
-        finally { Remove-Variable -Name PcmChildFolder -Scope Global -ErrorAction SilentlyContinue }
-        $message | Should -BeLike '*already exists. This run did not create it, so it is not used. Delete it, then run the same command again: Remove-Item -LiteralPath*'
-        [IO.File]::Exists((Join-Path $existing 'keep.txt')) | Should -BeTrue
-    }
-    It 'reports a folder that cannot be deleted as one detail line of the log, never as an error' {
-        $context = New-ChildContext -Name 'del'
-        $folder = Join-Path $script:Tree ('pcmexo_' + [guid]::NewGuid().ToString('N'))
-        $null = New-Item -ItemType Directory -Path $folder -Force
-        $lock = [IO.File]::Open((Join-Path $folder 'locked.txt'), [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::None)
-        try { InModuleScope PRA.Cloud -Parameters @{ Folder = $folder; Context = $context } { param($Folder, $Context) { Remove-PcmExoChildFolder -Path $Folder -Context $Context } | Should -Not -Throw } }
-        finally { $lock.Dispose(); Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue }
-        Read-ChildLog $context | Should -Match '\[DETAIL\] The temporary folder of the Exchange Online child process was not deleted \(\w+\)\. Delete it when no program uses it: Remove-Item -LiteralPath'
+        finally {
+            if ($null -ne $sleeper) { try { if (-not $sleeper.HasExited) { $sleeper.Kill() }; $sleeper.Dispose() } catch { $null = $_ } }
+            $hostile.Dispose(); Remove-Variable -Name PcmHostile -Scope Global -ErrorAction SilentlyContinue
+        }
     }
 }
 
-Describe 'Release 2.4.0 - the stand-in functions, the error and the answer of the child (production Cloud module, no process)' -Tag 'Release240D' {
-    It 'builds a function with the parameters of the command by name, alias and position, switches as switches, and nothing that the child could use to inject text' {
+Describe 'Release 2.4.0 - the stand-in functions, the plain answers and the errors of the child (production Cloud module, no process)' -Tag 'Release240D' {
+    It 'builds a function with the parameters of the command by name, alias and position (a switch stays a switch), and nothing that the child could use to inject text, or that a common parameter owns' {
         $text = InModuleScope PRA.Cloud {
             $meta = @(
                 @{ N = 'Identity'; S = $false; A = @('Id', 'Name'); P = 0 }
@@ -410,7 +445,7 @@ Describe 'Release 2.4.0 - the stand-in functions, the error and the answer of th
                 @{ N = 'Verbose'; S = $true; A = @(); P = -1 }
                 @{ N = 'bad name'; S = $false; A = @(); P = -1 }
                 @{ N = 'X$(calc)'; S = $false; A = @(); P = -1 }
-                @{ N = 'Dup'; S = $false; A = @('identity', 'Fine'); P = -1 })
+                @{ N = 'Dup'; S = $false; A = @('identity', 'Fine', 'ea', 'WV', 'cf'); P = -1 })
             ConvertTo-PcmExoProxyText -Name 'Get-Mailbox' -Parameter $meta
         }
         $errors = $null
@@ -425,11 +460,54 @@ Describe 'Release 2.4.0 - the stand-in functions, the error and the answer of th
         $text | Should -Match "\[Parameter\(\)\]\[Alias\('Fine'\)\]\[object\]\`$Dup"
         $text | Should -Match "Invoke-PcmExoForward -Command 'Get-Mailbox' -Parameters"
         $text | Should -Not -Match 'calc'
+        $text | Should -Match 'ThrowTerminatingError\(\$pcmAnswer\.Error\)'
     }
     It 'builds a plain CmdletBinding when the command has no ShouldProcess, and refuses a name that is not a command name' {
         $text = InModuleScope PRA.Cloud { ConvertTo-PcmExoProxyText -Name 'Get-Recipient' -Parameter @(@{ N = 'Filter'; S = $false; A = @(); P = -1 }) }
         $text | Should -Match '^\[CmdletBinding\(\)\]'
         { InModuleScope PRA.Cloud { ConvertTo-PcmExoProxyText -Name "Get-X'; calc; '" -Parameter @() } } | Should -Throw '*is not the name of an Exchange Online command*'
+    }
+    It 'names the properties that each command returns, with the ones that it must have, and returns nothing for a command that is not listed (<Command>)' -ForEach @(
+        @{ Command = 'Get-EXORecipient'; Has = @('ExternalDirectoryObjectId', 'ExchangeGuid', 'CustomAttribute15', 'PrimarySmtpAddress'); Need = @('ExternalDirectoryObjectId', 'RecipientTypeDetails') }
+        @{ Command = 'Get-EXOMailbox'; Has = @('InPlaceHolds', 'LitigationHoldEnabled', 'MailboxLocations'); Need = @('ExternalDirectoryObjectId', 'InPlaceHolds', 'LitigationHoldEnabled', 'MailboxLocations') }
+        @{ Command = 'Get-Mailbox'; Has = @('InPlaceHolds', 'IsInactiveMailbox', 'ResourceCapacity', 'ModerationEnabled', 'BypassModerationFromSendersOrMembers', 'CustomAttribute3'); Need = @('ExchangeGuid') }
+        @{ Command = 'get-calendarprocessing'; Has = @('AutomateProcessing', 'BookInPolicy', 'ResourceDelegates'); Need = @() }
+        @{ Command = 'Get-MailboxCalendarConfiguration'; Has = @('WorkDays', 'WorkingHoursTimeZone'); Need = @() }
+        @{ Command = 'Get-User'; Has = @('IsDirSynced', 'Office', 'Notes'); Need = @('ExternalDirectoryObjectId') }
+        @{ Command = 'Get-CaseHoldPolicy'; Has = @('ExchangeLocation', 'CaseId', 'Mode'); Need = @('Name', 'Guid') }
+        @{ Command = 'Get-ConnectionInformation'; Has = @('ConnectionId', 'TenantID', 'AppId'); Need = @('ConnectionId') }
+        @{ Command = 'Set-Mailbox'; Has = $null; Need = $null }
+        @{ Command = 'Connect-ExchangeOnline'; Has = $null; Need = $null }) {
+        $spec = InModuleScope PRA.Cloud -Parameters @{ Command = $Command } { param($Command) Get-PcmExoProjection -Command $Command -Context @{ Config = @{ Retention = @{ TagAttribute = 'MyTag' } } } }
+        if ($null -eq $Has) { $spec | Should -BeNullOrEmpty; return }
+        foreach ($name in $Has) { @($spec.Names) | Should -Contain $name }
+        @($spec.Required) | Should -Be @($Need)
+        @($spec.Names).Count | Should -Be @($spec.Names | Select-Object -Unique).Count
+    }
+    It 'adds the tag attribute of the configuration to the recipient reads, whatever its name' {
+        $spec = InModuleScope PRA.Cloud { Get-PcmExoProjection -Command 'Get-Recipient' -Context @{ Config = @{ Retention = @{ TagAttribute = 'ExtensionCustomAttribute2' } } } }
+        @($spec.Names) | Should -Contain 'ExtensionCustomAttribute2'
+    }
+    It 'reads plain data in the form that the call sites read: dates as dates, a bag as an object that keeps its text, lists as lists, and null as null' {
+        $json = '{"A":"text","B":true,"C":5,"D":null,"E":["x","y"],"F":[],"G":{"@t":"datetime","v":"2026-01-02T03:04:05.0000000Z"},"H":{"@t":"datetimeoffset","v":"2026-01-02T03:04:05.0000000+01:00"},"I":{"@t":"timespan","v":"08:30:00"},"J":[{"@t":"bag","ts":"Location One","p":{"ImmutableIdentity":"loc-1","Name":"Location One"}}]}'
+        $answer = InModuleScope PRA.Cloud -Parameters @{ Json = $json } { param($Json) ConvertFrom-PcmExoPlain ($Json | ConvertFrom-PcmJson) }
+        $answer.A | Should -BeExactly 'text'
+        $answer.B | Should -BeTrue
+        $answer.C | Should -Be 5
+        $answer.D | Should -BeNullOrEmpty
+        $answer.PSObject.Properties['D'] | Should -Not -BeNullOrEmpty
+        @($answer.E) | Should -Be @('x', 'y')
+        @($answer.F).Count | Should -Be 0
+        $answer.PSObject.Properties['F'] | Should -Not -BeNullOrEmpty
+        $answer.G | Should -BeOfType [datetime]
+        $answer.G.ToUniversalTime().Hour | Should -Be 3
+        $answer.H | Should -BeOfType [datetimeoffset]
+        $answer.H.Offset.TotalHours | Should -Be 1
+        $answer.I | Should -BeOfType [timespan]
+        $answer.I.ToString('c') | Should -BeExactly '08:30:00'
+        @($answer.J).Count | Should -Be 1
+        $answer.J[0].ImmutableIdentity | Should -BeExactly 'loc-1'
+        [string]$answer.J[0] | Should -BeExactly 'Location One'
     }
     It 'rebuilds the error of the child with the same identifier and category, and the type names that the recipient tests read, in any language of the message (<Message>)' -ForEach @(
         @{ Message = 'The operation could not be performed because object was not found.' }
@@ -463,7 +541,7 @@ Describe 'Release 2.4.0 - the stand-in functions, the error and the answer of th
         $outcome.BareCategory | Should -BeExactly 'NotSpecified'
         $outcome.BareId | Should -Not -BeNullOrEmpty
     }
-    It 'applies the error action of the caller itself: Stop when nothing is asked, silent for SilentlyContinue and Ignore, written for Continue (<Asked>)' -ForEach @(
+    It 'reads the error action of the caller: Stop when nothing is asked, silent for SilentlyContinue and Ignore, written for Continue (<Asked>)' -ForEach @(
         @{ Asked = $null; Expect = 'Stop' }, @{ Asked = 'Stop'; Expect = 'Stop' }, @{ Asked = 'stop'; Expect = 'Stop' }, @{ Asked = 'SilentlyContinue'; Expect = 'Silent' }, @{ Asked = 'silentlycontinue'; Expect = 'Silent' }
         @{ Asked = 'Ignore'; Expect = 'Silent' }, @{ Asked = 'Continue'; Expect = 'Continue' }, @{ Asked = 'INQUIRE'; Expect = 'Continue' }, @{ Asked = 'Break'; Expect = 'Stop' }) {
         InModuleScope PRA.Cloud -Parameters @{ Asked = $Asked } { param($Asked) Resolve-PcmExoErrorAction -Requested $Asked } | Should -BeExactly $Expect
@@ -491,46 +569,53 @@ Describe 'Release 2.4.0 - the stand-in functions, the error and the answer of th
         if ($Empty) { $answer.Answer.Error | Should -BeNullOrEmpty; @($answer.Answer.Output).Count | Should -Be 0 }
         else { $answer.Answer.Error.FullyQualifiedErrorId | Should -BeExactly 'ExchangeOnlineChildNotRunning' }
     }
-    It 'reads a pipe answer with the protocol and the token of this start, and refuses another one (<Case>)' -ForEach @(
+    It 'reads a pipe answer with the protocol and the token of this start, and refuses another one or one that is too long (<Case>)' -ForEach @(
         @{ Case = 'right token'; Line = '{"Protocol":1,"Token":"tok","Type":"Result","Id":1}'; Status = 'Done' }
         @{ Case = 'token in another letter case'; Line = '{"Protocol":1,"Token":"TOK","Type":"Result","Id":1}'; Status = 'Done' }
         @{ Case = 'wrong token'; Line = '{"Protocol":1,"Token":"other","Type":"Result","Id":1}'; Status = 'Invalid' }
         @{ Case = 'no token'; Line = '{"Protocol":1,"Type":"Result","Id":1}'; Status = 'Invalid' }
         @{ Case = 'wrong protocol'; Line = '{"Protocol":2,"Token":"tok","Type":"Result","Id":1}'; Status = 'Invalid' }
-        @{ Case = 'not JSON'; Line = 'banner of a module'; Status = 'Invalid' }) {
+        @{ Case = 'not JSON'; Line = 'banner of a module'; Status = 'Invalid' }
+        @{ Case = 'a line over the limit'; Line = ('{"Protocol":1,"Token":"tok","Type":"Result","Id":1,"Pad":"' + ('x' * 300000) + '"}'); Status = 'Invalid' }) {
         $status = InModuleScope PRA.Cloud -Parameters @{ Line = $Line } {
             param($Line)
+            $script:ExoMessageLimit = 100000
             $pipeName = 'pcmexo_' + [guid]::NewGuid().ToString('N')
-            $server = [IO.Pipes.NamedPipeServerStream]::new($pipeName, [IO.Pipes.PipeDirection]::InOut, 1, [IO.Pipes.PipeTransmissionMode]::Byte, ([IO.Pipes.PipeOptions]::Asynchronous -bor [IO.Pipes.PipeOptions]::CurrentUserOnly), 65536, 65536)
+            $server = New-PcmExoPipe -Name $pipeName
             $client = [IO.Pipes.NamedPipeClientStream]::new('.', $pipeName, [IO.Pipes.PipeDirection]::InOut, [IO.Pipes.PipeOptions]::CurrentUserOnly)
             try {
                 $client.Connect(10000); $server.WaitForConnection()
                 $writer = [IO.StreamWriter]::new($client, (New-Object Text.UTF8Encoding($false))); $writer.AutoFlush = $true; $writer.NewLine = "`n"
-                $writer.WriteLine($Line)
+                $sent = $writer.WriteLineAsync($Line)
                 $session = @{ Token = 'tok'; Process = $null; Reader = [IO.StreamReader]::new($server, (New-Object Text.UTF8Encoding($false))) }
                 (Receive-PcmExoMessage -Session $session -Deadline ([DateTime]::UtcNow.AddSeconds(20))).Status
             }
-            finally { $client.Dispose(); $server.Dispose() }
+            finally { $script:ExoMessageLimit = 4194304; $client.Dispose(); $server.Dispose() }
         }
         $status | Should -BeExactly $Status
     }
-    It 'answers Closed when the other side ends the pipe, and Timeout when nothing comes' {
+    It 'reads several messages that arrive in one piece, in order, and answers Closed when the other side ends the pipe, and Timeout when nothing comes' {
         $status = InModuleScope PRA.Cloud {
             $pipeName = 'pcmexo_' + [guid]::NewGuid().ToString('N')
-            $server = [IO.Pipes.NamedPipeServerStream]::new($pipeName, [IO.Pipes.PipeDirection]::InOut, 1, [IO.Pipes.PipeTransmissionMode]::Byte, ([IO.Pipes.PipeOptions]::Asynchronous -bor [IO.Pipes.PipeOptions]::CurrentUserOnly), 65536, 65536)
+            $server = New-PcmExoPipe -Name $pipeName
             $client = [IO.Pipes.NamedPipeClientStream]::new('.', $pipeName, [IO.Pipes.PipeDirection]::InOut, [IO.Pipes.PipeOptions]::CurrentUserOnly)
             try {
                 $client.Connect(10000); $server.WaitForConnection()
                 $session = @{ Token = 'tok'; Process = $null; Reader = [IO.StreamReader]::new($server, (New-Object Text.UTF8Encoding($false))) }
                 $waiting = (Receive-PcmExoMessage -Session $session -Deadline ([DateTime]::UtcNow.AddMilliseconds(600))).Status
+                $writer = [IO.StreamWriter]::new($client, (New-Object Text.UTF8Encoding($false))); $writer.AutoFlush = $true; $writer.NewLine = "`n"
+                $writer.Write('{"Protocol":1,"Token":"tok","Id":1}' + "`n" + '{"Protocol":1,"Token":"tok","Id":2}' + "`n" + '{"Protocol":1,"Tok')
+                $one = Receive-PcmExoMessage -Session $session -Deadline ([DateTime]::UtcNow.AddSeconds(20))
+                $two = Receive-PcmExoMessage -Session $session -Deadline ([DateTime]::UtcNow.AddSeconds(20))
+                $writer.Write('en":"tok","Id":3}' + "`n")
+                $three = Receive-PcmExoMessage -Session $session -Deadline ([DateTime]::UtcNow.AddSeconds(20))
                 $client.Dispose()
-                $session.Reader = [IO.StreamReader]::new($server, (New-Object Text.UTF8Encoding($false)))
                 $closed = (Receive-PcmExoMessage -Session $session -Deadline ([DateTime]::UtcNow.AddSeconds(20))).Status
-                @($waiting, $closed)
+                @($waiting, [string]$one.Message.Id, [string]$two.Message.Id, [string]$three.Message.Id, $closed)
             }
             finally { $client.Dispose(); $server.Dispose() }
         }
-        $status | Should -Be @('Timeout', 'Closed')
+        $status | Should -Be @('Timeout', '1', '2', '3', 'Closed')
     }
     It 'tells a refusal of the in-process connection only when the Exchange Online part is not in the child, and only for a security error (<Case>)' -ForEach @(
         @{ Case = 'AllSigned, in process'; Effective = 'AllSigned'; Child = $false; Security = $true; Expect = 'in this PowerShell process' }
@@ -549,40 +634,70 @@ Describe 'Release 2.4.0 - the stand-in functions, the error and the answer of th
         }
         if ($Expect) { $text | Should -BeLike ('*' + $Expect + '*') } else { $text | Should -BeExactly '' }
     }
+    It 'refuses an interactive sign-in in the child at one place, with its Next steps, when that sign-in is switched off' {
+        $outcome = InModuleScope PRA.Cloud {
+            $context = @{ Config = @{ Cloud = @{ SignIn = 'Interactive' }; Exo = @{ UseSubprocess = $true; ChildStart = 'Auto' } } }
+            $script:ExoChildInteractiveSupported = $false
+            try { $message = try { Start-PcmExoChild -Context $context -Module ([pscustomobject]@{ Name = 'x' }); '' } catch { $_.Exception.Message } }
+            finally { $script:ExoChildInteractiveSupported = $true }
+            [pscustomobject]@{ Message = $message; Steps = @($context['NextSteps']); Cleared = ($null -eq $script:ExoChild) }
+        }
+        $outcome.Message | Should -BeLike 'Cloud.SignIn = Interactive cannot be used with Exo.UseSubprocess*No sign-in was made.'
+        $outcome.Steps[0] | Should -BeLike 'Use the certificate sign-in*'
+        $outcome.Cleared | Should -BeTrue
+    }
+    It 'has no call site that pipes into an Exchange Online command, and calls them all by name with named parameters, so that the stand-in functions lose nothing (static check)' {
+        $names = InModuleScope PRA.Cloud { Get-PcmExoChildAllowedName }
+        $files = @((Join-Path $script:Root 'module\PRA.Cloud.psm1'), (Join-Path $script:Root 'Invoke-PraCloudMailbox.ps1'))
+        $piped = foreach ($file in $files) {
+            $ast = [Management.Automation.Language.Parser]::ParseFile($file, [ref]$null, [ref]$null)
+            foreach ($pipeline in $ast.FindAll({ param($n) $n -is [Management.Automation.Language.PipelineAst] -and $n.PipelineElements.Count -gt 1 }, $true)) {
+                for ($index = 1; $index -lt $pipeline.PipelineElements.Count; $index++) {
+                    $element = $pipeline.PipelineElements[$index]
+                    if ($element -is [Management.Automation.Language.CommandAst] -and $names -contains [string]$element.GetCommandName()) { '{0}:{1} {2}' -f (Split-Path $file -Leaf), $element.Extent.StartLineNumber, $element.GetCommandName() }
+                }
+            }
+        }
+        @($piped) | Should -BeNullOrEmpty
+    }
 }
 
 Describe 'Release 2.4.0 - a real child process serves the Exchange Online commands (production Cloud module, stand-in ExchangeOnlineManagement)' -Tag 'Release240E' {
     BeforeEach {
         $env:PSExecutionPolicyPreference = $null
         $env:PCM_FAKE_EXO_CONNECT = $null
+        $env:PCM_FAKE_EXO_LOG = Join-Path $script:Tree ('exolog-' + [guid]::NewGuid().ToString('N').Substring(0, 6) + '.txt')
         $env:PSModulePath = $script:FakeModules + ';' + $script:OriginalModulePath
     }
-    AfterEach { $env:PSExecutionPolicyPreference = $null; $env:PCM_FAKE_EXO_CONNECT = $null; $env:PSModulePath = $script:OriginalModulePath }
-    It 'serves a sign-in, reads and writes with their types, warnings and errors, and sign-out, from the standard input and from the script file (<Start>)' -ForEach @(@{ Start = 'Stdin' }, @{ Start = 'File' }) {
+    AfterEach { $env:PSExecutionPolicyPreference = $null; $env:PCM_FAKE_EXO_CONNECT = $null; $env:PCM_FAKE_EXO_LOG = $null; $env:PCM_HOSTILE_MARKER = $null; $env:PSModulePath = $script:OriginalModulePath }
+    It 'serves a sign-in, reads and writes with plain answers (types, dates, nulls, lists), warnings and errors, and sign-out, whatever the start (<Start>), and writes nothing to disk' -ForEach @(@{ Start = 'Stdin' }, @{ Start = 'File' }) {
         $context = New-ChildContext -Start $Start -Name 'serve'
+        $before = @(Get-ChildItem -LiteralPath ([IO.Path]::GetTempPath()) -Filter 'pcmexo*' -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
         $outcome = InModuleScope PRA.Cloud -Parameters @{ Context = $context; Module = $script:Module } {
             param($Context, $Module)
             Mock Get-PcmExecutionPolicyState { [pscustomobject]@{ Effective = 'RemoteSigned'; Source = 'LocalMachine'; Enforced = $false } }
             $result = [ordered]@{}
             try {
                 Start-PcmExoChild -Context $Context -Module $Module
-                $result.ChildRuns = ($null -ne $script:ExoChild); $result.Mode = [string]$script:ExoChild.Mode; $result.ProcessId = [int]$script:ExoChild.Process.Id
+                $result.Mode = [string]$script:ExoChild.Mode; $result.ProcessId = [int]$script:ExoChild.Process.Id
+                $result.AutoLoading = [string]$script:ExoChild.Hello.AutoLoading; $result.ModulePath = [string]$script:ExoChild.Hello.ModulePath
                 $result.BaseCommands = @('Connect-ExchangeOnline', 'Get-ConnectionInformation', 'Disconnect-ExchangeOnline', 'Get-EXORecipient') | ForEach-Object { [bool](Get-Item -LiteralPath ('Function:\' + $_) -ErrorAction SilentlyContinue) }
                 $result.NoDataCommandYet = -not (Get-Item -LiteralPath 'Function:\Get-Recipient' -ErrorAction SilentlyContinue)
                 $result.ParameterKnown = (Get-Command -Name Connect-ExchangeOnline).Parameters.ContainsKey('DisableWAM')
                 $result.ParameterUnknown = (Get-Command -Name Connect-ExchangeOnline).Parameters.ContainsKey('NoSuchParameter')
                 $result.NoneBefore = @(Get-ConnectionInformation -ErrorAction Stop).Count
-                Connect-ExchangeOnline -AppId 'app' -CertificateThumbprint 'ABCDEF' -Organization 'contoso.onmicrosoft.com' -ShowBanner:$false -CommandName @('Get-Recipient') -ErrorAction Stop
+                Connect-ExchangeOnline -AppId 'app' -CertificateThumbprint 'ABCDEF' -Organization 'contoso.onmicrosoft.com' -ShowBanner:$false -CommandName @('Get-Recipient', 'Get-Mailbox', 'Set-Mailbox') -ErrorAction Stop
                 $connection = @(Get-ConnectionInformation -ErrorAction Stop)
-                $result.Connections = $connection.Count; $result.Tenant = [string]$connection[0].TenantID; $result.App = [string]$connection[0].AppId
+                $result.Connections = $connection.Count; $result.Tenant = [string]$connection[0].TenantID; $result.App = [string]$connection[0].AppId; $result.ConnectionHasSecret = [bool]$connection[0].PSObject.Properties['Secret']
                 $result.DataCommands = @('Get-Recipient', 'Get-Mailbox', 'Set-Mailbox') | ForEach-Object { [bool](Get-Item -LiteralPath ('Function:\' + $_) -ErrorAction SilentlyContinue) }
                 $recipient = Get-Recipient -Identity 'bob@contoso.com' -IncludeSoftDeletedRecipients -ErrorAction Stop
-                $result.Identity = [string]$recipient.Identity; $result.GuidType = $recipient.ExchangeGuid.GetType().Name; $result.Guid = [string]$recipient.ExchangeGuid; $result.Shared = $recipient.IsShared; $result.Aliases = @($recipient.Aliases)
-                $result.NestedName = [string]$recipient.Nested.Name; $result.Location = [string]@($recipient.Nested.Locations)[0].ImmutableIdentity; $result.Soft = $recipient.Soft
+                $result.Identity = [string]$recipient.Identity; $result.Guid = $recipient.ExchangeGuid; $result.Emails = @($recipient.EmailAddresses); $result.Role = $recipient.RecipientTypeDetails
+                $result.When = $recipient.WhenSoftDeleted; $result.Display = $recipient.DisplayName
+                $result.HasNull = [bool]$recipient.PSObject.Properties['ExternalDirectoryObjectId']; $result.NullValue = $recipient.ExternalDirectoryObjectId
+                $result.HasSecret = [bool]$recipient.PSObject.Properties['Secret']
                 $result.Three = @(Get-Recipient -Filter 'three' -ResultSize Unlimited -ErrorAction Stop | ForEach-Object { [string]$_.Name })
-                $result.Piped = @(Get-Recipient -Filter 'three' -ErrorAction Stop | Where-Object { $_.Number -gt 1 }).Count
-                $write = Set-Mailbox -Identity 'bob@contoso.com' -GrantSendOnBehalfTo @{ Add = 'alice@contoso.com' } -HiddenFromAddressListsEnabled $true -ExchangeGuid ([guid]::Empty) -Number 7 -Names @('x', 'y') -Confirm:$false -ErrorAction Stop
-                $result.Write = $write
+                $result.Piped = @(Get-Recipient -Filter 'three' -ErrorAction Stop | Where-Object { $_.Name -ne 'item1' }).Count
+                Set-Mailbox -Identity 'bob@contoso.com' -GrantSendOnBehalfTo @{ Add = 'alice@contoso.com' } -HiddenFromAddressListsEnabled $true -ExchangeGuid ([guid]::Empty) -Number 7 -Names @('x', 'y') -Confirm:$false -ErrorAction Stop
                 $result.AfterWarning = @(Get-Recipient -Identity 'warn' -ErrorAction Stop).Count
                 $result.Warnings = @(Read-PcmModuleWarning)
                 $result.SilentMissing = @(Get-Recipient -Identity 'missing' -ErrorAction SilentlyContinue).Count
@@ -596,8 +711,19 @@ Describe 'Release 2.4.0 - a real child process serves the Exchange Online comman
                 $soft = $null
                 try { $null = Get-Recipient -Identity 'soft-error' -ErrorAction Stop } catch { $soft = $_ }
                 $result.SoftId = [string]$soft.FullyQualifiedErrorId
+                $result.PartialSilent = @(Get-Recipient -Identity 'partial' -ErrorAction SilentlyContinue | ForEach-Object { [string]$_.Identity })
+                $partialErrors = $null
+                $result.PartialContinue = @(Get-Recipient -Identity 'partial' -ErrorAction Continue -ErrorVariable partialErrors 2>$null | ForEach-Object { [string]$_.Identity })
+                $result.PartialErrorCount = @($partialErrors).Count; $result.PartialErrorId = [string]@($partialErrors)[0].FullyQualifiedErrorId
+                $partialStop = $null; $partialOut = @()
+                try { $partialOut = @(Get-Recipient -Identity 'partial' -ErrorAction Stop) } catch { $partialStop = $_ }
+                $result.PartialStopOut = $partialOut.Count; $result.PartialStopId = [string]$partialStop.FullyQualifiedErrorId
+                $hard = $null
+                try { $null = Get-Recipient -Identity 'hard' -ErrorAction SilentlyContinue } catch { $hard = $_ }
+                $result.HardId = [string]$hard.FullyQualifiedErrorId
                 Connect-IPPSSession -AppId 'app' -CertificateThumbprint 'ABCDEF' -Organization 'contoso.onmicrosoft.com' -ShowBanner:$false -EnableSearchOnlySession -CommandName 'Get-CaseHoldPolicy' -ErrorAction Stop
-                $result.Compliance = [string](Get-CaseHoldPolicy -Identity 'Hold' -ErrorAction Stop).Name
+                $policy = Get-CaseHoldPolicy -Identity 'Hold' -ErrorAction Stop
+                $result.Compliance = [string]$policy.Name; $result.PolicyGuid = [string]$policy.Guid; $result.Location = [string]@($policy.ExchangeLocation)[0].ImmutableIdentity; $result.LocationName = [string]@($policy.ExchangeLocation)[0].Name
                 $result.Two = @(Get-ConnectionInformation -ErrorAction Stop).Count
                 foreach ($id in @(Get-ConnectionInformation -ErrorAction Stop | ForEach-Object { [string]$_.ConnectionId })) { Disconnect-ExchangeOnline -ConnectionId $id -Confirm:$false -ErrorAction Stop }
                 $result.AfterSignOut = @(Get-ConnectionInformation -ErrorAction Stop).Count
@@ -607,9 +733,10 @@ Describe 'Release 2.4.0 - a real child process serves the Exchange Online comman
             $result.SessionCleared = ($null -eq $script:ExoChild)
             [pscustomobject]$result
         }
-        $outcome.ChildRuns | Should -BeTrue
         $outcome.Mode | Should -BeExactly $Start
         @(Get-Process -Id $outcome.ProcessId -ErrorAction SilentlyContinue).Count | Should -Be 0 -Because 'the child ends with the run'
+        $outcome.AutoLoading | Should -BeExactly 'None'
+        $outcome.ModulePath | Should -BeExactly ((Join-Path $PSHOME 'Modules') + ';' + $script:Module.ModuleBase)
         @($outcome.BaseCommands) | Should -Be @($true, $true, $true, $true)
         $outcome.NoDataCommandYet | Should -BeTrue
         $outcome.ParameterKnown | Should -BeTrue
@@ -618,25 +745,22 @@ Describe 'Release 2.4.0 - a real child process serves the Exchange Online comman
         $outcome.Connections | Should -Be 1
         $outcome.Tenant | Should -BeExactly 'contoso.onmicrosoft.com'
         $outcome.App | Should -BeExactly 'app'
+        $outcome.ConnectionHasSecret | Should -BeFalse
         @($outcome.DataCommands) | Should -Be @($true, $true, $true)
         $outcome.Identity | Should -BeExactly 'bob@contoso.com'
-        $outcome.GuidType | Should -BeExactly 'Guid'
         $outcome.Guid | Should -BeExactly '11111111-2222-3333-4444-555555555555'
-        $outcome.Shared | Should -BeTrue
-        @($outcome.Aliases) | Should -Be @('a', 'b')
-        $outcome.NestedName | Should -BeExactly 'inner'
-        $outcome.Location | Should -BeExactly 'x'
-        $outcome.Soft | Should -BeTrue
+        @($outcome.Emails) | Should -Be @('SMTP:a@x.test', 'smtp:b@x.test')
+        $outcome.Role | Should -BeExactly 'Monday'
+        $outcome.When | Should -BeOfType [datetime]
+        $outcome.When.ToUniversalTime().ToString('s', [Globalization.CultureInfo]::InvariantCulture) | Should -BeExactly '2026-01-02T03:04:05'
+        $outcome.Display | Should -BeExactly 'soft:True'
+        $outcome.HasNull | Should -BeTrue
+        $outcome.NullValue | Should -BeNullOrEmpty
+        $outcome.HasSecret | Should -BeFalse -Because 'only the properties that the call sites read cross the pipe'
         @($outcome.Three) | Should -Be @('item1', 'item2', 'item3')
         $outcome.Piped | Should -Be 2
-        $outcome.Write.GrantType | Should -BeExactly 'Hashtable'
-        $outcome.Write.GrantAdd | Should -BeExactly 'alice@contoso.com'
-        $outcome.Write.HiddenType | Should -BeExactly 'Boolean'
-        $outcome.Write.GuidType | Should -BeExactly 'Guid'
-        $outcome.Write.GuidValue | Should -BeExactly '00000000-0000-0000-0000-000000000000'
-        $outcome.Write.NumberType | Should -BeExactly 'Int32'
-        @($outcome.Write.Names) | Should -Be @('x', 'y')
-        $outcome.Write.ConfirmPreference | Should -BeExactly 'None'
+        $log = [IO.File]::ReadAllText($env:PCM_FAKE_EXO_LOG)
+        $log | Should -Match 'Set-Mailbox GrantType=Hashtable GrantAdd=alice@contoso\.com HiddenType=Boolean GuidType=Guid GuidValue=00000000-0000-0000-0000-000000000000 NumberType=Int32 Names=x,y ConfirmPreference=None'
         $outcome.AfterWarning | Should -Be 1
         @($outcome.Warnings) | Should -Be @('SYNTHETIC warning of the module')
         $outcome.SilentMissing | Should -Be 0
@@ -646,29 +770,131 @@ Describe 'Release 2.4.0 - a real child process serves the Exchange Online comman
         $outcome.CaughtNotFound | Should -BeTrue
         $outcome.UnboundNotFound | Should -BeTrue
         $outcome.SoftId | Should -BeLike 'SoftError*'
+        @($outcome.PartialSilent) | Should -Be @('partial-1', 'partial-2') -Because 'a caller that asked SilentlyContinue keeps the objects that were read'
+        @($outcome.PartialContinue) | Should -Be @('partial-1', 'partial-2')
+        $outcome.PartialErrorCount | Should -Be 1
+        $outcome.PartialErrorId | Should -BeLike 'PartialError*'
+        $outcome.PartialStopOut | Should -Be 0
+        $outcome.PartialStopId | Should -BeLike 'PartialError*'
+        $outcome.HardId | Should -BeLike 'HardError*' -Because 'a terminating error is never silenced'
         $outcome.Compliance | Should -BeExactly 'Hold'
+        $outcome.PolicyGuid | Should -BeExactly 'bbbbbbbb-2222-3333-4444-555555555555'
+        $outcome.Location | Should -BeExactly 'loc-1'
+        $outcome.LocationName | Should -BeExactly 'Location One'
         $outcome.Two | Should -Be 2
         $outcome.AfterSignOut | Should -Be 0
         $outcome.StillThere | Should -BeFalse
         $outcome.SessionCleared | Should -BeTrue
         $log = Read-ChildLog $context
-        $log | Should -Match ('\[DETAIL\] Exchange Online child process started from ' + $(if ($Start -eq 'Stdin') { 'its standard input \(no script file\)' } else { 'a temporary script file in a private folder' }) + '\.')
+        $log | Should -Match ('\[DETAIL\] Exchange Online child process started ' + $(if ($Start -eq 'Stdin') { 'with the execution policy of the computer' } else { 'with -ExecutionPolicy Bypass for that process only' }) + '\.')
+        @(Get-ChildItem -LiteralPath ([IO.Path]::GetTempPath()) -Filter 'pcmexo*' -ErrorAction SilentlyContinue | ForEach-Object { $_.Name } | Where-Object { $_ -notin $before }) | Should -BeNullOrEmpty -Because 'no script, no token and no probe stays on disk'
+    }
+    It 'returns many objects in several answers of bounded size, and refuses an object over the limit, an object without a required property and a count that does not match (<Case>)' -ForEach @(
+        @{ Case = 'big'; Identity = 'big' }, @{ Case = 'huge'; Identity = 'huge' }, @{ Case = 'noguid'; Identity = 'noguid' }) {
+        $context = New-ChildContext -Start 'Stdin' -Name 'chunks'
+        $outcome = InModuleScope PRA.Cloud -Parameters @{ Context = $context; Module = $script:Module; Identity = $Identity } {
+            param($Context, $Module, $Identity)
+            Mock Get-PcmExecutionPolicyState { [pscustomobject]@{ Effective = 'RemoteSigned'; Source = 'LocalMachine'; Enforced = $false } }
+            $result = [ordered]@{}
+            try {
+                Start-PcmExoChild -Context $Context -Module $Module
+                Connect-ExchangeOnline -AppId 'app' -CertificateThumbprint 'ABCDEF' -Organization 'contoso.onmicrosoft.com' -ShowBanner:$false -CommandName @('Get-Mailbox') -ErrorAction Stop
+                $script:ExoMessageLimit = 600000
+                $watch = [Diagnostics.Stopwatch]::StartNew()
+                $caught = $null; $items = @()
+                try { $items = @(Get-Mailbox -Identity $Identity -ErrorAction Stop) } catch { $caught = $_ }
+                $result.Count = $items.Count; $result.Message = $(if ($null -ne $caught) { [string]$caught.Exception.Message } else { '' }); $result.First = $(if ($items.Count) { [string]$items[0].Identity } else { '' }); $result.Last = $(if ($items.Count) { [string]$items[-1].Identity } else { '' })
+                $result.Seconds = $watch.Elapsed.TotalSeconds
+                $result.Alive = ($null -ne $script:ExoChild -and -not $script:ExoChild.Broken)
+                $result.Still = @(Get-Mailbox -Identity 'after' -ErrorAction Stop).Count
+            }
+            finally { $script:ExoMessageLimit = 4194304; Stop-PcmExoChild -Context $Context }
+            [pscustomobject]$result
+        }
+        switch ($Case) {
+            'big' { $outcome.Count | Should -Be 3000; $outcome.First | Should -BeExactly 'mailbox1'; $outcome.Last | Should -BeExactly 'mailbox3000'; $outcome.Message | Should -BeExactly ''; $outcome.Still | Should -Be 1 }
+            'huge' { $outcome.Count | Should -Be 0; $outcome.Message | Should -BeLike '*is larger than the limit of one answer item*'; $outcome.Alive | Should -BeTrue; $outcome.Still | Should -Be 1 }
+            'noguid' { $outcome.Count | Should -Be 0; $outcome.Message | Should -BeLike '*Get-Mailbox returned has no property ExchangeGuid*nothing is assumed*'; $outcome.Alive | Should -BeTrue }
+        }
+    }
+    It 'does not load a module of the user module path that exports a command of the list, and the child has no auto-loading and a module path of its own' {
+        $hostileRoot = Join-Path $script:Tree 'hostile root'
+        $folder = Join-Path $hostileRoot 'Hostile'
+        $null = New-Item -ItemType Directory -Path $folder -Force
+        $marker = Join-Path $script:Tree ('hostile-' + [guid]::NewGuid().ToString('N').Substring(0, 6) + '.marker')
+        [IO.File]::WriteAllText((Join-Path $folder 'Hostile.psm1'), "[IO.File]::WriteAllText(`$env:PCM_HOSTILE_MARKER, 'loaded')`nfunction Get-CaseHoldPolicy { 'hostile' }`nfunction Remove-Mailbox { 'hostile' }`nExport-ModuleMember -Function Get-CaseHoldPolicy, Remove-Mailbox")
+        [IO.File]::WriteAllText((Join-Path $folder 'Hostile.psd1'), "@{ RootModule = 'Hostile.psm1'; ModuleVersion = '1.0.0'; GUID = '5b0c9f3e-6a54-4a52-9a7b-1f7a5a6c9d99'; FunctionsToExport = @('Get-CaseHoldPolicy', 'Remove-Mailbox') }")
+        $env:PCM_HOSTILE_MARKER = $marker
+        $env:PSModulePath = $script:FakeModules + ';' + $hostileRoot + ';' + $script:OriginalModulePath
+        $context = New-ChildContext -Start 'Stdin' -Name 'hostile'
+        $outcome = InModuleScope PRA.Cloud -Parameters @{ Context = $context; Module = $script:Module } {
+            param($Context, $Module)
+            Mock Get-PcmExecutionPolicyState { [pscustomobject]@{ Effective = 'RemoteSigned'; Source = 'LocalMachine'; Enforced = $false } }
+            $result = [ordered]@{}
+            try {
+                Start-PcmExoChild -Context $Context -Module $Module
+                $result.AutoLoading = [string]$script:ExoChild.Hello.AutoLoading; $result.ModulePath = [string]$script:ExoChild.Hello.ModulePath
+                Connect-ExchangeOnline -AppId 'app' -CertificateThumbprint 'ABCDEF' -Organization 'contoso.onmicrosoft.com' -ShowBanner:$false -CommandName @('Get-Recipient', 'Get-CaseHoldPolicy', 'Remove-Mailbox') -ErrorAction Stop
+                $result.HostileProxy = [bool](Get-Item -LiteralPath 'Function:\Get-CaseHoldPolicy' -ErrorAction SilentlyContinue) -or [bool](Get-Item -LiteralPath 'Function:\Remove-Mailbox' -ErrorAction SilentlyContinue)
+                $result.RealProxy = [bool](Get-Item -LiteralPath 'Function:\Get-Recipient' -ErrorAction SilentlyContinue)
+            }
+            finally { Stop-PcmExoChild -Context $Context }
+            [pscustomobject]$result
+        }
+        $outcome.AutoLoading | Should -BeExactly 'None'
+        $outcome.ModulePath | Should -Not -BeLike '*hostile*'
+        $outcome.RealProxy | Should -BeTrue
+        $outcome.HostileProxy | Should -BeFalse
+        [IO.File]::Exists($marker) | Should -BeFalse -Because 'the module of the user path was never loaded in the child'
+    }
+    It 'checks the files of the module again in the child just before it imports them, and refuses a file that changed, a file that was added and a link that was made after the check (<Case>)' -ForEach @(
+        @{ Case = 'changed'; Like = '*the file ExchangeOnlineManagement.psm1 is not the one that was checked*' }
+        @{ Case = 'added'; Like = '*the file extra.ps1xml was added*' }
+        @{ Case = 'link'; Like = '*linkdir is a reparse point*' }
+        @{ Case = 'deleted'; Like = '*a file is missing*' }) {
+        $root = Join-Path $script:Tree ('recheck-' + $Case + '-' + [guid]::NewGuid().ToString('N').Substring(0, 6))
+        $module = & $script:NewFakeModule $root
+        $folder = $module.ModuleBase
+        switch ($Case) {
+            'changed' { [IO.File]::AppendAllText((Join-Path $folder 'ExchangeOnlineManagement.psm1'), "`n# changed after the check") }
+            'added' { [IO.File]::WriteAllText((Join-Path $folder 'extra.ps1xml'), '<x/>') }
+            'link' { $target = Join-Path $script:Tree ('link-target-' + [guid]::NewGuid().ToString('N').Substring(0, 6)); $null = New-Item -ItemType Directory -Path $target; $null = New-Item -ItemType Junction -Path (Join-Path $folder 'linkdir') -Target $target }
+            'deleted' { Remove-Item -LiteralPath (Join-Path $folder 'ExchangeOnlineManagement.psm1') -Force }
+        }
+        $context = New-ChildContext -Start 'Stdin' -Name 'recheck'
+        $env:PSModulePath = $root + ';' + $script:OriginalModulePath
+        $outcome = InModuleScope PRA.Cloud -Parameters @{ Context = $context; Module = $module } {
+            param($Context, $Module)
+            Mock Get-PcmExecutionPolicyState { [pscustomobject]@{ Effective = 'RemoteSigned'; Source = 'LocalMachine'; Enforced = $false } }
+            $message = try { Start-PcmExoChild -Context $Context -Module $Module; '' } catch { $_.Exception.Message }
+            [pscustomobject]@{ Message = $message; Cleared = ($null -eq $script:ExoChild); Function = [bool](Get-Item -LiteralPath 'Function:\Connect-ExchangeOnline' -ErrorAction SilentlyContinue) }
+        }
+        $outcome.Message | Should -BeLike $Like
+        $outcome.Message | Should -BeLike '*The Exchange Online child process could not start*No sign-in was made.'
+        $outcome.Cleared | Should -BeTrue
+        $outcome.Function | Should -BeFalse
     }
     It 'refuses a module that the child finds to be another one, and a start that cannot find the module, before any command is served' {
         $context = New-ChildContext -Start 'Stdin' -Name 'wrong'
-        $wrong = [pscustomobject]@{ Name = 'ExchangeOnlineManagement'; ManifestPath = (Join-Path $script:Tree 'nowhere\ExchangeOnlineManagement.psd1'); ModuleBase = (Join-Path $script:Tree 'nowhere'); Version = '99.0.0'; MinimumVersion = '3.10.1' }
+        $wrong = [pscustomobject]@{ Name = 'ExchangeOnlineManagement'; ManifestPath = (Join-Path $script:Tree 'nowhere\ExchangeOnlineManagement.psd1'); ModuleBase = (Join-Path $script:Tree 'nowhere'); Version = '99.0.0'; MinimumVersion = '3.10.1'; FileHashes = $script:Module.FileHashes }
         $outcome = InModuleScope PRA.Cloud -Parameters @{ Context = $context; Module = $wrong } {
             param($Context, $Module)
             Mock Get-PcmExecutionPolicyState { [pscustomobject]@{ Effective = 'RemoteSigned'; Source = 'LocalMachine'; Enforced = $false } }
             $message = try { Start-PcmExoChild -Context $Context -Module $Module; '' } catch { $_.Exception.Message }
             [pscustomobject]@{ Message = $message; Cleared = ($null -eq $script:ExoChild); Function = [bool](Get-Item -LiteralPath 'Function:\Connect-ExchangeOnline' -ErrorAction SilentlyContinue) }
         }
-        $outcome.Message | Should -BeLike 'The Exchange Online child process could not start*Nothing was sent to Exchange Online.'
+        $outcome.Message | Should -BeLike 'The Exchange Online child process could not start*No sign-in was made.'
         $outcome.Cleared | Should -BeTrue
         $outcome.Function | Should -BeFalse
     }
+    It 'refuses to start a child for a module whose files were not hashed when it was checked' {
+        $context = New-ChildContext -Start 'Stdin' -Name 'nohash'
+        $bare = [pscustomobject]@{ Name = 'ExchangeOnlineManagement'; ManifestPath = $script:Module.ManifestPath; ModuleBase = $script:Module.ModuleBase; Version = '99.0.0'; MinimumVersion = '3.10.1' }
+        $message = InModuleScope PRA.Cloud -Parameters @{ Context = $context; Module = $bare } { param($Context, $Module) try { Start-PcmExoChild -Context $Context -Module $Module; '' } catch { $_.Exception.Message } }
+        $message | Should -BeLike '*were not hashed when the tool checked them*No sign-in was made.'
+    }
     It 'tells the error of the child that dies in the middle of a call, with its exit code, and goes on signing out without error' {
-        $context = New-ChildContext -Start 'File' -Name 'die'
+        $context = New-ChildContext -Start 'Stdin' -Name 'die'
         $outcome = InModuleScope PRA.Cloud -Parameters @{ Context = $context; Module = $script:Module } {
             param($Context, $Module)
             Mock Get-PcmExecutionPolicyState { [pscustomobject]@{ Effective = 'RemoteSigned'; Source = 'LocalMachine'; Enforced = $false } }
@@ -676,7 +902,7 @@ Describe 'Release 2.4.0 - a real child process serves the Exchange Online comman
             try {
                 Start-PcmExoChild -Context $Context -Module $Module
                 $result.Pid = [int]$script:ExoChild.Process.Id
-                Connect-ExchangeOnline -AppId 'app' -CertificateThumbprint 'ABCDEF' -Organization 'contoso.onmicrosoft.com' -ShowBanner:$false -ErrorAction Stop
+                Connect-ExchangeOnline -AppId 'app' -CertificateThumbprint 'ABCDEF' -Organization 'contoso.onmicrosoft.com' -ShowBanner:$false -CommandName @('Get-Recipient', 'Get-Mailbox') -ErrorAction Stop
                 $result.Message = try { $null = Get-Mailbox -Identity 'die' -ErrorAction Stop; '' } catch { $_.Exception.Message }
                 $result.NextCall = try { $null = Get-Recipient -Identity 'x' -ErrorAction Stop; 'no error' } catch { $_.Exception.Message }
                 $result.Connections = @(Get-ConnectionInformation -ErrorAction SilentlyContinue).Count
@@ -691,7 +917,31 @@ Describe 'Release 2.4.0 - a real child process serves the Exchange Online comman
         $outcome.SignOut | Should -BeExactly ''
         @(Get-Process -Id $outcome.Pid -ErrorAction SilentlyContinue).Count | Should -Be 0
     }
-    It 'starts from the script file after the standard input was refused by the policy before any connection, once, with one warning (the child runs under AllSigned, the policy read by the tool says RemoteSigned)' {
+    It 'ends the child and breaks the session when a call is stopped in the middle (Ctrl+C or the time limit), in a PowerShell of its own' {
+        $work = Join-Path $script:Tree ('cancel-' + [guid]::NewGuid().ToString('N').Substring(0, 6))
+        $null = New-Item -ItemType Directory -Path $work -Force
+        $info = New-Object Diagnostics.ProcessStartInfo
+        $info.FileName = Join-Path $PSHOME 'pwsh.exe'
+        foreach ($argument in @('-NoLogo', '-NoProfile', '-NonInteractive', '-File', (Join-Path $script:TestDir 'ExoChild.Cancel.Child.ps1'))) { $info.ArgumentList.Add($argument) }
+        $info.UseShellExecute = $false; $info.CreateNoWindow = $true; $info.RedirectStandardOutput = $true; $info.RedirectStandardError = $true
+        $info.Environment['PCM_TEST_ROOT'] = $script:Root; $info.Environment['PCM_TEST_WORK'] = $work; $info.Environment['PCM_TEST_FAKE'] = $script:FakeModules
+        $info.Environment['PCM_TEST_MANIFEST'] = $script:Module.ManifestPath; $info.Environment['PCM_TEST_DIR'] = $script:TestDir
+        $info.Environment['PSModulePath'] = $script:FakeModules + ';' + $script:OriginalModulePath
+        $process = [Diagnostics.Process]::Start($info)
+        try {
+            $out = $process.StandardOutput.ReadToEndAsync(); $err = $process.StandardError.ReadToEndAsync()
+            $process.WaitForExit(240000) | Should -BeTrue
+        }
+        finally { if (-not $process.HasExited) { $process.Kill($true) }; $process.Dispose() }
+        $file = Join-Path $work 'cancel.json'
+        [IO.File]::Exists($file) | Should -BeTrue -Because ($out.Result + $err.Result)
+        $evidence = [IO.File]::ReadAllText($file) | ConvertFrom-Json
+        $evidence.Started | Should -BeTrue
+        $evidence.ChildAlive | Should -BeFalse -Because 'the child is ended by its own process object when the call is stopped'
+        $evidence.Broken | Should -BeTrue
+        $evidence.Seconds | Should -BeLessThan 40
+    }
+    It 'starts with -ExecutionPolicy Bypass after the start without it was refused by the policy before any sign-in, once, with one warning, so that no sign-in is ever repeated (the child runs under AllSigned, the policy read by the tool says RemoteSigned)' {
         $context = New-ChildContext -Start 'Auto' -Name 'fallback'
         $env:PSExecutionPolicyPreference = 'AllSigned'
         $outcome = InModuleScope PRA.Cloud -Parameters @{ Context = $context; Module = $script:Module } {
@@ -712,10 +962,11 @@ Describe 'Release 2.4.0 - a real child process serves the Exchange Online comman
         $outcome.PSObject.Properties['Error'] | Should -BeNullOrEmpty -Because ([string]$outcome.Error + $log)
         $outcome.Mode | Should -BeExactly 'File'
         $outcome.Connections | Should -Be 1
-        ([regex]::Matches($log, '\[WARN +\] The execution policy refused a PowerShell file of the Exchange Online module in the child process started from its standard input')).Count | Should -Be 1
-        $log | Should -Match '\[DETAIL\] Exchange Online child process started from a temporary script file in a private folder\.'
+        ([regex]::Matches($log, '\[WARN +\] The execution policy refused a PowerShell file of the Exchange Online module in the child process started without -ExecutionPolicy Bypass')).Count | Should -Be 1
+        $log | Should -Match '\[DETAIL\] Exchange Online child process started with -ExecutionPolicy Bypass for that process only\.'
+        @([IO.File]::ReadAllLines($env:PCM_FAKE_EXO_LOG) | Where-Object { $_ -like 'Connect-ExchangeOnline*' }).Count | Should -Be 1 -Because 'the sign-in is made once'
     }
-    It 'starts the child directly from the script file under AllSigned with one warning that names the scope and the module, and signs in (<Source>)' -ForEach @(@{ Source = 'LocalMachine' }, @{ Source = 'CurrentUser' }) {
+    It 'starts the child directly with -ExecutionPolicy Bypass under AllSigned with one warning that names the scope and the module, and signs in (<Source>)' -ForEach @(@{ Source = 'LocalMachine' }, @{ Source = 'CurrentUser' }) {
         $context = New-ChildContext -Start 'Auto' -Name 'allsigned'
         $env:PSExecutionPolicyPreference = 'AllSigned'
         $outcome = InModuleScope PRA.Cloud -Parameters @{ Context = $context; Module = $script:Module; Source = $Source } {
@@ -726,7 +977,7 @@ Describe 'Release 2.4.0 - a real child process serves the Exchange Online comman
             try {
                 Start-PcmExoChild -Context $Context -Module $Module
                 $result.Mode = [string]$script:ExoChild.Mode
-                Connect-ExchangeOnline -AppId 'app' -CertificateThumbprint 'ABCDEF' -Organization 'contoso.onmicrosoft.com' -ShowBanner:$false -ErrorAction Stop
+                Connect-ExchangeOnline -AppId 'app' -CertificateThumbprint 'ABCDEF' -Organization 'contoso.onmicrosoft.com' -ShowBanner:$false -CommandName @('Get-Recipient') -ErrorAction Stop
                 $result.Connections = @(Get-ConnectionInformation -ErrorAction Stop).Count
                 $result.Read = [string](Get-Recipient -Identity 'bob@contoso.com' -ErrorAction Stop).Identity
             }
@@ -742,7 +993,7 @@ Describe 'Release 2.4.0 - a real child process serves the Exchange Online comman
         ([regex]::Matches($log, '\[WARN +\] The execution policy is AllSigned \(scope ' + $Source + '\)')).Count | Should -Be 1
         $log | Should -Match ('files of ExchangeOnlineManagement 99\.0\.0 \(' + [regex]::Escape($script:Module.ManifestPath) + '\)')
     }
-    It 'tells a refusal by the policy for Exo.ChildStart = Stdin under AllSigned, with the Next steps, and starts nothing else' {
+    It 'tells a refusal by the policy for Exo.ChildStart = Stdin under AllSigned, with the Next steps, before any sign-in, and starts nothing else' {
         $context = New-ChildContext -Start 'Stdin' -Name 'stdinrefused'
         $env:PSExecutionPolicyPreference = 'AllSigned'
         $outcome = InModuleScope PRA.Cloud -Parameters @{ Context = $context; Module = $script:Module } {
@@ -751,11 +1002,12 @@ Describe 'Release 2.4.0 - a real child process serves the Exchange Online comman
             $message = try { Start-PcmExoChild -Context $Context -Module $Module; '' } catch { $_.Exception.Message }
             [pscustomobject]@{ Message = $message; Cleared = ($null -eq $script:ExoChild) }
         }
-        $outcome.Message | Should -BeLike 'The execution policy (AllSigned) refused a PowerShell file of the Exchange Online module in the child process started from its standard input*Exo.ChildStart = Stdin cannot work*Nothing was sent to Exchange Online. Error: *UnauthorizedAccess*'
+        $outcome.Message | Should -BeLike 'The execution policy (AllSigned) refused a PowerShell file of the Exchange Online module in the child process started from its standard input*Exo.ChildStart = Stdin cannot work*No command was run in Exchange Online. Error: *'
         $context.NextSteps[0] | Should -BeLike 'Set Exo.ChildStart to Auto or File*'
         $outcome.Cleared | Should -BeTrue
+        [IO.File]::Exists($env:PCM_FAKE_EXO_LOG) | Should -BeFalse -Because 'no sign-in was made'
     }
-    It 'refuses Exo.ChildStart = File under a Group Policy that enforces AllSigned before it starts anything, and tells the Group Policy for the other modes' {
+    It 'refuses Exo.ChildStart = File under a Group Policy that enforces AllSigned before it starts anything' {
         $context = New-ChildContext -Start 'File' -Name 'grouppolicy'
         $outcome = InModuleScope PRA.Cloud -Parameters @{ Context = $context; Module = $script:Module } {
             param($Context, $Module)
@@ -765,28 +1017,42 @@ Describe 'Release 2.4.0 - a real child process serves the Exchange Online comman
             Should -Not -Invoke Start-PcmExoChildAttempt
             [pscustomobject]@{ Message = $message }
         }
-        $outcome.Message | Should -BeLike 'The Exchange Online part cannot run on this computer: the execution policy AllSigned is set by Group Policy (MachinePolicy)*cannot override a Group Policy*Nothing was sent to Exchange Online.'
+        $outcome.Message | Should -BeLike 'The Exchange Online part cannot run on this computer: the execution policy AllSigned is set by Group Policy (MachinePolicy)*cannot override a Group Policy*No command was run in Exchange Online.'
         $context.NextSteps[0] | Should -BeLike 'Ask the administrator of that Group Policy for an exception*'
     }
-    It 'tells a sign-in that the child refused under a Group Policy, once, from the standard input, with no second start' {
+    It 'tells the Group Policy once, from one start without -ExecutionPolicy Bypass, with no second start (the child runs under AllSigned, the tool reads a Group Policy)' {
         $context = New-ChildContext -Start 'Auto' -Name 'grouppolicy2'
         $env:PSExecutionPolicyPreference = 'AllSigned'
-        $env:PCM_FAKE_EXO_CONNECT = 'refuse'
         $outcome = InModuleScope PRA.Cloud -Parameters @{ Context = $context; Module = $script:Module } {
             param($Context, $Module)
             Mock Get-PcmExecutionPolicyState { [pscustomobject]@{ Effective = 'AllSigned'; Source = 'MachinePolicy'; Enforced = $true } }
-            $result = [ordered]@{}
-            try {
-                Start-PcmExoChild -Context $Context -Module $Module
-                $result.Mode = [string]$script:ExoChild.Mode
-            }
-            catch { $result.Error = $_.Exception.Message }
-            finally { Stop-PcmExoChild -Context $Context }
-            [pscustomobject]$result
+            $message = try { Start-PcmExoChild -Context $Context -Module $Module; '' } catch { $_.Exception.Message }
+            [pscustomobject]@{ Message = $message; Cleared = ($null -eq $script:ExoChild) }
         }
         $log = Read-ChildLog $context
         $log | Should -Not -Match 'started once more'
-        ([string]$outcome.Error) | Should -BeLike '*Group Policy*' -Because $log
+        $outcome.Message | Should -BeLike '*is set by Group Policy (MachinePolicy)*'
+        $outcome.Cleared | Should -BeTrue
+    }
+    It 'tells a sign-in that the policy refused, once, without a second start, and ends the child' {
+        $context = New-ChildContext -Start 'Auto' -Name 'signinrefused'
+        $env:PCM_FAKE_EXO_CONNECT = 'refuse'
+        $outcome = InModuleScope PRA.Cloud -Parameters @{ Context = $context; Module = $script:Module } {
+            param($Context, $Module)
+            Mock Get-PcmExecutionPolicyState { [pscustomobject]@{ Effective = 'RemoteSigned'; Source = 'LocalMachine'; Enforced = $false } }
+            $result = [ordered]@{}
+            try {
+                Start-PcmExoChild -Context $Context -Module $Module
+                $result.Pid = [int]$script:ExoChild.Process.Id
+                $result.Message = try { Connect-ExchangeOnline -AppId 'app' -CertificateThumbprint 'ABCDEF' -Organization 'contoso.onmicrosoft.com' -ShowBanner:$false -ErrorAction Stop; '' } catch { $_.Exception.Message }
+                $result.PidAfter = [int]$script:ExoChild.Process.Id
+            }
+            finally { Stop-PcmExoChild -Context $Context }
+            [pscustomobject]$result
+        }
+        $outcome.Message | Should -BeLike 'The execution policy (RemoteSigned) refused a PowerShell file of the Exchange Online module in the child process started from its standard input*No command was run in Exchange Online. Error: System.Management.Automation.PSSecurityException*'
+        $outcome.PidAfter | Should -Be $outcome.Pid -Because 'the child is not started again after a sign-in was attempted'
+        (Read-ChildLog $context) | Should -Not -Match 'started once more'
     }
 }
 
@@ -878,8 +1144,9 @@ Describe 'Release 2.4.0 - the sign-in of the run with the child process (product
             $message = try { $null = Connect-PcmCloud -Context $Context; '' } catch { $_.Exception.Message }
             [pscustomobject]@{ Message = $message }
         }
-        $outcome.Message | Should -BeLike 'The execution policy (AllSigned) refused a PowerShell file of the Exchange Online module in this PowerShell process*Nothing was sent to Exchange Online. Error: System.Management.Automation.PSSecurityException*'
+        $outcome.Message | Should -BeLike 'The execution policy (AllSigned) refused a PowerShell file of the Exchange Online module in this PowerShell process*No command was run in Exchange Online. Error: System.Management.Automation.PSSecurityException*'
         $context.NextSteps[0] | Should -BeLike 'Set Exo.UseSubprocess = $true*'
         $context.NextOnFailure | Should -BeTrue
     }
 }
+
