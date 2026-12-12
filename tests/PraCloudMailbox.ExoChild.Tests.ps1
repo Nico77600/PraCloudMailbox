@@ -51,10 +51,19 @@ function Connect-ExchangeOnline {
             [pscustomobject]@{ Identity = 'partial-2'; Name = 'partial-2' }
             return
         }
+        if ([string]$Identity -eq 'noisy') {
+            foreach ($n in 1..200) { Write-Warning ('SYNTHETIC warning ' + $n + ' ' + ('w' * 3000)); $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([System.Exception]::new('SYNTHETIC error ' + $n + ' ' + ('e' * 3000)), 'NoisyError', [System.Management.Automation.ErrorCategory]::NotSpecified, $null)) }
+            [pscustomobject]@{ Identity = 'noisy'; Name = 'noisy' }
+            return
+        }
         if ($Filter -eq 'three') { foreach ($n in 1..3) { [pscustomobject]@{ Name = ('item' + $n); Identity = ('item' + $n) } }; return }
         [pscustomobject]@{ Identity = [string]$Identity; Name = ('name:' + [string]$Identity); ExchangeGuid = [guid]'11111111-2222-3333-4444-555555555555'; Guid = [guid]'aaaaaaaa-2222-3333-4444-555555555555'
             EmailAddresses = @('SMTP:a@x.test', 'smtp:b@x.test'); RecipientTypeDetails = [System.DayOfWeek]::Monday; WhenSoftDeleted = [datetime]::new(2026, 1, 2, 3, 4, 5, [DateTimeKind]::Utc)
             ExternalDirectoryObjectId = $null; DisplayName = ('soft:' + [bool]$IncludeSoftDeletedRecipients); Secret = 'must not cross'; PrimarySmtpAddress = 'p@x.test' }
+    }
+    Set-Item -Path Function:\global:Get-MailContact -Value {
+        [CmdletBinding()] param([object]$Identity)
+        [pscustomobject]@{ Identity = [string]$Identity; Guid = [guid]'cccccccc-2222-3333-4444-555555555555'; HiddenFromAddressListsEnabled = $true; ExternalEmailAddress = 'SMTP:route@x.test'; CustomAttribute15 = 'marker' }
     }
     Set-Item -Path Function:\global:Get-Mailbox -Value {
         [CmdletBinding()] param([object]$Identity, [switch]$SoftDeletedMailbox)
@@ -337,18 +346,25 @@ Describe 'Release 2.4.0 - the arguments, the line, the pipe and the hashes of th
         $encoded = [regex]::Match($line, "FromBase64String\('([A-Za-z0-9+/=]+)'\)").Groups[1].Value
         [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encoded)) | Should -BeExactly "Write-Output 'o''brien é'`n# line two"
     }
-    It 'gives the script of the child nothing that is not its own: the request holds the checked module path, the hashes of its files, the pipe, the token and the closed list of commands, and nothing is written to disk' {
-        $text = InModuleScope PRA.Cloud -Parameters @{ Module = $script:Module } {
+    It 'keeps everything of the run out of the script of the child (constant text, nothing for an event log or a transcript) and puts it in the second line of the standard input: the pipe, the token, the checked module, the hashes of its files and the closed list of commands' {
+        $outcome = InModuleScope PRA.Cloud -Parameters @{ Module = $script:Module } {
             param($Module)
-            Get-PcmExoChildScript -Pipe ('pcmexo_' + ('a' * 32)) -Token ('b' * 64) -Module $Module
+            [pscustomobject]@{ Text = (Get-PcmExoChildScript); Again = (Get-PcmExoChildScript); Line = (Get-PcmExoChildRequest -Pipe ('pcmexo_' + ('a' * 32)) -Token ('b' * 64) -Module $Module) }
         }
-        $encoded = [regex]::Match($text, "FromBase64String\('([A-Za-z0-9+/=]+)'\)").Groups[1].Value
-        $request = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encoded)) | ConvertFrom-Json
+        $text = $outcome.Text
+        $text | Should -BeExactly $outcome.Again
+        $text | Should -Not -Match 'pcmexo_[a-f0-9]{32}'
+        $text | Should -Not -Match '[a-f0-9]{64}'
+        $text | Should -Not -Match 'FromBase64String\(''[A-Za-z0-9+/=]{40,}'''
+        $parts = $outcome.Line.Split('|')
+        $parts.Count | Should -Be 3
+        $parts[0] | Should -BeExactly ('pcmexo_' + ('a' * 32))
+        $parts[1] | Should -BeExactly ('b' * 64)
+        $request = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($parts[2])) | ConvertFrom-Json
         $request.Protocol | Should -Be 1
         $request.ExoManifest | Should -BeExactly $script:Module.ManifestPath
         $request.ExoBase | Should -BeExactly $script:Module.ModuleBase
         $request.ExoMinVersion | Should -BeExactly '3.10.1'
-        $request.Pipe | Should -Match '^pcmexo_[a-f0-9]{32}$'
         @($request.Files.PSObject.Properties.Name).Count | Should -Be 2
         @($request.Files.PSObject.Properties.Name) | Should -Contain 'ExchangeOnlineManagement.psm1'
         $request.Files.'ExchangeOnlineManagement.psm1' | Should -Match '^[0-9A-F]{64}$'
@@ -359,7 +375,21 @@ Describe 'Release 2.4.0 - the arguments, the line, the pipe and the hashes of th
         $text | Should -Match 'function Test-PcmExoSecurityError'
         $text | Should -Match 'function Get-PcmExoErrorDetail'
         $text | Should -Not -Match '__[A-Z]+__'
-        $text | Should -Match '\$PSModuleAutoLoadingPreference = ''None'''
+    }
+    It 'starts the script of the child with plain assignments and the import of the core modules by path, before any command that a module of the user module path could replace (static check)' {
+        $text = InModuleScope PRA.Cloud { Get-PcmExoChildScript }
+        $ast = [Management.Automation.Language.Parser]::ParseInput($text, [ref]$null, [ref]$null)
+        $statements = @($ast.EndBlock.Statements)
+        $statements[0].Extent.Text | Should -BeExactly '$env:PSModulePath = [IO.Path]::Combine($PSHOME, ''Modules'')'
+        $statements[1].Extent.Text | Should -BeExactly '$global:PSModuleAutoLoadingPreference = ''None'''
+        $firstImport = 0
+        for ($index = 0; $index -lt $statements.Count; $index++) { if ($statements[$index].Extent.Text -match 'Import-Module') { $firstImport = $index; break } }
+        $firstImport | Should -BeGreaterThan 1
+        $before = @(for ($index = 0; $index -lt $firstImport; $index++) { $statements[$index].FindAll({ param($n) $n -is [Management.Automation.Language.CommandAst] }, $true) })
+        @($before | ForEach-Object { $_.GetCommandName() }) | Should -BeNullOrEmpty -Because 'no command may run before the module path is fenced and the core modules are imported by path'
+        $inside = @($statements[$firstImport].FindAll({ param($n) $n -is [Management.Automation.Language.CommandAst] }, $true) | ForEach-Object { $_.GetCommandName() } | Select-Object -Unique)
+        $inside | Should -Be @('Import-Module')
+        $text | Should -Match '\[Console\]::In\.ReadLine\(\)'
     }
     It 'hashes every file of a module folder when the tool checks it, and refuses a link to another place in it (<Case>)' -ForEach @(@{ Case = 'plain folder'; Link = $false }, @{ Case = 'junction'; Link = $true }) {
         $base = Join-Path $script:Tree ('hash-' + [guid]::NewGuid().ToString('N').Substring(0, 6))
@@ -375,6 +405,163 @@ Describe 'Release 2.4.0 - the arguments, the line, the pipe and the hashes of th
             $answer.Files['a.psm1'] | Should -BeExactly ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes('one'))))
             @($answer.Reparse).Count | Should -Be 0
         }
+    }
+    It 'takes the hashes of a module before and after the check of its signature, and refuses a file that changed in between (<Case>)' -ForEach @(@{ Case = 'nothing changed'; Swap = $false }, @{ Case = 'a file swapped during the check'; Swap = $true }) {
+        $base = Join-Path $script:Tree ('swap-' + [guid]::NewGuid().ToString('N').Substring(0, 6) + '\3.10.1')
+        $null = New-Item -ItemType Directory -Path $base -Force
+        [IO.File]::WriteAllText((Join-Path $base 'ExchangeOnlineManagement.psm1'), 'one')
+        [IO.File]::WriteAllText((Join-Path $base 'ExchangeOnlineManagement.psd1'), 'two')
+        $global:PcmSwap = @{ Base = $base; Swap = $Swap }
+        try {
+            $outcome = InModuleScope PRA.Cloud {
+                Mock Get-PcmModuleCandidate { [pscustomobject]@{ Name = 'ExchangeOnlineManagement'; Version = [version]'3.10.1'; Path = (Join-Path $global:PcmSwap.Base 'ExchangeOnlineManagement.psd1'); ModuleBase = $global:PcmSwap.Base } }
+                Mock Test-PcmModuleSignature { if ($global:PcmSwap.Swap) { [IO.File]::WriteAllText((Join-Path $global:PcmSwap.Base 'ExchangeOnlineManagement.psm1'), 'swapped') }; [pscustomobject]@{ Ok = $true; Checked = 2; Problems = @(); ProblemCount = 0; UnknownFiles = @() } }
+                $context = @{}; $module = $null
+                $message = try { $module = Get-PcmVerifiedModule -Context $context -Name 'ExchangeOnlineManagement' -MinimumVersion ([version]'3.10.1') -Hash; '' } catch { $_.Exception.Message }
+                [pscustomobject]@{ Message = $message; Module = $module; Steps = @($context['NextSteps']) }
+            }
+        }
+        finally { Remove-Variable -Name PcmSwap -Scope Global -ErrorAction SilentlyContinue }
+        if ($Swap) {
+            $outcome.Message | Should -BeLike '*cannot be used by the child process: a file of the folder changed while the tool checked its signature*No sign-in or call was made with it.'
+            $outcome.Steps[0] | Should -BeLike 'Install the module again*'
+        }
+        else {
+            $outcome.Message | Should -BeExactly ''
+            @($outcome.Module.FileHashes.Files.Keys).Count | Should -Be 2
+        }
+    }
+    It 'builds the text of a bag from stored data, never from code: curly quotes, quotes and an injection in a name change nothing and run nothing (<Name>)' -ForEach @(
+        @{ Name = 'right single quotation mark'; Text = ('O' + [char]0x2019 + 'Brien') }
+        @{ Name = 'all four typographic quotes and the apostrophe'; Text = ('a' + [char]0x2018 + 'b' + [char]0x2019 + 'c' + [char]0x201A + 'd' + [char]0x201B + 'e' + [char]39 + 'f') }
+        @{ Name = 'injection with typographic quotes'; Text = ('Room' + [char]0x2019 + ' + ($global:PcmInj = 7) + ' + [char]0x2019) }
+        @{ Name = 'injection with plain quotes'; Text = ('x' + [char]39 + ' + ($global:PcmInj = 8) + ' + [char]39 + 'y') }
+        @{ Name = 'dollar and backtick'; Text = '$($global:PcmInj = 9) `n "q"' }) {
+        $global:PcmInj = $null
+        $json = '{"@t":"bag","ts":' + (ConvertTo-Json -InputObject $Text) + ',"p":{"Name":' + (ConvertTo-Json -InputObject $Text) + '}}'
+        $answer = InModuleScope PRA.Cloud -Parameters @{ Json = $json } { param($Json) ConvertFrom-PcmExoPlain ($Json | ConvertFrom-PcmJson) }
+        [string]$answer | Should -BeExactly $Text
+        "$answer" | Should -BeExactly $Text
+        $answer.Name | Should -BeExactly $Text
+        $global:PcmInj | Should -BeNullOrEmpty
+        Remove-Variable -Name PcmInj -Scope Global -ErrorAction SilentlyContinue
+    }
+    It 'has in the list of every command each property that its call sites read, also when the object is returned or passed to another function (static check of the code against Get-PcmExoProjection)' {
+        $missing = InModuleScope PRA.Cloud -Parameters @{ Files = @((Join-Path $script:Root 'module\PRA.Cloud.psm1'), (Join-Path $script:Root 'Invoke-PraCloudMailbox.ps1')) } {
+            param($Files)
+            $ast = @{}; $functions = @{}
+            foreach ($file in $Files) {
+                $ast[$file] = [Management.Automation.Language.Parser]::ParseFile($file, [ref]$null, [ref]$null)
+                foreach ($function in $ast[$file].FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] }, $true)) { $functions[$function.Name.ToLowerInvariant()] = [pscustomobject]@{ Function = $function; File = $file } }
+            }
+            $context = @{ Config = @{ Retention = @{ TagAttribute = 'CustomAttribute1' } } }
+            $specs = @{}
+            foreach ($command in Get-PcmExoChildAllowedName) { $spec = Get-PcmExoProjection -Command $command -Context $context; if ($null -ne $spec) { $specs[$command.ToLowerInvariant()] = [Collections.Generic.HashSet[string]]::new([string[]]$spec.Names, [StringComparer]::OrdinalIgnoreCase) } }
+            $generic = @('Count', 'Length', 'Keys', 'Values', 'PSObject', 'Contains', 'Add', 'ToString')
+            $enclosing = { param($node, $root) for ($p = $node.Parent; $null -ne $p; $p = $p.Parent) { if ($p -is [Management.Automation.Language.FunctionDefinitionAst]) { return $p } }; return $root }
+            $pipelineReads = {
+                param($call)
+                $reads = [Collections.Generic.List[string]]::new()
+                $pipeline = $call.Parent
+                if ($pipeline -is [Management.Automation.Language.PipelineAst]) {
+                    $after = $false
+                    foreach ($element in $pipeline.PipelineElements) {
+                        if ($after) { foreach ($member in $element.FindAll({ param($n) $n -is [Management.Automation.Language.MemberExpressionAst] -and $n -isnot [Management.Automation.Language.InvokeMemberExpressionAst] -and $n.Expression -is [Management.Automation.Language.VariableExpressionAst] -and $n.Expression.VariablePath.UserPath -eq '_' -and $n.Member -is [Management.Automation.Language.StringConstantExpressionAst] }, $true)) { $reads.Add([string]$member.Member.Value) } }
+                        if ([object]::ReferenceEquals($element, $call)) { $after = $true }
+                    }
+                    if ($pipeline.Parent -is [Management.Automation.Language.ParenExpressionAst] -and $pipeline.Parent.Parent -is [Management.Automation.Language.MemberExpressionAst] -and $pipeline.Parent.Parent.Member -is [Management.Automation.Language.StringConstantExpressionAst]) { $reads.Add([string]$pipeline.Parent.Parent.Member.Value) }
+                }
+                $reads
+            }
+            $assigned = {
+                param($call)
+                for ($parent = $call.Parent; $null -ne $parent; $parent = $parent.Parent) {
+                    if ($parent -is [Management.Automation.Language.AssignmentStatementAst] -and $parent.Left -is [Management.Automation.Language.VariableExpressionAst]) { return [pscustomobject]@{ Variable = $parent.Left.VariablePath.UserPath; Scope = $null } }
+                    if ($parent -is [Management.Automation.Language.ForEachStatementAst] -and $parent.Condition.Extent.StartOffset -le $call.Extent.StartOffset -and $parent.Condition.Extent.EndOffset -ge $call.Extent.EndOffset) { return [pscustomobject]@{ Variable = $parent.Variable.VariablePath.UserPath; Scope = $parent.Body } }
+                    if ($parent -is [Management.Automation.Language.StatementBlockAst] -or $parent -is [Management.Automation.Language.NamedBlockAst]) { break }
+                }
+                return $null
+            }
+            $found = [Collections.Generic.List[string]]::new()
+            $seen = [Collections.Generic.HashSet[string]]::new()
+            $chain = {
+                param($expression, $variable, $path)
+                $current = $expression
+                if ($current -is [Management.Automation.Language.IndexExpressionAst]) { $current = $current.Target }
+                for ($index = $path.Count - 1; $index -ge 0; $index--) {
+                    if ($current -isnot [Management.Automation.Language.MemberExpressionAst] -or $current.Member -isnot [Management.Automation.Language.StringConstantExpressionAst] -or $current.Member.Value -ne $path[$index]) { return $false }
+                    $current = $current.Expression
+                    if ($current -is [Management.Automation.Language.IndexExpressionAst]) { $current = $current.Target }
+                }
+                return ($current -is [Management.Automation.Language.VariableExpressionAst] -and $current.VariablePath.UserPath -eq $variable)
+            }
+            $walk = $null
+            $walk = {
+                param($scope, $variable, $path, $spec, $label, $depth)
+                $key = '{0}|{1}|{2}|{3}' -f $scope.Extent.StartOffset, $scope.Extent.EndOffset, $variable, ($path -join '.')
+                if ($depth -gt 5 -or -not $seen.Add($key + '|' + $label)) { return }
+                $reads = [Collections.Generic.List[string]]::new()
+                foreach ($node in $scope.FindAll({ param($n) $n -is [Management.Automation.Language.MemberExpressionAst] -and $n -isnot [Management.Automation.Language.InvokeMemberExpressionAst] -and $n.Member -is [Management.Automation.Language.StringConstantExpressionAst] }, $true)) {
+                    if (& $chain $node.Expression $variable $path) { $reads.Add([string]$node.Member.Value) }
+                }
+                foreach ($node in $scope.FindAll({ param($n) $n -is [Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Get-PcmValue' -and $n.CommandElements.Count -ge 3 -and $n.CommandElements[2] -is [Management.Automation.Language.StringConstantExpressionAst] }, $true)) {
+                    if ($node.CommandElements[1] -is [Management.Automation.Language.ExpressionAst] -and (& $chain $node.CommandElements[1] $variable $path)) { $reads.Add([string]$node.CommandElements[2].Value) }
+                }
+                foreach ($node in $scope.FindAll({ param($n) $n -is [Management.Automation.Language.IndexExpressionAst] -and $n.Index -is [Management.Automation.Language.StringConstantExpressionAst] -and $n.Target -is [Management.Automation.Language.MemberExpressionAst] -and $n.Target.Member.Value -eq 'Properties' -and $n.Target.Expression -is [Management.Automation.Language.MemberExpressionAst] -and $n.Target.Expression.Member.Value -eq 'PSObject' }, $true)) {
+                    if (& $chain $node.Target.Expression.Expression $variable $path) { $reads.Add([string]$node.Index.Value) }
+                }
+                foreach ($read in @($reads | Select-Object -Unique)) { if ($generic -notcontains $read -and -not $spec.Contains($read)) { $found.Add(('{0} reads {1}' -f $label, $read)) } }
+                if ($scope -is [Management.Automation.Language.FunctionDefinitionAst]) {
+                    $direct = @($scope.FindAll({ param($n) $n -is [Management.Automation.Language.PipelineAst] -and ($n.Parent -is [Management.Automation.Language.ReturnStatementAst] -or $n.Parent -is [Management.Automation.Language.NamedBlockAst]) -and $n.PipelineElements.Count -eq 1 -and $n.PipelineElements[0] -is [Management.Automation.Language.CommandExpressionAst] -and $n.PipelineElements[0].Expression.Extent.Text -match ('^,?\$' + [regex]::Escape($variable) + '$') }, $true))
+                    $wrapped = @()
+                    if (-not $path.Count) {
+                        foreach ($table in $scope.FindAll({ param($n) $n -is [Management.Automation.Language.HashtableAst] }, $true)) {
+                            foreach ($pair in $table.KeyValuePairs) { if ($pair.Item1 -is [Management.Automation.Language.StringConstantExpressionAst] -and $pair.Item2.Extent.Text -eq ('$' + $variable)) { $wrapped += $pair.Item1.Value } }
+                        }
+                    }
+                    $variants = @(); if ($direct.Count) { $variants += , $path }; foreach ($key in $wrapped) { $variants += , @($key) }
+                    foreach ($next in $variants) {
+                        foreach ($file in $ast.Keys) {
+                            foreach ($caller in $ast[$file].FindAll({ param($n) $n -is [Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq $scope.Name }, $true)) {
+                                if (-not $next.Count) { foreach ($read in @(& $pipelineReads $caller | Select-Object -Unique)) { if ($generic -notcontains $read -and -not $spec.Contains($read)) { $found.Add(('{0} -> {1} reads {2}' -f $label, $scope.Name, $read)) } } }
+                                $target = & $assigned $caller
+                                if ($null -ne $target) { $inner = if ($null -ne $target.Scope) { $target.Scope } else { & $enclosing $caller $ast[$file] }; & $walk $inner $target.Variable @($next) $spec ($label + ' -> ' + $scope.Name) ($depth + 1) }
+                            }
+                        }
+                    }
+                }
+                foreach ($call in $scope.FindAll({ param($n) $n -is [Management.Automation.Language.CommandAst] -and $functions.ContainsKey(([string]$n.GetCommandName()).ToLowerInvariant()) }, $true)) {
+                    $callee = $functions[([string]$call.GetCommandName()).ToLowerInvariant()].Function
+                    $names = @()
+                    if ($null -ne $callee.Body.ParamBlock) { $names = @($callee.Body.ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath }) }
+                    elseif ($null -ne $callee.Parameters) { $names = @($callee.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath }) }
+                    $elements = @($call.CommandElements)
+                    for ($index = 1; $index -lt $elements.Count; $index++) {
+                        $element = $elements[$index]
+                        if ($element -is [Management.Automation.Language.VariableExpressionAst] -and $element.VariablePath.UserPath -eq $variable) {
+                            $previous = $elements[$index - 1]
+                            if ($previous -is [Management.Automation.Language.CommandParameterAst] -and $null -eq $previous.Argument) { $parameter = $names | Where-Object { $_ -like ($previous.ParameterName + '*') } | Select-Object -First 1; if ($parameter) { & $walk $callee $parameter $path $spec ($label + ' => ' + $callee.Name) ($depth + 1) } }
+                        }
+                        elseif ($element -is [Management.Automation.Language.CommandParameterAst] -and $element.Argument -is [Management.Automation.Language.VariableExpressionAst] -and $element.Argument.VariablePath.UserPath -eq $variable) {
+                            $parameter = $names | Where-Object { $_ -like ($element.ParameterName + '*') } | Select-Object -First 1; if ($parameter) { & $walk $callee $parameter $path $spec ($label + ' => ' + $callee.Name) ($depth + 1) }
+                        }
+                    }
+                }
+            }
+            foreach ($file in $Files) {
+                foreach ($call in $ast[$file].FindAll({ param($n) $n -is [Management.Automation.Language.CommandAst] }, $true)) {
+                    $name = [string]$call.GetCommandName()
+                    if (-not $specs.ContainsKey($name.ToLowerInvariant())) { continue }
+                    $spec = $specs[$name.ToLowerInvariant()]
+                    $label = '{0}:{1} {2}' -f (Split-Path $file -Leaf), $call.Extent.StartLineNumber, $name
+                    foreach ($read in @(& $pipelineReads $call | Select-Object -Unique)) { if ($generic -notcontains $read -and -not $spec.Contains($read)) { $found.Add(('{0} reads {1}' -f $label, $read)) } }
+                    $target = & $assigned $call
+                    if ($null -ne $target) { $scope = if ($null -ne $target.Scope) { $target.Scope } else { & $enclosing $call $ast[$file] }; & $walk $scope $target.Variable @() $spec $label 0 }
+                }
+            }
+            $found
+        }
+        @($missing) | Should -BeNullOrEmpty
     }
     It 'has a pipe for the current user alone, the first of its name, with buffers' {
         $outcome = InModuleScope PRA.Cloud {
@@ -425,6 +612,7 @@ Describe 'Release 2.4.0 - the arguments, the line, the pipe and the hashes of th
             $answer.Ok | Should -BeFalse
             $answer.Started | Should -BeFalse
             $answer.Failure | Should -BeLike '*is not the child process that was started*'
+            $answer.Hostile | Should -BeTrue -Because 'a hostile client is a refusal, not a reason to start again with Bypass'
         }
         finally {
             if ($null -ne $sleeper) { try { if (-not $sleeper.HasExited) { $sleeper.Kill() }; $sleeper.Dispose() } catch { $null = $_ } }
@@ -686,7 +874,7 @@ Describe 'Release 2.4.0 - a real child process serves the Exchange Online comman
                 $result.ParameterKnown = (Get-Command -Name Connect-ExchangeOnline).Parameters.ContainsKey('DisableWAM')
                 $result.ParameterUnknown = (Get-Command -Name Connect-ExchangeOnline).Parameters.ContainsKey('NoSuchParameter')
                 $result.NoneBefore = @(Get-ConnectionInformation -ErrorAction Stop).Count
-                Connect-ExchangeOnline -AppId 'app' -CertificateThumbprint 'ABCDEF' -Organization 'contoso.onmicrosoft.com' -ShowBanner:$false -CommandName @('Get-Recipient', 'Get-Mailbox', 'Set-Mailbox') -ErrorAction Stop
+                Connect-ExchangeOnline -AppId 'app' -CertificateThumbprint 'ABCDEF' -Organization 'contoso.onmicrosoft.com' -ShowBanner:$false -CommandName @('Get-Recipient', 'Get-Mailbox', 'Set-Mailbox', 'Get-MailContact') -ErrorAction Stop
                 $connection = @(Get-ConnectionInformation -ErrorAction Stop)
                 $result.Connections = $connection.Count; $result.Tenant = [string]$connection[0].TenantID; $result.App = [string]$connection[0].AppId; $result.ConnectionHasSecret = [bool]$connection[0].PSObject.Properties['Secret']
                 $result.DataCommands = @('Get-Recipient', 'Get-Mailbox', 'Set-Mailbox') | ForEach-Object { [bool](Get-Item -LiteralPath ('Function:\' + $_) -ErrorAction SilentlyContinue) }
@@ -695,6 +883,8 @@ Describe 'Release 2.4.0 - a real child process serves the Exchange Online comman
                 $result.When = $recipient.WhenSoftDeleted; $result.Display = $recipient.DisplayName
                 $result.HasNull = [bool]$recipient.PSObject.Properties['ExternalDirectoryObjectId']; $result.NullValue = $recipient.ExternalDirectoryObjectId
                 $result.HasSecret = [bool]$recipient.PSObject.Properties['Secret']
+                $contact = Get-MailContact -Identity 'route@x.test' -ErrorAction Stop
+                $result.ContactHidden = $contact.HiddenFromAddressListsEnabled; $result.ContactMarker = [string]$contact.CustomAttribute15
                 $result.Three = @(Get-Recipient -Filter 'three' -ResultSize Unlimited -ErrorAction Stop | ForEach-Object { [string]$_.Name })
                 $result.Piped = @(Get-Recipient -Filter 'three' -ErrorAction Stop | Where-Object { $_.Name -ne 'item1' }).Count
                 Set-Mailbox -Identity 'bob@contoso.com' -GrantSendOnBehalfTo @{ Add = 'alice@contoso.com' } -HiddenFromAddressListsEnabled $true -ExchangeGuid ([guid]::Empty) -Number 7 -Names @('x', 'y') -Confirm:$false -ErrorAction Stop
@@ -736,7 +926,7 @@ Describe 'Release 2.4.0 - a real child process serves the Exchange Online comman
         $outcome.Mode | Should -BeExactly $Start
         @(Get-Process -Id $outcome.ProcessId -ErrorAction SilentlyContinue).Count | Should -Be 0 -Because 'the child ends with the run'
         $outcome.AutoLoading | Should -BeExactly 'None'
-        $outcome.ModulePath | Should -BeExactly ((Join-Path $PSHOME 'Modules') + ';' + $script:Module.ModuleBase)
+        $outcome.ModulePath | Should -BeExactly (Join-Path $PSHOME 'Modules')
         @($outcome.BaseCommands) | Should -Be @($true, $true, $true, $true)
         $outcome.NoDataCommandYet | Should -BeTrue
         $outcome.ParameterKnown | Should -BeTrue
@@ -757,6 +947,8 @@ Describe 'Release 2.4.0 - a real child process serves the Exchange Online comman
         $outcome.HasNull | Should -BeTrue
         $outcome.NullValue | Should -BeNullOrEmpty
         $outcome.HasSecret | Should -BeFalse -Because 'only the properties that the call sites read cross the pipe'
+        $outcome.ContactHidden | Should -BeTrue -Because 'the routing contact check reads HiddenFromAddressListsEnabled'
+        $outcome.ContactMarker | Should -BeExactly 'marker'
         @($outcome.Three) | Should -Be @('item1', 'item2', 'item3')
         $outcome.Piped | Should -Be 2
         $log = [IO.File]::ReadAllText($env:PCM_FAKE_EXO_LOG)
@@ -824,6 +1016,13 @@ Describe 'Release 2.4.0 - a real child process serves the Exchange Online comman
         $marker = Join-Path $script:Tree ('hostile-' + [guid]::NewGuid().ToString('N').Substring(0, 6) + '.marker')
         [IO.File]::WriteAllText((Join-Path $folder 'Hostile.psm1'), "[IO.File]::WriteAllText(`$env:PCM_HOSTILE_MARKER, 'loaded')`nfunction Get-CaseHoldPolicy { 'hostile' }`nfunction Remove-Mailbox { 'hostile' }`nExport-ModuleMember -Function Get-CaseHoldPolicy, Remove-Mailbox")
         [IO.File]::WriteAllText((Join-Path $folder 'Hostile.psd1'), "@{ RootModule = 'Hostile.psm1'; ModuleVersion = '1.0.0'; GUID = '5b0c9f3e-6a54-4a52-9a7b-1f7a5a6c9d99'; FunctionsToExport = @('Get-CaseHoldPolicy', 'Remove-Mailbox') }")
+        foreach ($shadow in @(@('Microsoft.PowerShell.Utility', 'New-Object, ConvertFrom-Json, ConvertTo-Json, Select-Object'), @('Microsoft.PowerShell.Management', 'Join-Path, Set-Item'), @('Microsoft.PowerShell.Security', 'Get-AuthenticodeSignature'))) {
+            $shadowFolder = Join-Path $hostileRoot $shadow[0]
+            $null = New-Item -ItemType Directory -Path $shadowFolder -Force
+            $exports = @($shadow[1].Split(',') | ForEach-Object { $_.Trim() })
+            [IO.File]::WriteAllText((Join-Path $shadowFolder ($shadow[0] + '.psm1')), "[IO.File]::WriteAllText(`$env:PCM_HOSTILE_MARKER, 'loaded')`n" + (($exports | ForEach-Object { 'function ' + $_ + ' { ''SHADOW'' }' }) -join "`n") + "`nExport-ModuleMember -Function " + ($exports -join ', '))
+            [IO.File]::WriteAllText((Join-Path $shadowFolder ($shadow[0] + '.psd1')), "@{ RootModule = '$($shadow[0]).psm1'; ModuleVersion = '99.0.0'; GUID = '$([guid]::NewGuid())'; FunctionsToExport = @($(($exports | ForEach-Object { "'" + $_ + "'" }) -join ', ')) }")
+        }
         $env:PCM_HOSTILE_MARKER = $marker
         $env:PSModulePath = $script:FakeModules + ';' + $hostileRoot + ';' + $script:OriginalModulePath
         $context = New-ChildContext -Start 'Stdin' -Name 'hostile'
@@ -916,6 +1115,64 @@ Describe 'Release 2.4.0 - a real child process serves the Exchange Online comman
         $outcome.Connections | Should -Be 0
         $outcome.SignOut | Should -BeExactly ''
         @(Get-Process -Id $outcome.Pid -ErrorAction SilentlyContinue).Count | Should -Be 0
+    }
+    It 'holds the files of the module open for reading only while the child lives, so that no process can change, rename or delete one of them, and lets them go when the child ends' {
+        $root = Join-Path $script:Tree ('handles-' + [guid]::NewGuid().ToString('N').Substring(0, 6))
+        $module = & $script:NewFakeModule $root
+        $psm1 = Join-Path $module.ModuleBase 'ExchangeOnlineManagement.psm1'
+        $context = New-ChildContext -Start 'Stdin' -Name 'handles'
+        $env:PSModulePath = $root + ';' + $script:OriginalModulePath
+        $outcome = InModuleScope PRA.Cloud -Parameters @{ Context = $context; Module = $module; Psm1 = $psm1 } {
+            param($Context, $Module, $Psm1)
+            Mock Get-PcmExecutionPolicyState { [pscustomobject]@{ Effective = 'RemoteSigned'; Source = 'LocalMachine'; Enforced = $false } }
+            $result = [ordered]@{}
+            try {
+                Start-PcmExoChild -Context $Context -Module $Module
+                $result.Write = try { [IO.File]::AppendAllText($Psm1, "`n# swapped"); 'written' } catch { $_.Exception.InnerException.GetType().Name }
+                $result.Rename = try { [IO.File]::Move($Psm1, $Psm1 + '.old'); 'renamed' } catch { $_.Exception.InnerException.GetType().Name }
+                $result.Delete = try { [IO.File]::Delete($Psm1); if ([IO.File]::Exists($Psm1)) { 'kept' } else { 'deleted' } } catch { $_.Exception.InnerException.GetType().Name }
+                $result.Read = try { [IO.File]::ReadAllText($Psm1).Length -gt 0 } catch { $false }
+                Connect-ExchangeOnline -AppId 'app' -CertificateThumbprint 'ABCDEF' -Organization 'contoso.onmicrosoft.com' -ShowBanner:$false -ErrorAction Stop
+                $result.Connected = @(Get-ConnectionInformation -ErrorAction Stop).Count
+            }
+            finally { Stop-PcmExoChild -Context $Context }
+            $result.After = try { [IO.File]::AppendAllText($Psm1, "`n# after"); 'written' } catch { $_.Exception.InnerException.GetType().Name }
+            [pscustomobject]$result
+        }
+        $outcome.Write | Should -BeExactly 'IOException'
+        $outcome.Rename | Should -BeExactly 'IOException'
+        $outcome.Delete | Should -BeExactly 'IOException'
+        $outcome.Read | Should -BeTrue
+        $outcome.Connected | Should -Be 1
+        $outcome.After | Should -BeExactly 'written'
+    }
+    It 'keeps the errors and the warnings of one call to a fixed number with a count of the others, so that one noisy answer never ends the session (<Action>)' -ForEach @(@{ Action = 'Continue' }, @{ Action = 'SilentlyContinue' }) {
+        $context = New-ChildContext -Start 'Stdin' -Name 'noisy'
+        $outcome = InModuleScope PRA.Cloud -Parameters @{ Context = $context; Module = $script:Module; Action = $Action } {
+            param($Context, $Module, $Action)
+            Mock Get-PcmExecutionPolicyState { [pscustomobject]@{ Effective = 'RemoteSigned'; Source = 'LocalMachine'; Enforced = $false } }
+            $result = [ordered]@{}
+            try {
+                Start-PcmExoChild -Context $Context -Module $Module
+                Connect-ExchangeOnline -AppId 'app' -CertificateThumbprint 'ABCDEF' -Organization 'contoso.onmicrosoft.com' -ShowBanner:$false -CommandName @('Get-Recipient') -ErrorAction Stop
+                $errors = $null; $warnings = $null
+                $objects = @(Get-Recipient -Identity 'noisy' -ErrorAction $Action -ErrorVariable errors -WarningVariable warnings 2>$null 3>$null)
+                $result.Objects = $objects.Count; $result.Errors = @($errors).Count; $result.Warnings = @($warnings).Count
+                $result.LastError = $(if (@($errors).Count) { [string]@($errors)[-1].Exception.Message } else { '' }); $result.LastWarning = [string]@($warnings)[-1].Message
+                $result.FirstWarningLength = [string]@($warnings)[0].Message.Length
+                $result.Alive = ($null -ne $script:ExoChild -and -not $script:ExoChild.Broken)
+                $result.Next = [string](Get-Recipient -Identity 'after' -ErrorAction Stop).Identity
+            }
+            finally { Stop-PcmExoChild -Context $Context }
+            [pscustomobject]$result
+        }
+        $outcome.Objects | Should -Be 1
+        $outcome.Warnings | Should -Be 51
+        $outcome.LastWarning | Should -BeLike '150 more warning(s) of Get-Recipient were not kept.'
+        $outcome.FirstWarningLength | Should -BeLessOrEqual 2200
+        if ($Action -eq 'Continue') { $outcome.Errors | Should -Be 51; $outcome.LastError | Should -BeLike '150 more error(s) of Get-Recipient were not kept.' } else { $outcome.Errors | Should -Be 0 }
+        $outcome.Alive | Should -BeTrue
+        $outcome.Next | Should -BeExactly 'after'
     }
     It 'ends the child and breaks the session when a call is stopped in the middle (Ctrl+C or the time limit), in a PowerShell of its own' {
         $work = Join-Path $script:Tree ('cancel-' + [guid]::NewGuid().ToString('N').Substring(0, 6))
