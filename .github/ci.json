@@ -36,6 +36,7 @@
     "tests/PraCloudMailbox.IntegrityPort.Tests.ps1",
     "tests/PraCloudMailbox.SecurityPorts.Tests.ps1",
     "tests/PraCloudMailbox.VerifiedModules.Tests.ps1",
+    "tests/PraCloudMailbox.ExoChild.Tests.ps1",
     "tests/PraRepository.Tests.ps1"
   ],
   "packageBuilder": "tools/New-PraCloudPackage.ps1",

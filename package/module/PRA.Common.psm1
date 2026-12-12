@@ -19,7 +19,7 @@
 
 .NOTES
     Author  : Nicolas Fabert
-    Version : 2.3.0
+    Version : 2.4.0
     History : see CHANGELOG.md
 #>
 #Requires -Version 7.6
@@ -1243,6 +1243,15 @@ function Merge-PcmConfiguration {
     }
 }
 
+function Get-PcmConfigurationValueError {
+    <# The refusal of a configuration value that is not one of the accepted words: the key, the accepted words, the value found and the file. #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([string]$File, [Parameter(Mandatory)][string]$Key, [Parameter(Mandatory)][string]$Accepted, [AllowNull()][object]$Value)
+    $shown = if ($null -eq $Value -or [string]::IsNullOrWhiteSpace([string]$Value)) { 'empty' } else { "'$Value'" }
+    return ('Configuration: {0} must be {1}: the value is {2} in {3}.' -f $Key, $Accepted, $shown, $File)
+}
+
 function Get-PcmDefaultConfiguration {
     <# Default values of every setting (the reference list of the valid keys). #>
     return @{
@@ -1261,7 +1270,7 @@ function Get-PcmDefaultConfiguration {
         Storage = @{ Protect='Off'; KeyFile=''; RecoveryKeyFile=''; CertificateThumbprint=''; RecoveryCertificateThumbprint='' }
         Cleanup = @{ MinGenerations=10; MinDays=90 }
         Cloud = @{ TenantId=''; Organization=''; AppId=''; CertificateThumbprint=''; DefaultUsageLocation=''; SignIn='Certificate'; UserPrincipalName='' }
-        Exo = @{ MinModuleVersion='3.10.1'; DisableWAM=$false }
+        Exo = @{ MinModuleVersion='3.10.1'; UseSubprocess=$false; ChildStart='Auto'; DisableWAM=$false }
         Polling = @{ IntervalSeconds=20; MailboxTimeoutMinutes=30; SyncTimeoutMinutes=30; HoldTimeoutMinutes=30; CallTimeoutMinutes=5 }
         Licensing = @{
             Users = @{ Mode='Group'; GroupId=''; SkuPartNumber='' }
@@ -1565,6 +1574,9 @@ function Import-PcmConfiguration {
     if ($config.Cloud.DefaultUsageLocation -and $config.Cloud.DefaultUsageLocation -notmatch '^[A-Za-z]{2}\z') { throw 'Configuration: Cloud.DefaultUsageLocation must be a two-letter country code (FR).' }
     if ($config.Cloud.DefaultUsageLocation) { $config.Cloud.DefaultUsageLocation = ([string]$config.Cloud.DefaultUsageLocation).ToUpperInvariant() }
     try { $null = [version]$config.Exo.MinModuleVersion } catch { throw 'Configuration: Exo.MinModuleVersion must be a version number (3.10.1).' }
+    $exoChildStart = Resolve-PcmOfficialValue ([string]$config.Exo.ChildStart) @('Auto', 'Stdin', 'File')
+    if (-not $exoChildStart) { throw (Get-PcmConfigurationValueError $file 'Exo.ChildStart' 'Auto, Stdin or File' $config.Exo.ChildStart) }
+    $config.Exo.ChildStart = $exoChildStart
     $polling = $config.Polling
     if ($polling.IntervalSeconds -lt 5 -or $polling.IntervalSeconds -gt 300) { throw 'Configuration: Polling.IntervalSeconds must be between 5 and 300.' }
     foreach ($name in @('MailboxTimeoutMinutes','SyncTimeoutMinutes','HoldTimeoutMinutes')) { if ($polling[$name] -lt 1 -or $polling[$name] -gt 720) { throw "Configuration: Polling.$name must be between 1 and 720." } }
