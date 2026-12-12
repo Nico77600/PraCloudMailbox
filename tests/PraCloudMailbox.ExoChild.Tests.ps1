@@ -578,6 +578,25 @@ Describe 'Release 2.4.0 - the arguments, the line, the pipe and the hashes of th
         @($outcome.Types) | Should -Be @('Allow')
         $outcome.Second | Should -Not -BeExactly 'created' -Because 'a second server of the same name is refused'
     }
+    It 'owns the pipe as the default owner of the token, so that a client opened with CurrentUserOnly connects (elevated account, SYSTEM)' {
+        $outcome = InModuleScope PRA.Cloud {
+            $name = 'pcmexo_' + [guid]::NewGuid().ToString('N')
+            $pipe = New-PcmExoPipe -Name $name
+            try {
+                $owner = [string][IO.Pipes.PipesAclExtensions]::GetAccessControl($pipe).GetOwner([Security.Principal.SecurityIdentifier]).Value
+                $accept = $pipe.WaitForConnectionAsync()
+                $client = [IO.Pipes.NamedPipeClientStream]::new('.', $name, [IO.Pipes.PipeDirection]::InOut, [IO.Pipes.PipeOptions]::CurrentUserOnly)
+                $connected = $false
+                try { $client.Connect(10000); $connected = $true } catch { $connected = $_.Exception.Message } finally { $client.Dispose() }
+                [pscustomobject]@{ Owner = $owner; Connected = $connected }
+            }
+            finally { $pipe.Dispose() }
+        }
+        $outcome.Owner | Should -Be ([Security.Principal.WindowsIdentity]::GetCurrent().Owner.Value)
+        $outcome.Connected | Should -BeTrue
+        $source = InModuleScope PRA.Cloud { (Get-Command New-PcmExoPipe).ScriptBlock.ToString() }
+        $source | Should -Match 'SetOwner\(\$identity\.Owner\)' -Because 'the owner of the pipe is the default owner of the token, not the user SID'
+    }
     It 'refuses a client that is not the child process that was started, before it can say anything (hostile pipe client)' {
         $channel = [hashtable]::Synchronized(@{ Name = ''; Stop = $false })
         $global:PcmHostile = $channel
@@ -1086,6 +1105,19 @@ Describe 'Release 2.4.0 - a real child process serves the Exchange Online comman
         $outcome.Cleared | Should -BeTrue
         $outcome.Function | Should -BeFalse
     }
+    It 'says the exit code of a child that ended before it connected to the pipe' {
+        $context = New-ChildContext -Start 'Stdin' -Name 'exitcode'
+        $message = InModuleScope PRA.Cloud -Parameters @{ Context = $context; Module = $script:Module } {
+            param($Context, $Module)
+            Mock Get-PcmExecutionPolicyState { [pscustomobject]@{ Effective = 'RemoteSigned'; Source = 'LocalMachine'; Enforced = $false } }
+            Mock Start-PcmExoChildAttempt {
+                $Session.ExitCode = 9
+                [pscustomobject]@{ Ok = $false; Started = $false; PolicyRefused = $false; Detail = ''; TimedOut = $false; Text = ''; Failure = ''; Hostile = $false }
+            }
+            try { Start-PcmExoChild -Context $Context -Module $Module; '' } catch { $_.Exception.Message }
+        }
+        $message | Should -BeLike 'The Exchange Online child process could not start (it ended before it answered, exit code 9). No sign-in was made.'
+    }
     It 'refuses to start a child for a module whose files were not hashed when it was checked' {
         $context = New-ChildContext -Start 'Stdin' -Name 'nohash'
         $bare = [pscustomobject]@{ Name = 'ExchangeOnlineManagement'; ManifestPath = $script:Module.ManifestPath; ModuleBase = $script:Module.ModuleBase; Version = '99.0.0'; MinimumVersion = '3.10.1' }
@@ -1216,7 +1248,7 @@ Describe 'Release 2.4.0 - a real child process serves the Exchange Online comman
             [pscustomobject]$result
         }
         $log = Read-ChildLog $context
-        $outcome.PSObject.Properties['Error'] | Should -BeNullOrEmpty -Because ([string]$outcome.Error + $log)
+        $outcome.PSObject.Properties['Error'] | Should -BeNullOrEmpty -Because ([string]$outcome.PSObject.Properties['Error']?.Value + $log)
         $outcome.Mode | Should -BeExactly 'File'
         $outcome.Connections | Should -Be 1
         ([regex]::Matches($log, '\[WARN +\] The execution policy refused a PowerShell file of the Exchange Online module in the child process started without -ExecutionPolicy Bypass')).Count | Should -Be 1
@@ -1243,7 +1275,7 @@ Describe 'Release 2.4.0 - a real child process serves the Exchange Online comman
             [pscustomobject]$result
         }
         $log = Read-ChildLog $context
-        $outcome.PSObject.Properties['Error'] | Should -BeNullOrEmpty -Because ([string]$outcome.Error + $log)
+        $outcome.PSObject.Properties['Error'] | Should -BeNullOrEmpty -Because ([string]$outcome.PSObject.Properties['Error']?.Value + $log)
         $outcome.Mode | Should -BeExactly 'File'
         $outcome.Connections | Should -Be 1
         $outcome.Read | Should -BeExactly 'bob@contoso.com'

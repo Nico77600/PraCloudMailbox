@@ -1415,13 +1415,13 @@ function Get-PcmPipeClientProcessId {
 }
 
 function New-PcmExoPipe {
-    <# The server end of the pipe of one start: one instance, the first one of that name, an access list that names the account of this run and nothing else, and buffers, so that a write does not wait for the reader. #>
+    <# The server end of the pipe of one start: one instance, the first one of that name, an access list that names the account of this run and nothing else, and buffers, so that a write does not wait for the reader. The pipe is owned by the default owner of the token (the administrators group for an elevated account and for SYSTEM), which is the owner that a client opened with CurrentUserOnly requires. #>
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Name)
     $security = [IO.Pipes.PipeSecurity]::new()
-    $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
-    $security.AddAccessRule([IO.Pipes.PipeAccessRule]::new($user, [IO.Pipes.PipeAccessRights]::ReadWrite, [Security.AccessControl.AccessControlType]::Allow))
-    $security.SetOwner($user)
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $security.AddAccessRule([IO.Pipes.PipeAccessRule]::new($identity.User, [IO.Pipes.PipeAccessRights]::ReadWrite, [Security.AccessControl.AccessControlType]::Allow))
+    $security.SetOwner($identity.Owner)
     return [IO.Pipes.NamedPipeServerStreamAcl]::Create($Name, [IO.Pipes.PipeDirection]::InOut, 1, [IO.Pipes.PipeTransmissionMode]::Byte, ([IO.Pipes.PipeOptions]::Asynchronous -bor [IO.Pipes.PipeOptions]::FirstPipeInstance), 65536, 65536, $security)
 }
 
@@ -1736,7 +1736,7 @@ function Start-PcmExoChild {
             if ($answer.PolicyRefused -and (Test-PcmExoPolicyRefusal -Policy $policy -Detail $answer.Detail)) { throw (Get-PcmExoPolicyRefusal -Context $Context -Policy $policy -Mode ([string]$session.Mode) -Detail $answer.Detail) }
             if ($answer.Hostile) { throw 'The Exchange Online child process could not start: the process that connected to the pipe is not the child process that was started. No sign-in was made.' }
             if ($answer.TimedOut) { throw ('The Exchange Online child process did not answer within {0} seconds. No sign-in was made.' -f $script:ExoChildStartSeconds) }
-            $why = if ($answer.Failure) { $answer.Failure } else { 'it ended before it answered' }
+            $why = if ($answer.Failure) { $answer.Failure } else { 'it ended before it answered, exit code {0}' -f [int]$session.ExitCode }
             throw ('The Exchange Online child process could not start ({0}){1}. No sign-in was made.' -f $why, $(if ($answer.Text) { ': ' + $answer.Text } else { '' }))
         }
         Install-PcmExoProxy -Session $session -Meta @(Get-PcmExoItem $session.Hello 'Commands')
