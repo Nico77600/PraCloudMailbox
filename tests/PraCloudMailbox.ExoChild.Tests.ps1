@@ -1118,6 +1118,32 @@ Describe 'Release 2.4.0 - a real child process serves the Exchange Online comman
         }
         $message | Should -BeLike 'The Exchange Online child process could not start (it ended before it answered, exit code 9). No sign-in was made.'
     }
+    It 'describes an item of the error list of a call that is an exception or a text and not an error record, under strict mode, with the identifier of the original when it has one' {
+        $facts = InModuleScope PRA.Cloud {
+            $ast = [Management.Automation.Language.Parser]::ParseInput((Get-PcmExoChildScript), [ref]$null, [ref]$null)
+            $names = @('Test-PcmExoSecurityError', 'Get-PcmExoErrorDetail', 'Limit-Text', 'Get-ErrorFact')
+            $definitions = (@($ast.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -in $names }, $true) | ForEach-Object { $_.Extent.Text }) -join "`n")
+            & {
+                Set-StrictMode -Version Latest
+                . ([scriptblock]::Create($definitions))
+                $record = [Management.Automation.ErrorRecord]::new([Exception]::new('record text'), 'Some.Id', [Management.Automation.ErrorCategory]::InvalidOperation, $null)
+                @{
+                    Record = Get-ErrorFact $record
+                    Exception = Get-ErrorFact ([Exception]::new('exception text'))
+                    Contained = Get-ErrorFact ([Management.Automation.RuntimeException]::new('contained text'))
+                    Text = Get-ErrorFact 'plain text'
+                }
+            }
+        }
+        $facts.Record.ErrorId | Should -BeExactly 'Some.Id'
+        $facts.Record.Message | Should -BeExactly 'record text'
+        $facts.Exception.ErrorId | Should -BeExactly 'ExchangeOnlineChildError'
+        $facts.Exception.Message | Should -BeExactly 'exception text'
+        $facts.Contained.ErrorId | Should -BeExactly 'RuntimeException'
+        $facts.Contained.Message | Should -BeExactly 'contained text'
+        $facts.Text.ErrorId | Should -BeExactly 'ExchangeOnlineChildError'
+        $facts.Text.Message | Should -BeExactly 'plain text'
+    }
     It 'refuses to start a child for a module whose files were not hashed when it was checked' {
         $context = New-ChildContext -Start 'Stdin' -Name 'nohash'
         $bare = [pscustomobject]@{ Name = 'ExchangeOnlineManagement'; ManifestPath = $script:Module.ManifestPath; ModuleBase = $script:Module.ModuleBase; Version = '99.0.0'; MinimumVersion = '3.10.1' }

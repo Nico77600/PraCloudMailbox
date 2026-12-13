@@ -1158,6 +1158,14 @@ function Limit-Text {
 }
 function Get-ErrorFact {
     param($ErrorRecord)
+    if ($ErrorRecord -isnot [Management.Automation.ErrorRecord]) {
+        $wrapped = if ($ErrorRecord -is [Management.Automation.IContainsErrorRecord]) { $ErrorRecord.ErrorRecord } else { $null }
+        if ($null -eq $wrapped) {
+            $inner = if ($ErrorRecord -is [Exception]) { $ErrorRecord } else { [Exception]::new([string]$ErrorRecord) }
+            $wrapped = [Management.Automation.ErrorRecord]::new($inner, 'ExchangeOnlineChildError', [Management.Automation.ErrorCategory]::NotSpecified, $null)
+        }
+        $ErrorRecord = $wrapped
+    }
     $chain = @(); $exception = $ErrorRecord.Exception; $depth = 0
     while ($null -ne $exception -and $depth -lt 5) {
         $remote = ''
