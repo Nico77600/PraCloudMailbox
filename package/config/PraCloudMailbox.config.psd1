@@ -156,7 +156,7 @@
     # The modules are checked before they are imported: every file of the copy that the tool imports must have a valid Microsoft signature (see Security.AcceptedModuleFileHashes for the one file
     # of Microsoft.Graph.Authentication that Microsoft publishes unsigned).
     #   UseSubprocess : $false (default) = Exchange Online runs in this PowerShell process. $true = every Exchange Online and Security & Compliance command runs in ONE child PowerShell 7 process of the run
-    #                (certificate sign-in, or interactive sign-in; Microsoft Graph stays in this process). Needed under the execution policy AllSigned: ExchangeOnlineManagement writes an unsigned temporary module
+    #                (certificate sign-in only: Cloud.SignIn = Interactive with UseSubprocess = $true is refused; Microsoft Graph stays in this process). Needed under the execution policy AllSigned: ExchangeOnlineManagement writes an unsigned temporary module
     #                when it connects, which that policy refuses in this process.
     #   ChildStart : how the child process starts (Auto, Stdin or File; any letter case; only used when UseSubprocess = $true). The script of the child always goes through its standard input: no script file is
     #                written and nothing is left on disk. Stdin = the execution policy of the computer applies to the child (AllSigned refuses it). File = -ExecutionPolicy Bypass for that child process only (nothing

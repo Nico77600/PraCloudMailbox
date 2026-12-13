@@ -1243,6 +1243,26 @@ function Merge-PcmConfiguration {
     }
 }
 
+$script:ExoChildInteractiveSupported = $false
+
+function Test-PcmExoChildInteractiveSupported {
+    <# The one switch that says whether an interactive sign-in may run in the Exchange Online child process (Exo.UseSubprocess). It is off: under AllSigned the child supports the certificate sign-in only. #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param()
+    return [bool]$script:ExoChildInteractiveSupported
+}
+
+function Get-PcmExoChildInteractiveRefusal {
+    <# The refusal of Cloud.SignIn = Interactive with Exo.UseSubprocess: the message and the Next steps, the same text in the configuration check, the setup lights and the run. #>
+    [CmdletBinding()]
+    param()
+    return [pscustomobject]@{
+        Message = 'Cloud.SignIn = Interactive cannot be used with Exo.UseSubprocess = $true: under AllSigned the Exchange Online child process supports the certificate sign-in only, and the interactive sign-in does not run in it.'
+        NextSteps = @('Use the certificate sign-in under AllSigned: set Cloud.SignIn = Certificate (see the administrator guide, chapter 4.3) and keep Exo.UseSubprocess = $true.',
+            'Or run the interactive sign-in where the execution policy allows Exchange Online in this process: set Exo.UseSubprocess = $false.') }
+}
+
 function Get-PcmConfigurationValueError {
     <# The refusal of a configuration value that is not one of the accepted words: the key, the accepted words, the value found and the file. #>
     [CmdletBinding()]
@@ -1538,6 +1558,10 @@ function Import-PcmConfiguration {
     $official = Resolve-PcmOfficialValue ([string]$cloud.SignIn) @('Certificate','Interactive')
     if (-not $official) { throw 'Configuration: Cloud.SignIn must be Certificate (the app registration signs in with its certificate) or Interactive (an administrator signs in with a Microsoft 365 account).' }
     $cloud.SignIn = $official
+    if ($official -eq 'Interactive' -and $config.Exo.UseSubprocess -eq $true -and -not (Test-PcmExoChildInteractiveSupported)) {
+        $refusal = Get-PcmExoChildInteractiveRefusal
+        throw ('Configuration: {0} {1}' -f $refusal.Message, ($refusal.NextSteps -join ' '))
+    }
     $cloud.UserPrincipalName = ([string]$cloud.UserPrincipalName).Trim()
     if ($cloud.UserPrincipalName -and $cloud.UserPrincipalName -notmatch '^[^@\s]+@[^@\s]+\z') { throw 'Configuration: Cloud.UserPrincipalName must be the sign-in name of the administrator (admin@contoso.com).' }
     if ($cloud.SignIn -eq 'Interactive' -and -not $cloud.TenantId) { throw 'Configuration: Cloud.SignIn = Interactive requires Cloud.TenantId (the sign-in must go to the right tenant).' }
@@ -3224,7 +3248,7 @@ function Write-PcmApplyEnded {
 
 Export-ModuleMember -Function ConvertFrom-PcmJson, ConvertTo-PcmBatchArgument, Get-PcmAcceptedModuleHash, Get-PcmUnsignedFileAdvice, Write-PcmGraphSkippedNotice, Get-PcmPinnedModuleFileHash, Write-PcmConsoleNotice, Get-PcmValue, Format-PcmDuration, Add-PcmIssue, Write-PcmLog, Write-PcmItem, Write-PcmProgress, Get-PcmDurationEstimate, Get-PcmRecoverWaveSize, ConvertTo-PcmSafeText,
     Write-PcmBanner, Write-PcmStep, Write-PcmPlan, Write-PcmStepState, Write-PcmStepCount, Write-PcmSummary, Write-PcmHost, Resolve-PcmPath, Import-PcmConfiguration, Get-PcmConfigurationWarning, Initialize-PcmAudit, Get-PcmOutcome, Complete-PcmRun,
-    Write-PcmEvent, Test-PcmStopRequest, Request-PcmOperator, Get-PcmOperatorIdentity, Get-PcmToolVersion, Get-PcmEngineReport, Test-PcmSameText, Get-PcmDistinctText, Resolve-PcmOfficialValue, Get-PcmCloudModuleReport,
+    Write-PcmEvent, Test-PcmStopRequest, Request-PcmOperator, Get-PcmOperatorIdentity, Get-PcmToolVersion, Get-PcmEngineReport, Test-PcmSameText, Get-PcmDistinctText, Resolve-PcmOfficialValue, Test-PcmExoChildInteractiveSupported, Get-PcmExoChildInteractiveRefusal, Get-PcmCloudModuleReport,
     Get-PcmReportHtml, Write-PcmReportHtml, Read-PcmReportData, Read-PcmGlobalReportData, ConvertTo-PcmHtmlText, Get-PcmGlobalModel, Write-PcmGlobalReport, Write-PcmGlobalReportHtml, Write-PcmGlobalReportCsv, Write-PcmGlobalEventsCsv, Format-PcmUtcText,
     Initialize-PcmPrivateFolder, ConvertTo-PcmCsvCell, ConvertTo-PcmCsvRow, Read-PcmCsvText,
     Get-PcmPhysicalPath, Get-PcmFolderExposure, Write-PcmFolderExposure, Format-PcmExposureRefusal, Get-PcmCertificateKeyExposure, Write-PcmCertificateWarning,

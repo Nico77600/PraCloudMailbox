@@ -33,8 +33,9 @@ function Find-PcmGuiCertificate {
 
 function Get-PcmGuiSignInLight {
     <# The light of the sign-in: the certificate (store, expiry, private key, host topology) or the interactive sign-in. Returns Status, Name, Detail and Ok. #>
-    param([string]$SignIn = 'Certificate', [string]$Thumbprint = '', [string]$AppId = '', [string]$Tenant = '', [object]$Find, [AllowNull()][object]$PartOfDomain = $null, [bool]$AcceptedHostTopology = $false, [bool]$DisableWam = $false, [bool]$DisableWamInvalid = $false)
+    param([string]$SignIn = 'Certificate', [string]$Thumbprint = '', [string]$AppId = '', [string]$Tenant = '', [object]$Find, [AllowNull()][object]$PartOfDomain = $null, [bool]$AcceptedHostTopology = $false, [bool]$DisableWam = $false, [bool]$DisableWamInvalid = $false, [bool]$UseSubprocess = $false)
     if ([string]::Equals($SignIn, 'Interactive', [StringComparison]::OrdinalIgnoreCase)) {
+        if ($UseSubprocess -and -not (Test-PcmExoChildInteractiveSupported)) { $refusal = Get-PcmExoChildInteractiveRefusal; return @{ Name = 'Sign-in: interactive'; Status = 'Fail'; Ok = $false; Detail = ($refusal.Message + ' ' + ($refusal.NextSteps -join ' ')) } }
         $build = [Environment]::OSVersion.Version.Build
         if ($build -lt 17763) { return @{ Name = 'Sign-in: interactive'; Status = 'Fail'; Ok = $false; Detail = 'The Windows account broker needs Windows 10 version 1809 or later.' } }
         if (-not $Tenant) { return @{ Name = 'Sign-in: interactive'; Status = 'Fail'; Ok = $false; Detail = 'An interactive sign-in needs the Tenant ID (Settings for this run, or Cloud.TenantId in the configuration).' } }
@@ -247,7 +248,7 @@ function Get-PcmGuiPrerequisite {
     $modulesOk = [bool]$report.Graph.Ok -and [bool]$report.Exo.Ok
     if ($modulesOk) { & $light 'Cloud modules' 'Ok' ('Microsoft.Graph.Authentication {0}, ExchangeOnlineManagement {1}.' -f $report.Graph.Version, $report.Exo.Version) }
     else { & $light 'Cloud modules' 'Fail' (@($report.Messages) -join ' ') }
-    $signLight = Get-PcmGuiSignInLight -SignIn ([string](& $get 'SignIn' 'Certificate')) -Thumbprint ([string](& $get 'Thumbprint' '')) -AppId ([string](& $get 'AppId' '')) -Tenant ([string](& $get 'Tenant' '')) -Find (& $get 'Certificate' $null) -PartOfDomain (& $get 'PartOfDomain' $null) -AcceptedHostTopology ([bool](& $get 'AcceptedHostTopology' $false)) -DisableWam ([bool](& $get 'DisableWam' $false)) -DisableWamInvalid ([bool](& $get 'DisableWamInvalid' $false))
+    $signLight = Get-PcmGuiSignInLight -SignIn ([string](& $get 'SignIn' 'Certificate')) -Thumbprint ([string](& $get 'Thumbprint' '')) -AppId ([string](& $get 'AppId' '')) -Tenant ([string](& $get 'Tenant' '')) -Find (& $get 'Certificate' $null) -PartOfDomain (& $get 'PartOfDomain' $null) -AcceptedHostTopology ([bool](& $get 'AcceptedHostTopology' $false)) -DisableWam ([bool](& $get 'DisableWam' $false)) -DisableWamInvalid ([bool](& $get 'DisableWamInvalid' $false)) -UseSubprocess ([bool](& $get 'UseSubprocess' $false))
     & $light $signLight.Name $signLight.Status $signLight.Detail
     $cloudBase = $coreOk -and $modulesOk -and [bool]$signLight.Ok
 

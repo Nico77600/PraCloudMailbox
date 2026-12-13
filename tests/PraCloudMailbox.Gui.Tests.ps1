@@ -334,6 +334,20 @@ Describe 'Console: what this computer can do' {
         (& $script:Gui $light 'interactive' '' '' '' $null).Status | Should -Be 'Fail'
         (& $script:Gui $light 'INTERACTIVE' '' '' '00000000-0000-0000-0000-000000000000' $null).Ok | Should -BeTrue
     }
+    It 'refuses the interactive sign-in with the Exchange Online child process on the light of the setup, whatever the letter case, with the Next steps (<SignIn>)' -ForEach @(@{ SignIn = 'Interactive' }, @{ SignIn = 'interactive' }, @{ SignIn = 'INTERACTIVE' }) {
+        $light = & $script:Gui { param($SignIn) Get-PcmGuiSignInLight -SignIn $SignIn -Tenant '00000000-0000-0000-0000-000000000000' -UseSubprocess $true } $SignIn
+        $light.Status | Should -BeExactly 'Fail'
+        $light.Ok | Should -BeFalse
+        $light.Detail | Should -BeLike 'Cloud.SignIn = Interactive cannot be used with Exo.UseSubprocess = $true*Use the certificate sign-in under AllSigned*Exo.UseSubprocess = $false.'
+        $other = & $script:Gui { param($SignIn) Get-PcmGuiSignInLight -SignIn $SignIn -Tenant '00000000-0000-0000-0000-000000000000' -UseSubprocess $false } $SignIn
+        $other.Ok | Should -BeTrue
+        $other.Detail | Should -Not -BeLike '*Exo.UseSubprocess*'
+        (& $script:Gui { Get-PcmGuiSignInLight -SignIn 'Certificate' -Thumbprint 'AA' -AppId 'id' -Find ([pscustomobject]@{ Certificate = [pscustomobject]@{ Subject = 'CN=x'; NotAfter = [datetime]::Now.AddDays(90); HasPrivateKey = $true }; Store = 'CurrentUser' }) -UseSubprocess $true }).Ok | Should -BeTrue
+    }
+    It 'refuses a run setting that makes the pair, as the engine does, before the run is started (<SignIn>)' -ForEach @(@{ SignIn = 'Interactive' }, @{ SignIn = 'interactive' }) {
+        { New-PcmGuiRunConfig -Root $script:Tool -ConfigPath $script:Fixture.Config -Overrides @{ Cloud = @{ TenantId = '11111111-2222-3333-4444-555555555555'; SignIn = $SignIn }; Exo = @{ UseSubprocess = $true } } } | Should -Throw '*Cloud.SignIn = Interactive cannot be used with Exo.UseSubprocess = $true*'
+        { New-PcmGuiRunConfig -Root $script:Tool -ConfigPath $script:Fixture.Config -Overrides @{ Cloud = @{ TenantId = '11111111-2222-3333-4444-555555555555'; SignIn = $SignIn }; Exo = @{ UseSubprocess = $false } } } | Should -Not -Throw
+    }
     It 'warns when the snapshot is older than the maximum age and fails when there is none' {
         $old = [pscustomobject]@{ Path = 'D:\PRA\snap.db'; Exists = $true; Id = 3; Taken = '2026-10-01 22:00'; AgeHours = 24.0 * 40; MaxAgeDays = 7; Error = '' }
         $detect = Get-PcmGuiPrerequisite -Request @{ Edition = 'Core'; Version = '7.6.10'; Modules = $script:Modules; Snapshot = $old; Pwsh = $script:Pwsh }

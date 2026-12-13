@@ -808,7 +808,6 @@ function Import-PcmVerifiedModule {
 # of the real commands send each call to the child through a named pipe (current user only, first instance, one token per start, the process id of the client checked); the child answers with plain
 # data (strings, numbers, booleans, lists and small property bags) that carries the properties that the call sites read, in chunks, never with serialized objects.
 $script:ExoChild = $null
-$script:ExoChildInteractiveSupported = $true
 $script:ExoChildBaseName = @('Connect-ExchangeOnline', 'Disconnect-ExchangeOnline', 'Connect-IPPSSession', 'Get-ConnectionInformation', 'Get-EXORecipient', 'Get-EXOMailbox')
 $script:ExoCommonParameter = @('Verbose', 'Debug', 'ErrorAction', 'WarningAction', 'InformationAction', 'ErrorVariable', 'WarningVariable', 'InformationVariable', 'OutVariable', 'OutBuffer', 'PipelineVariable', 'ProgressAction', 'WhatIf', 'Confirm')
 $script:ExoCommonAlias = @('vb', 'db', 'ea', 'wa', 'infa', 'ev', 'wv', 'iv', 'ov', 'ob', 'pv', 'proga', 'wi', 'cf')
@@ -1689,14 +1688,15 @@ function Stop-PcmExoChildProcess {
 }
 
 function Assert-PcmExoChildInteractive {
-    <# The one place that decides whether an interactive sign-in may run in the child process. Cloud.SignIn = Interactive with Exo.UseSubprocess is refused here, with its Next steps, when $script:ExoChildInteractiveSupported is $false. #>
+    <# The one place that decides whether an interactive sign-in may run in the child process. Cloud.SignIn = Interactive with Exo.UseSubprocess is refused here, with its Next steps, while Test-PcmExoChildInteractiveSupported answers $false. #>
     [CmdletBinding()]
     param([Parameter(Mandatory)][hashtable]$Context)
-    if ($script:ExoChildInteractiveSupported) { return }
-    $Context['NextSteps'] = @('Use the certificate sign-in (Cloud.SignIn = Certificate, see the administrator guide, chapter 4.3) with Exo.UseSubprocess = $true, or set Exo.UseSubprocess to $false on a computer whose execution policy is not AllSigned, then run the same command again.')
+    if (Test-PcmExoChildInteractiveSupported) { return }
+    $refusal = Get-PcmExoChildInteractiveRefusal
+    $Context['NextSteps'] = @($refusal.NextSteps)
     $Context['NextOnFailure'] = $true
     $Context['ModuleAdvice'] = @($Context['NextSteps'])
-    throw 'Cloud.SignIn = Interactive cannot be used with Exo.UseSubprocess in this version: the interactive sign-in of Exchange Online does not run in the child process. No sign-in was made.'
+    throw ($refusal.Message + ' No sign-in was made.')
 }
 
 function Start-PcmExoChild {
@@ -2141,6 +2141,7 @@ function Connect-PcmCloudInteractive {
     # Exo.DisableWAM is the one opt-in for the browser sign-in: Exchange Online gets -DisableWAM, Microsoft Graph gets its own option.
     $disableWam = Get-PcmValue (Get-PcmValue $Context.Config 'Exo' @{}) 'DisableWAM' $false
     if ($disableWam -isnot [bool]) { throw 'Exo.DisableWAM must be $true or $false.' }
+    if ((Get-PcmExoChildStartSetting -Context $Context).UseSubprocess) { Assert-PcmExoChildInteractive -Context $Context }
     # The Exchange Online module is checked before anything is signed in to, so that a refused copy stops the run before the Graph sign-in too.
     $exoModule = Get-PcmExoVerifiedModule -Context $Context
     Import-PcmGraphModule -Context $Context

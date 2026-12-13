@@ -841,12 +841,10 @@ Describe 'Release 2.4.0 - the stand-in functions, the plain answers and the erro
         }
         if ($Expect) { $text | Should -BeLike ('*' + $Expect + '*') } else { $text | Should -BeExactly '' }
     }
-    It 'refuses an interactive sign-in in the child at one place, with its Next steps, when that sign-in is switched off' {
+    It 'refuses an interactive sign-in in the child at one place, with its Next steps' {
         $outcome = InModuleScope PRA.Cloud {
             $context = @{ Config = @{ Cloud = @{ SignIn = 'Interactive' }; Exo = @{ UseSubprocess = $true; ChildStart = 'Auto' } } }
-            $script:ExoChildInteractiveSupported = $false
-            try { $message = try { Start-PcmExoChild -Context $context -Module ([pscustomobject]@{ Name = 'x' }); '' } catch { $_.Exception.Message } }
-            finally { $script:ExoChildInteractiveSupported = $true }
+            $message = try { Start-PcmExoChild -Context $context -Module ([pscustomobject]@{ Name = 'x' }); '' } catch { $_.Exception.Message }
             [pscustomobject]@{ Message = $message; Steps = @($context['NextSteps']); Cleared = ($null -eq $script:ExoChild) }
         }
         $outcome.Message | Should -BeLike 'Cloud.SignIn = Interactive cannot be used with Exo.UseSubprocess*No sign-in was made.'
@@ -1465,3 +1463,94 @@ Describe 'Release 2.4.0 - the sign-in of the run with the child process (product
     }
 }
 
+
+Describe 'Release 2.4.0 - the interactive sign-in is refused with the Exchange Online child process, early and the same way everywhere (production Common, Cloud and entry script)' -Tag 'Release240G' {
+    BeforeAll {
+        $script:Write = {
+            param([string]$Body)
+            $path = Join-Path $script:Tree ('cfg-g-' + [guid]::NewGuid().ToString('N').Substring(0, 6) + '.psd1')
+            [IO.File]::WriteAllText($path, "@{ Scope = @{ Mode = 'Auto' }; EntraConnect = @{ Mode = 'Manual' }; $Body }", (New-Object Text.UTF8Encoding($true)))
+            $path
+        }
+    }
+    It 'refuses Cloud.SignIn = Interactive with Exo.UseSubprocess = $true in the configuration, whatever the letter case (<Value>)' -ForEach @(@{ Value = 'Interactive' }, @{ Value = 'interactive' }, @{ Value = 'INTERACTIVE' }, @{ Value = 'iNtErAcTiVe' }) {
+        $path = & $script:Write "Cloud = @{ SignIn = '$Value'; TenantId = '33333333-3333-3333-3333-333333333333' }; Exo = @{ UseSubprocess = `$true }"
+        { Import-PcmConfiguration -Path $path -Root $script:Tree } | Should -Throw '*Configuration: Cloud.SignIn = Interactive cannot be used with Exo.UseSubprocess = $true*certificate sign-in only*Use the certificate sign-in under AllSigned*Cloud.SignIn = Certificate*Exo.UseSubprocess = $false*'
+    }
+    It 'accepts what is not that pair: the certificate sign-in with the child, the interactive sign-in without it, and the child with its default start (<Case>)' -ForEach @(
+        @{ Case = 'certificate with the child'; Body = "Cloud = @{ SignIn = 'certificate'; AppId = '22222222-2222-2222-2222-222222222222'; CertificateThumbprint = '0123456789ABCDEF0123456789ABCDEF01234567' }; Exo = @{ UseSubprocess = `$true; ChildStart = 'file' }" }
+        @{ Case = 'interactive without the child'; Body = "Cloud = @{ SignIn = 'INTERACTIVE'; TenantId = '33333333-3333-3333-3333-333333333333' }; Exo = @{ UseSubprocess = `$false }" }
+        @{ Case = 'interactive, the child not named'; Body = "Cloud = @{ SignIn = 'Interactive'; TenantId = '33333333-3333-3333-3333-333333333333' }" }) {
+        { Import-PcmConfiguration -Path (& $script:Write $Body) -Root $script:Tree } | Should -Not -Throw
+    }
+    It 'has one switch for it, in the Common module, that the configuration, the lights and the run all read' {
+        $outcome = InModuleScope PRA.Common {
+            $start = Test-PcmExoChildInteractiveSupported
+            $refusal = Get-PcmExoChildInteractiveRefusal
+            $script:ExoChildInteractiveSupported = $true
+            try { $on = Test-PcmExoChildInteractiveSupported } finally { $script:ExoChildInteractiveSupported = $false }
+            [pscustomobject]@{ Start = $start; On = $on; Message = $refusal.Message; Steps = @($refusal.NextSteps) }
+        }
+        $outcome.Start | Should -BeFalse
+        $outcome.On | Should -BeTrue
+        $outcome.Message | Should -BeLike 'Cloud.SignIn = Interactive cannot be used with Exo.UseSubprocess = $true*'
+        @($outcome.Steps).Count | Should -Be 2
+        $outcome.Steps[0] | Should -BeLike 'Use the certificate sign-in under AllSigned*'
+        $outcome.Steps[1] | Should -BeLike 'Or run the interactive sign-in where the execution policy allows Exchange Online in this process: set Exo.UseSubprocess = $false.'
+        $path = & $script:Write "Cloud = @{ SignIn = 'Interactive'; TenantId = '33333333-3333-3333-3333-333333333333' }; Exo = @{ UseSubprocess = `$true }"
+        InModuleScope PRA.Common { $script:ExoChildInteractiveSupported = $true }
+        try { { Import-PcmConfiguration -Path $path -Root $script:Tree } | Should -Not -Throw }
+        finally { InModuleScope PRA.Common { $script:ExoChildInteractiveSupported = $false } }
+    }
+    It 'refuses it in the run before any sign-in, with the house Next steps, when the configuration was not checked (<Start>)' -ForEach @(@{ Start = 'Auto' }, @{ Start = 'File' }) {
+        $context = New-ChildContext -Start $Start -SignIn 'Interactive' -Name 'refused'
+        $outcome = InModuleScope PRA.Cloud -Parameters @{ Context = $context } {
+            param($Context)
+            $global:PcmRefusal = New-Object 'Collections.Generic.List[string]'
+            Mock Test-PcmNonInteractiveProcess { $false }
+            Mock Get-PcmExoVerifiedModule { $global:PcmRefusal.Add('module check') }
+            Mock Import-PcmGraphModule { $global:PcmRefusal.Add('graph module') }
+            Mock Connect-MgGraph { $global:PcmRefusal.Add('Connect-MgGraph') }
+            Mock Start-PcmExoChild { $global:PcmRefusal.Add('child') }
+            $message = try { $null = Connect-PcmCloud -Context $Context; '' } catch { $_.Exception.Message }
+            $calls = @($global:PcmRefusal); Remove-Variable -Name PcmRefusal -Scope Global -ErrorAction SilentlyContinue
+            [pscustomobject]@{ Message = $message; Calls = $calls }
+        }
+        $outcome.Message | Should -BeLike 'Cloud.SignIn = Interactive cannot be used with Exo.UseSubprocess = $true*No sign-in was made.'
+        @($outcome.Calls).Count | Should -Be 0 -Because 'nothing is checked, imported, started or signed in to'
+        @($context.NextSteps).Count | Should -Be 2
+        $context.NextOnFailure | Should -BeTrue
+    }
+    It 'stops the command line with the error block, the Next steps and the exit code 1, before anything is read from Microsoft 365' {
+        $dir = Join-Path $script:Tree ('cli-' + [guid]::NewGuid().ToString('N').Substring(0, 6))
+        $storeDir = Join-Path $dir 'store'
+        $null = New-Item -ItemType Directory -Path $storeDir, (Join-Path $storeDir 'backup'), (Join-Path $dir 'logs'), (Join-Path $dir 'reports') -Force
+        $cfgPath = Join-Path $dir 'config.psd1'
+        $quote = { param($p) $p.Replace("'", "''") }
+        @"
+@{
+    Environment = 'PROD'
+    Exchange = @{ Server = 'EX01.contoso.com' }
+    Scope = @{ Mode = 'Auto' }
+    Store = @{ Path = '$(& $quote (Join-Path $storeDir 'PraCloudMailbox.db'))'; BackupFolder = '$(& $quote (Join-Path $storeDir 'backup'))'; JournalPath = '$(& $quote (Join-Path $storeDir 'PraCloudMailbox-journal.db'))' }
+    Cloud = @{ SignIn = 'interactive'; TenantId = '11111111-2222-3333-4444-555555555555'; Organization = 'contoso.onmicrosoft.com' }
+    Exo = @{ UseSubprocess = `$true }
+    EntraConnect = @{ Mode = 'Manual' }
+    Logging = @{ Folder = '$(& $quote (Join-Path $dir 'logs'))' }
+    Report = @{ Enabled = `$true; Folder = '$(& $quote (Join-Path $dir 'reports'))' }
+}
+"@ | Set-Content -LiteralPath $cfgPath -Encoding utf8
+        $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
+        $start.UseShellExecute = $false; $start.RedirectStandardOutput = $true; $start.RedirectStandardError = $true; $start.CreateNoWindow = $true
+        foreach ($argument in @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $script:Root 'Invoke-PraCloudMailbox.ps1'), '-Action', 'Check', '-ConfigPath', $cfgPath)) { $start.ArgumentList.Add($argument) }
+        $process = [Diagnostics.Process]::Start($start)
+        $out = $process.StandardOutput.ReadToEndAsync(); $err = $process.StandardError.ReadToEndAsync()
+        $null = $process.WaitForExit(120000)
+        $text = $out.Result + "`n" + $err.Result
+        $process.ExitCode | Should -Be 1 -Because $text
+        $text | Should -Match 'Cloud\.SignIn = Interactive cannot be used with Exo\.UseSubprocess = \$true'
+        $text | Should -Match 'Use the certificate sign-in under AllSigned'
+        $text | Should -Match 'Exo\.UseSubprocess = \$false'
+        $text | Should -Match 'RESULT: FAIL'
+    }
+}

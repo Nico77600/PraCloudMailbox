@@ -472,6 +472,7 @@ function Invoke-PcmGuiDetection {
         $wamSetting = Get-PcmValue $config.Exo 'DisableWAM' $false
         $request.DisableWam = ($wamSetting -is [bool]) -and $wamSetting
         $request.DisableWamInvalid = ($wamSetting -isnot [bool])
+        $request.UseSubprocess = ((Get-PcmValue $config.Exo 'UseSubprocess' $false) -eq $true)
         $request.AcceptedModuleHash = [string[]]@(Get-PcmAcceptedModuleHash -Config $config)
         $request.ExchangeServer = [string]$config.Exchange.Server
         $request.Snapshot = Get-PcmGuiSnapshotInfo -State $g.State
