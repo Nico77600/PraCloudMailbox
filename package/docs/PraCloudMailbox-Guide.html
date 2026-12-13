@@ -852,7 +852,7 @@ Install-Module ExchangeOnlineManagement -MinimumVersion 3.10.1 -Scope AllUsers -
 <tr>
 <td><code>AllSigned</code></td>
 <td>PowerShell checks the entry script <strong>before</strong> the tool starts and refuses a publisher that it does not trust: the tool cannot do that check for you.</td>
-<td>Add the publisher to the Trusted Publishers of the machine, after checking the thumbprint (below). A run without a window where PowerShell can ask (the daily Collect task, an action started by the console, which closes the standard input of its child) cannot answer the question: trust the publisher <strong>before</strong> you register the task or open the console, and trust the publishers of the Microsoft modules that the tool loads too (<code>Microsoft.Graph.Authentication</code> and <code>ExchangeOnlineManagement</code>), from a window where you can answer the prompt. ExchangeOnlineManagement writes an unsigned temporary module when it connects, and the policy refuses it in the process that imported the module: on the cloud admin server set <code>Exo.UseSubprocess = $true</code>, so that the Exchange Online part runs in a child process started with <code>-ExecutionPolicy Bypass</code> for itself only (see <code>Exo.ChildStart</code>; the tool checks the signature of the module files first), except under a Group Policy, where no start mode can work. Rehearse Collect under your own policy before you rely on it.</td>
+<td>Add the publisher to the Trusted Publishers of the machine, after checking the thumbprint (below). A run without a window where PowerShell can ask (the daily Collect task, an action started by the console, which closes the standard input of its child) cannot answer the question: trust the publisher <strong>before</strong> you register the task or open the console, and trust the publishers of the Microsoft modules that the tool loads too (<code>Microsoft.Graph.Authentication</code> and <code>ExchangeOnlineManagement</code>), from a window where you can answer the prompt. ExchangeOnlineManagement writes an unsigned temporary module when it connects, and the policy refuses it in the process that imported the module: on the cloud admin server set <code>Exo.UseSubprocess = $true</code> (certificate sign-in only), so that the Exchange Online part runs in a child process started with <code>-ExecutionPolicy Bypass</code> for itself only (see <code>Exo.ChildStart</code>; the tool checks the signature of the module files first), except under a Group Policy, where no start mode can work. Rehearse Collect under your own policy before you rely on it.</td>
 </tr>
 <tr>
 <td>Application control (WDAC, AppLocker)</td>
@@ -2372,7 +2372,7 @@ Close-PcmStore $journal
 <li>The Setup page of the console ends with a read-only <strong>Protection</strong> light (<a href="#protect-the-snapshot">chapter 7</a>). The SQLite engine is 3.55.0, with System.Data.SQLite 2.0.5.</li>
 </ul>
 </div></section>
-<footer>PRA Cloud Mailbox 2.4.0 · Nicolas Fabert · generated 2026-12-13 04:19 from PraCloudMailbox-Guide.md</footer></main>
+<footer>PRA Cloud Mailbox 2.4.0 · Nicolas Fabert · generated 2026-12-13 06:38 from PraCloudMailbox-Guide.md</footer></main>
 <button type="button" id="to-top" title="Back to top"><svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 14 6-6 6 6"/></svg></button>
 <dialog id="zoom"></dialog>
 <script>

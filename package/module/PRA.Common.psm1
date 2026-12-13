@@ -1246,7 +1246,7 @@ function Merge-PcmConfiguration {
 $script:ExoChildInteractiveSupported = $false
 
 function Test-PcmExoChildInteractiveSupported {
-    <# The one switch that says whether an interactive sign-in may run in the Exchange Online child process (Exo.UseSubprocess). It is off: under AllSigned the child supports the certificate sign-in only. #>
+    <# The one switch that says whether an interactive sign-in may run in the Exchange Online child process (Exo.UseSubprocess). It is off: the child supports the certificate sign-in only. #>
     [CmdletBinding()]
     [OutputType([bool])]
     param()
@@ -1258,7 +1258,7 @@ function Get-PcmExoChildInteractiveRefusal {
     [CmdletBinding()]
     param()
     return [pscustomobject]@{
-        Message = 'Cloud.SignIn = Interactive cannot be used with Exo.UseSubprocess = $true: under AllSigned the Exchange Online child process supports the certificate sign-in only, and the interactive sign-in does not run in it.'
+        Message = 'Cloud.SignIn = Interactive cannot be used with Exo.UseSubprocess = $true: the Exchange Online child process supports the certificate sign-in only, and the interactive sign-in does not run in it.'
         NextSteps = @('Use the certificate sign-in under AllSigned: set Cloud.SignIn = Certificate (see the administrator guide, chapter 4.3) and keep Exo.UseSubprocess = $true.',
             'Or run the interactive sign-in where the execution policy allows Exchange Online in this process: set Exo.UseSubprocess = $false.') }
 }

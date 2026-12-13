@@ -1475,7 +1475,7 @@ Describe 'Release 2.4.0 - the interactive sign-in is refused with the Exchange O
     }
     It 'refuses Cloud.SignIn = Interactive with Exo.UseSubprocess = $true in the configuration, whatever the letter case (<Value>)' -ForEach @(@{ Value = 'Interactive' }, @{ Value = 'interactive' }, @{ Value = 'INTERACTIVE' }, @{ Value = 'iNtErAcTiVe' }) {
         $path = & $script:Write "Cloud = @{ SignIn = '$Value'; TenantId = '33333333-3333-3333-3333-333333333333' }; Exo = @{ UseSubprocess = `$true }"
-        { Import-PcmConfiguration -Path $path -Root $script:Tree } | Should -Throw '*Configuration: Cloud.SignIn = Interactive cannot be used with Exo.UseSubprocess = $true*certificate sign-in only*Use the certificate sign-in under AllSigned*Cloud.SignIn = Certificate*Exo.UseSubprocess = $false*'
+        { Import-PcmConfiguration -Path $path -Root $script:Tree } | Should -Throw '*Configuration: Cloud.SignIn = Interactive cannot be used with Exo.UseSubprocess = $true: the Exchange Online child process supports the certificate sign-in only*Use the certificate sign-in under AllSigned*Cloud.SignIn = Certificate*Exo.UseSubprocess = $false*'
     }
     It 'accepts what is not that pair: the certificate sign-in with the child, the interactive sign-in without it, and the child with its default start (<Case>)' -ForEach @(
         @{ Case = 'certificate with the child'; Body = "Cloud = @{ SignIn = 'certificate'; AppId = '22222222-2222-2222-2222-222222222222'; CertificateThumbprint = '0123456789ABCDEF0123456789ABCDEF01234567' }; Exo = @{ UseSubprocess = `$true; ChildStart = 'file' }" }
@@ -1493,7 +1493,8 @@ Describe 'Release 2.4.0 - the interactive sign-in is refused with the Exchange O
         }
         $outcome.Start | Should -BeFalse
         $outcome.On | Should -BeTrue
-        $outcome.Message | Should -BeLike 'Cloud.SignIn = Interactive cannot be used with Exo.UseSubprocess = $true*'
+        $outcome.Message | Should -BeLike 'Cloud.SignIn = Interactive cannot be used with Exo.UseSubprocess = $true: the Exchange Online child process supports the certificate sign-in only*'
+        $outcome.Message | Should -Not -BeLike '*AllSigned*' -Because 'the refusal applies whenever Exo.UseSubprocess is true, whatever the policy'
         @($outcome.Steps).Count | Should -Be 2
         $outcome.Steps[0] | Should -BeLike 'Use the certificate sign-in under AllSigned*'
         $outcome.Steps[1] | Should -BeLike 'Or run the interactive sign-in where the execution policy allows Exchange Online in this process: set Exo.UseSubprocess = $false.'
