@@ -1,7 +1,7 @@
 ﻿---
 title: PRA Cloud Mailbox
 subtitle: User guide
-version: 2.3.0
+version: 2.4.0
 author: Nicolas Fabert
 updated: 2026-12-11
 runtime: PowerShell 7.6 (engine and console)
@@ -164,12 +164,12 @@ You do this part **one time**. It is best to do it **before** the disaster, as a
 
 **Do:**
 
-1. Download `PraCloudMailbox-2.3.0.zip` and its `.sha256` file from the release page of the project. Take the two files named in the **Assets** list. Do **not** take the "Source code" archives: they are not the tool.
+1. Download `PraCloudMailbox-2.4.0.zip` and its `.sha256` file from the release page of the project. Take the two files named in the **Assets** list. Do **not** take the "Source code" archives: they are not the tool.
 2. Check the checksum. Open **PowerShell 7** (Start button, type `PowerShell 7`). Run these two lines in the folder of the download:
 
 ```powershell
-(Get-FileHash .\PraCloudMailbox-2.3.0.zip -Algorithm SHA256).Hash
-Get-Content .\PraCloudMailbox-2.3.0.zip.sha256
+(Get-FileHash .\PraCloudMailbox-2.4.0.zip -Algorithm SHA256).Hash
+Get-Content .\PraCloudMailbox-2.4.0.zip.sha256
 ```
 
 3. Compare the two values. The text file holds the hash, two spaces, and the file name. The letters can be capital or small. The hash must be the same.
@@ -335,7 +335,9 @@ The run uses a copy of your settings. The tool lists every difference in the ban
 
 **Interactive sign-in.** With **Interactive sign-in**, an administrator signs in to Microsoft 365 in a window, instead of the certificate. The tool opens a **Microsoft sign-in window** on its own console. This works only when someone is at the keyboard. It cannot work in a scheduled task. Set `Cloud.SignIn` to `Interactive` in the file to make it the default.
 
-The sign-in window can open **behind other windows**. The black window of the run says so in one line. Look for the Microsoft window in the Windows taskbar, and sign in. Keep the black window open. If the window never appears, ask your administrator to set `Exo.DisableWAM` to `$true`: the sign-in then opens in your browser. A computer with the `AllSigned` policy cannot sign in to Exchange Online at all, with the interactive sign-in or with the certificate. Your administrator then runs the checks and the conversions on a computer whose policy is `RemoteSigned`.
+The sign-in window can open **behind other windows**. The black window of the run says so in one line. Look for the Microsoft window in the Windows taskbar, and sign in. Keep the black window open. If the window never appears, ask your administrator to set `Exo.DisableWAM` to `$true`: the sign-in then opens in your browser.
+
+> **Note, the `AllSigned` policy.** On a computer with the `AllSigned` policy, your administrator sets `Exo.UseSubprocess` to `$true`. The Exchange Online part then runs in a second PowerShell process. The tool starts it and ends it by itself, and the policy is relaxed for that process only. There, the interactive sign-in is not available: ask your administrator for the certificate sign-in. The tool refuses the interactive sign-in before it signs in.
 
 ### 7 · Collect once, then check
 

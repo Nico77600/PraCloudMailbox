@@ -24,7 +24,7 @@
 
 .NOTES
     Author  : Nicolas Fabert
-    Version : 2.3.0
+    Version : 2.4.0
 #>
 #Requires -Version 7.6
 Set-StrictMode -Version Latest
@@ -719,10 +719,10 @@ function Get-PcmModuleCandidate {
 function Get-PcmVerifiedModule {
     <# The copy of a module that the tool may import by its full path: the highest installed version at -MinimumVersion or later, or exactly -RequiredVersion, and when several folders hold that version, the first one in the module path (the one that PowerShell would import by name). All the files of that folder must have a valid Microsoft signature (see Test-PcmModuleSignature). The answer is kept for the run. A module that is missing or not validly signed stops the run with an error and Next steps, before anything is imported or sent to Microsoft 365: a copy of the same name and version placed earlier in the module path, in a folder that a user can write to, would otherwise run inside the tool. #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)][hashtable]$Context, [Parameter(Mandatory)][string]$Name, [version]$MinimumVersion, [version]$RequiredVersion)
+    param([Parameter(Mandatory)][hashtable]$Context, [Parameter(Mandatory)][string]$Name, [version]$MinimumVersion, [version]$RequiredVersion, [switch]$Hash)
     $pickKey = ('{0}|{1}|{2}' -f $Name, $MinimumVersion, $RequiredVersion).ToLowerInvariant()
     if (-not $Context.ContainsKey('ModulePicked')) { $Context['ModulePicked'] = @{} }
-    if ($Context['ModulePicked'].ContainsKey($pickKey)) { return $Context['ModulePicked'][$pickKey] }
+    if ($Context['ModulePicked'].ContainsKey($pickKey) -and (-not $Hash -or $null -ne (Get-PcmValue $Context['ModulePicked'][$pickKey] 'FileHashes' $null))) { return $Context['ModulePicked'][$pickKey] }
     $pick = $null
     foreach ($candidate in @(Get-PcmModuleCandidate -Name $Name)) {
         $version = [version]$candidate.Version
@@ -740,7 +740,25 @@ function Get-PcmVerifiedModule {
     $module = $pick
     $key = ([string]$module.Path).ToLowerInvariant()
     if (-not $Context.ContainsKey('ModuleVerified')) { $Context['ModuleVerified'] = @{} }
-    if (-not $Context['ModuleVerified'].ContainsKey($key)) { $Context['ModuleVerified'][$key] = Test-PcmModuleSignature -ModuleBase ([string]$module.ModuleBase) -Module $Name -Version ([string]$module.Version) -AcceptedHash @(Get-PcmAcceptedModuleHash -Config (Get-PcmValue $Context 'Config' @{})) }
+    if (-not $Context.ContainsKey('ModuleHashes')) { $Context['ModuleHashes'] = @{} }
+    if ($Hash -and -not $Context['ModuleHashes'].ContainsKey($key)) { $Context['ModuleVerified'].Remove($key) }
+    if (-not $Context['ModuleVerified'].ContainsKey($key)) {
+        $before = $null
+        if ($Hash) { $before = Get-PcmModuleFileHash -ModuleBase ([string]$module.ModuleBase) }
+        $Context['ModuleVerified'][$key] = Test-PcmModuleSignature -ModuleBase ([string]$module.ModuleBase) -Module $Name -Version ([string]$module.Version) -AcceptedHash @(Get-PcmAcceptedModuleHash -Config (Get-PcmValue $Context 'Config' @{}))
+        if ($Hash -and $Context['ModuleVerified'][$key].Ok) {
+            $after = Get-PcmModuleFileHash -ModuleBase ([string]$module.ModuleBase)
+            $problem = if (-not $before.Ok -or -not $after.Ok) { ('a file of the folder cannot be hashed or is a link to another place ({0})' -f ((@($before.Problems) + @($after.Problems) | Select-Object -First 3) -join '; ')) } elseif (-not (Test-PcmModuleFileHashSame -Left $before -Right $after)) { 'a file of the folder changed while the tool checked its signature' } else { '' }
+            if ($problem) {
+                $Context['ModuleVerified'].Remove($key)
+                $Context['NextSteps'] = @(('Install the module again from the PowerShell Gallery and do not edit its files: {0}, in a window opened as administrator. Then run the same command again.' -f $install))
+                $Context['NextOnFailure'] = $true
+                $Context['ModuleAdvice'] = @($Context['NextSteps'])
+                throw ('{0} {1} ({2}) cannot be used by the child process: {3}. The child process imports only the files that the tool checked and hashed. The module was not imported and no sign-in or call was made with it.' -f $Name, $module.Version, [string]$module.ModuleBase, $problem)
+            }
+            $Context['ModuleHashes'][$key] = $after
+        }
+    }
     $check = $Context['ModuleVerified'][$key]
     if (-not $check.Ok) {
         $Context['NextSteps'] = @(('Install the module again from the PowerShell Gallery and do not edit its files: {0}, in a window opened as administrator. If the folder named in the error is a copy that you did not install (one that sits earlier in the module path than the installed copy), delete it; the folders that PowerShell searches are listed by $env:PSModulePath. Then run the same command again.' -f $install),
@@ -755,6 +773,7 @@ function Get-PcmVerifiedModule {
         throw ('{0} {1} ({2}) is not validly signed by Microsoft: {3} problem(s) in {4} file(s), first: {5}. The tool imports only a module whose files it has checked itself, so that a copy of the same name and version placed earlier in the module path cannot run in it. The module was not imported and no sign-in or call was made with it.' -f $Name, $module.Version, [string]$module.ModuleBase, $check.ProblemCount, $check.Checked, (@($check.Problems) -join '; '))
     }
     $answer = [pscustomobject]@{ Name = $Name; ManifestPath = [string]$module.Path; ModuleBase = [string]$module.ModuleBase; Version = [string]$module.Version; MinimumVersion = $(if ($null -ne $MinimumVersion) { [string]$MinimumVersion } else { '' }) }
+    if ($Hash) { $answer | Add-Member -NotePropertyName FileHashes -NotePropertyValue $Context['ModuleHashes'][$key] }
     $Context['ModulePicked'][$pickKey] = $answer
     return $answer
 }
@@ -766,7 +785,7 @@ function Get-PcmExoVerifiedModule {
     $exo = Get-PcmValue $Context.Config 'Exo' @{}
     $minimum = [version][string](Get-PcmValue $exo 'MinModuleVersion' $script:MinExoVersion)
     if ($minimum -lt [version]$script:MinExoVersion) { $minimum = [version]$script:MinExoVersion }
-    return (Get-PcmVerifiedModule -Context $Context -Name 'ExchangeOnlineManagement' -MinimumVersion $minimum)
+    return (Get-PcmVerifiedModule -Context $Context -Name 'ExchangeOnlineManagement' -MinimumVersion $minimum -Hash:((Get-PcmValue $exo 'UseSubprocess' $false) -eq $true))
 }
 
 function Import-PcmVerifiedModule {
@@ -779,6 +798,1195 @@ function Import-PcmVerifiedModule {
         throw ('The {0} module that is loaded is not the one that the tool checked ({1}). Close this window and start the tool in a new PowerShell 7 window.' -f $Module.Name, $Module.ModuleBase)
     }
 }
+
+#region Exchange Online in a child process ---------------------------------------------------------
+
+# Exo.UseSubprocess puts the Exchange Online and Security & Compliance connections of the run in ONE child PowerShell 7 process. ExchangeOnlineManagement writes an unsigned temporary
+# module when it connects, which the execution policy AllSigned refuses; the child started with -ExecutionPolicy Bypass (Exo.ChildStart) is not bound by it, and the tool has already
+# checked and hashed every file of the module (Get-PcmExoVerifiedModule), which the child checks again just before it imports it. The script of the child, its request and the token of the
+# start go through its standard input only: nothing is written to disk. The commands of Exchange Online keep their names in this process: global functions generated from the metadata
+# of the real commands send each call to the child through a named pipe (current user only, first instance, one token per start, the process id of the client checked); the child answers with plain
+# data (strings, numbers, booleans, lists and small property bags) that carries the properties that the call sites read, in chunks, never with serialized objects.
+$script:ExoChild = $null
+$script:ExoChildBaseName = @('Connect-ExchangeOnline', 'Disconnect-ExchangeOnline', 'Connect-IPPSSession', 'Get-ConnectionInformation', 'Get-EXORecipient', 'Get-EXOMailbox')
+$script:ExoCommonParameter = @('Verbose', 'Debug', 'ErrorAction', 'WarningAction', 'InformationAction', 'ErrorVariable', 'WarningVariable', 'InformationVariable', 'OutVariable', 'OutBuffer', 'PipelineVariable', 'ProgressAction', 'WhatIf', 'Confirm')
+$script:ExoCommonAlias = @('vb', 'db', 'ea', 'wa', 'infa', 'ev', 'wv', 'iv', 'ov', 'ob', 'pv', 'proga', 'wi', 'cf')
+$script:ExoChildStartSeconds = 120
+$script:ExoMessageLimit = 4194304
+$script:ExoChunkWindowSeconds = 120
+
+function Get-PcmExoItem {
+    <# The items of a list member of an object (a message of the child), one by one: nothing for a member that is missing or empty, the value itself for a member that holds one item. #>
+    [CmdletBinding()]
+    param([AllowNull()][object]$Object, [Parameter(Mandatory)][string]$Name)
+    $value = Get-PcmValue $Object $Name $null
+    if ($null -eq $value) { return }
+    foreach ($item in @($value)) { $item }
+}
+
+function Get-PcmExecutionPolicyState {
+    <# The execution policy that this process obeys: Effective (the policy of the first scope that defines one, in the order MachinePolicy, UserPolicy, Process, CurrentUser, LocalMachine), Source (that scope) and Enforced (true when the source is a Group Policy scope, MachinePolicy or UserPolicy, which the -ExecutionPolicy parameter of a child process cannot override). Scopes and policies are read as the names of the enumeration, never as translated text. Effective is empty when the policy cannot be read. #>
+    [CmdletBinding()]
+    param()
+    $effective = ''; $source = ''
+    try {
+        foreach ($entry in @(Get-ExecutionPolicy -List)) {
+            if (-not (Test-PcmSameText ([string]$entry.ExecutionPolicy) 'Undefined')) { $effective = [string]$entry.ExecutionPolicy; $source = [string]$entry.Scope; break }
+        }
+        if (-not $effective) { $effective = [string](Get-ExecutionPolicy) }
+    }
+    catch { $effective = ''; $source = '' }
+    return [pscustomobject]@{ Effective = $effective; Source = $source; Enforced = ((Test-PcmSameText $source 'MachinePolicy') -or (Test-PcmSameText $source 'UserPolicy')) }
+}
+
+function Test-PcmExoSecurityError {
+    <# True when an error is the refusal of a script, a module or its format and type files by the execution policy or by a signature check. It is recognised by its type (PSSecurityException), its error identifier (UnauthorizedAccess, or FormatXmlUpdateException and TypesXmlUpdateException, which is how PowerShell reports a module whose format or type file the policy refuses) or its category (SecurityError), in the exception and in every inner exception, and never by the words of its message, which are in the language of Windows. Self-contained: the Exchange Online child process runs this text too. #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param([Parameter(Mandatory)]$ErrorRecord)
+    $identifiers = [Collections.Generic.List[string]]::new()
+    $identifiers.Add([string]$ErrorRecord.FullyQualifiedErrorId)
+    if ($ErrorRecord.CategoryInfo.Category.Equals([System.Management.Automation.ErrorCategory]::SecurityError)) { return $true }
+    $exception = $ErrorRecord.Exception
+    $depth = 0
+    while ($null -ne $exception -and $depth -lt 10) {
+        if ($exception -is [System.Management.Automation.PSSecurityException]) { return $true }
+        if ($exception -is [System.UnauthorizedAccessException] -and $ErrorRecord.CategoryInfo.Category.Equals([System.Management.Automation.ErrorCategory]::OperationStopped) -and ([string]$exception.Message).IndexOf('about_Execution_Policies', [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true }
+        if ($exception -is [System.Management.Automation.IContainsErrorRecord] -and $null -ne $exception.ErrorRecord) {
+            $identifiers.Add([string]$exception.ErrorRecord.FullyQualifiedErrorId)
+            if ($exception.ErrorRecord.CategoryInfo.Category.Equals([System.Management.Automation.ErrorCategory]::SecurityError)) { return $true }
+        }
+        $exception = $exception.InnerException
+        $depth++
+    }
+    foreach ($identifier in $identifiers) {
+        foreach ($known in @('UnauthorizedAccess', 'FormatXmlUpdateException', 'TypesXmlUpdateException')) {
+            if ($identifier.Equals($known, [StringComparison]::OrdinalIgnoreCase) -or $identifier.StartsWith($known + ',', [StringComparison]::OrdinalIgnoreCase)) { return $true }
+        }
+    }
+    return $false
+}
+
+function Get-PcmExoErrorDetail {
+    <# The type and the error identifier of an error as 'Type|Identifier', for the error text: the type is the first PSSecurityException of the exception chain when there is one, else the type of the exception. Self-contained: the Exchange Online child process runs this text too. #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)]$ErrorRecord)
+    $type = $ErrorRecord.Exception.GetType().FullName
+    $identifier = [string]$ErrorRecord.FullyQualifiedErrorId
+    $exception = $ErrorRecord.Exception
+    $depth = 0
+    while ($null -ne $exception -and $depth -lt 10) {
+        if ($exception -is [System.Management.Automation.PSSecurityException]) { $type = $exception.GetType().FullName; break }
+        if ($exception -is [System.UnauthorizedAccessException] -and $ErrorRecord.CategoryInfo.Category.Equals([System.Management.Automation.ErrorCategory]::OperationStopped) -and ([string]$exception.Message).IndexOf('about_Execution_Policies', [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+            $type = $exception.GetType().FullName; $identifier = 'UnauthorizedAccess'; break
+        }
+        $exception = $exception.InnerException
+        $depth++
+    }
+    return ([string]$type + '|' + $identifier)
+}
+
+function Test-PcmExoPolicyRefusal {
+    <# True when a security error of the Exchange Online connection is to be told as a refusal by the execution policy: the policy in force is AllSigned, or the error is a PSSecurityException, or its identifier is UnauthorizedAccess. Detail is 'Type|Identifier' (see Get-PcmExoErrorDetail). Any other security-looking error (the refusal of a format file under another policy, for example) is reported as it is. #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param([Parameter(Mandatory)]$Policy, [string]$Detail = '')
+    if (Test-PcmSameText ([string](Get-PcmValue $Policy 'Effective' '')) 'AllSigned') { return $true }
+    $parts = $Detail.Split('|')
+    $type = [string]$parts[0]
+    $identifier = if ($parts.Count -gt 1) { [string]$parts[1] } else { '' }
+    if ($type.EndsWith('PSSecurityException', [StringComparison]::OrdinalIgnoreCase)) { return $true }
+    return ($identifier.Equals('UnauthorizedAccess', [StringComparison]::OrdinalIgnoreCase) -or $identifier.StartsWith('UnauthorizedAccess,', [StringComparison]::OrdinalIgnoreCase))
+}
+
+function Get-PcmExoPolicyRefusal {
+    <# The error text for an Exchange Online connection that the execution policy refused, and the Next steps of the run that go with it. Mode is the way Exchange Online is reached: Stdin or File (the child process, without or with -ExecutionPolicy Bypass) or InProcess. Detail is 'Type|Identifier' of the original error and ends the text. A Group Policy, or a refusal that -ExecutionPolicy Bypass of the child did not lift, cannot be solved by the tool: the text says what to ask for. #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)][hashtable]$Context, [Parameter(Mandatory)]$Policy, [Parameter(Mandatory)][ValidateSet('Stdin', 'File', 'InProcess')][string]$Mode, [string]$Detail = '')
+    $effective = [string](Get-PcmValue $Policy 'Effective' ''); $source = [string](Get-PcmValue $Policy 'Source' '')
+    $group = [bool](Get-PcmValue $Policy 'Enforced' $false)
+    $allSigned = Test-PcmSameText $effective 'AllSigned'
+    $name = if ($effective) { $effective } else { 'in force' }
+    $because = if ($allSigned) { ' (ExchangeOnlineManagement writes an unsigned temporary module when it connects)' } else { '' }
+    $original = if ($Detail) { ' Error: ' + $Detail.Replace('|', ', ') + '.' } else { '' }
+    $trust = 'Under AllSigned the publishers of the Microsoft modules (PowerShell, Active Directory, Microsoft Graph, ExchangeOnlineManagement) must also be in the Trusted Publishers of this computer: a run without a console cannot ask you to trust them.'
+    if ($group) {
+        $text = ('The Exchange Online part cannot run on this computer: the execution policy {0} is set by Group Policy ({1}) and refuses a PowerShell file that the Exchange Online module needs{2}. The -ExecutionPolicy parameter of a child process cannot override a Group Policy, so no value of Exo.ChildStart and no in-process connection can work here. No command was run in Exchange Online.' -f $name, $source, $because)
+        $steps = @(('Ask the administrator of that Group Policy for an exception for this computer (an execution policy of RemoteSigned or less), or run the Exchange Online part on a computer where {0} is not enforced by Group Policy.' -f $name))
+    }
+    elseif (Test-PcmSameText $Mode 'File') {
+        $text = ('The execution policy ({0}) refused a PowerShell file of the Exchange Online module even in a child process started with -ExecutionPolicy Bypass, so a policy stronger than a process setting applies (Get-ExecutionPolicy -List: MachinePolicy and UserPolicy come first). No command was run in Exchange Online.' -f $name)
+        $steps = @('Look at Get-ExecutionPolicy -List and ask the administrator of the policy that applies for an exception for this computer (RemoteSigned or less), or run the Exchange Online part on a computer where it is not enforced.')
+    }
+    elseif (Test-PcmSameText $Mode 'Stdin') {
+        $text = ('The execution policy ({0}) refused a PowerShell file of the Exchange Online module in the child process started from its standard input{1}. Exo.ChildStart = Stdin cannot work under the execution policy {0}. No command was run in Exchange Online.' -f $name, $because)
+        $steps = @('Set Exo.ChildStart to Auto or File in the configuration file, then run the same command again: the child process is then started with -ExecutionPolicy Bypass for that process only, and nothing else of the policy changes.')
+    }
+    else {
+        $text = ('The execution policy ({0}) refused a PowerShell file of the Exchange Online module in this PowerShell process{1}, so Exchange Online cannot be reached in process under the execution policy {0}. No command was run in Exchange Online.' -f $name, $because)
+        $steps = @('Set Exo.UseSubprocess = $true in the configuration file, then run the same command again: Exchange Online then runs in a child process started with -ExecutionPolicy Bypass for that process only.')
+    }
+    if ($allSigned) { $steps += $trust }
+    $Context['NextSteps'] = $steps
+    $Context['NextOnFailure'] = $true
+    $Context['ModuleAdvice'] = @($Context['NextSteps'])
+    return ($text + $original)
+}
+
+function Get-PcmExoInProcessRefusal {
+    <# The refusal text for a sign-in or an import in this process that the execution policy refused, or an empty text when the error is not such a refusal (or when the Exchange Online part runs in the child process, which tells its own refusals). #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)][hashtable]$Context, [Parameter(Mandatory)]$ErrorRecord)
+    if ($null -ne $script:ExoChild -or -not (Test-PcmExoSecurityError $ErrorRecord)) { return '' }
+    $state = Get-PcmExecutionPolicyState
+    $detail = Get-PcmExoErrorDetail $ErrorRecord
+    if (-not (Test-PcmExoPolicyRefusal -Policy $state -Detail $detail)) { return '' }
+    return (Get-PcmExoPolicyRefusal -Context $Context -Policy $state -Mode 'InProcess' -Detail $detail)
+}
+
+function Get-PcmExoChildStartSetting {
+    <# Exo.UseSubprocess (a boolean, off by default) and Exo.ChildStart (Auto, Stdin or File, letter case ignored, Auto by default) as the run reads them. #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Context)
+    $exo = Get-PcmValue (Get-PcmValue $Context 'Config' @{}) 'Exo' @{}
+    $use = Get-PcmValue $exo 'UseSubprocess' $false
+    if ($use -isnot [bool]) { throw 'Exo.UseSubprocess must be $true or $false.' }
+    $start = Resolve-PcmOfficialValue ([string](Get-PcmValue $exo 'ChildStart' 'Auto')) @('Auto', 'Stdin', 'File')
+    if ($null -eq $start) { throw 'Exo.ChildStart must be Auto, Stdin or File.' }
+    return [pscustomobject]@{ UseSubprocess = [bool]$use; ChildStart = $start }
+}
+
+function Get-PcmExoChildPlan {
+    <# The start modes that the run tries, in order, for a value of Exo.ChildStart and a policy (see Get-PcmExecutionPolicyState). Stdin: the script goes through the standard input and the policy of the computer applies to the child. File: the script goes through the standard input too, and the child is started with -ExecutionPolicy Bypass for that process only (no script file is written). Auto: Stdin, then File when the child never ran or the policy refused a file before any sign-in; under AllSigned File at once; under a Group Policy that enforces AllSigned one Stdin start, and File is refused (RefuseFile) because a process parameter cannot override a Group Policy. #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$ChildStart, [Parameter(Mandatory)]$Policy)
+    $allSigned = Test-PcmSameText ([string](Get-PcmValue $Policy 'Effective' '')) 'AllSigned'
+    $byGroupPolicy = $allSigned -and [bool](Get-PcmValue $Policy 'Enforced' $false)
+    $attempts = @(if (Test-PcmSameText $ChildStart 'Stdin') { 'Stdin' } elseif (Test-PcmSameText $ChildStart 'File') { 'File' }
+        elseif ($byGroupPolicy) { 'Stdin' } elseif ($allSigned) { 'File' } else { 'Stdin'; 'File' })
+    return [pscustomobject]@{ Attempts = $attempts; AllSigned = $allSigned; ByGroupPolicy = $byGroupPolicy; RefuseFile = ($byGroupPolicy -and (Test-PcmSameText $ChildStart 'File')) }
+}
+
+function Test-PcmExoChildFallback {
+    <# True when the child started without -ExecutionPolicy Bypass may be started once more with it: only in Stdin mode, only for the first start, never after a timeout. And only when the child never ran its script, or when it ran and the execution policy refused a PowerShell file in its start-up check (PolicyRefused: no sign-in had been made). #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param([Parameter(Mandatory)][string]$Mode, [Parameter(Mandatory)][int]$Attempt, [Parameter(Mandatory)][int]$Attempts, [Parameter(Mandatory)][bool]$Started, [Parameter(Mandatory)][bool]$Connected, [Parameter(Mandatory)][bool]$TimedOut, [bool]$PolicyRefused = $false)
+    return ((Test-PcmSameText $Mode 'Stdin') -and ($Attempt + 1) -lt $Attempts -and -not $Connected -and -not $TimedOut -and (-not $Started -or $PolicyRefused))
+}
+
+function Get-PcmExoChildArgumentList {
+    <# The command line arguments of the child, one item each. The script always comes through the standard input. Stdin: the policy of the computer applies. File: -ExecutionPolicy Bypass for that process only. -NonInteractive is left out for an interactive sign-in, which needs a window where the person can answer. #>
+    [CmdletBinding()]
+    [OutputType([string[]])]
+    param([Parameter(Mandatory)][ValidateSet('Stdin', 'File')][string]$Mode, [switch]$Interactive)
+    $arguments = @('-NoLogo', '-NoProfile')
+    if (-not $Interactive) { $arguments += '-NonInteractive' }
+    if (Test-PcmSameText $Mode 'File') { $arguments += @('-ExecutionPolicy', 'Bypass') }
+    return @($arguments + @('-Command', '-'))
+}
+
+function Get-PcmExoChildStdinLine {
+    <# The one line that the child reads from its standard input: it decodes the script and runs it. #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)][string]$Child)
+    return ('& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(''' + [Convert]::ToBase64String((New-Object Text.UTF8Encoding($false)).GetBytes($Child)) + '''))))' + "`n")
+}
+
+function Get-PcmExoChildAllowedName {
+    <# The Exchange Online and Security & Compliance commands that the child accepts (nothing else is run there) and that the proxies of this process can carry. #>
+    [CmdletBinding()]
+    param()
+    return @(@($script:ExoChildBaseName) + @($script:QuietModuleCommands | Where-Object { $_ -notmatch '^(Connect|Disconnect)-MgGraph$|^Invoke-MgGraphRequest$' }) | Get-PcmDistinctText)
+}
+
+function Get-PcmModuleItemReparseTag {
+    <# The reparse tag of a file or a folder that has the reparse attribute, read with FindFirstFileW (the structure of the answer holds the tag); a cloud placeholder is not downloaded. Shares the declaration of the integrity bootstrap. #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Path)
+    $api = [AppDomain]::CurrentDomain.GetData('PRA.FindFileApi')
+    if ($null -eq $api) {
+        $module = [Reflection.Emit.AssemblyBuilder]::DefineDynamicAssembly([Reflection.AssemblyName]::new('PraReparseTag'), [Reflection.Emit.AssemblyBuilderAccess]::Run).DefineDynamicModule('PraReparseTag')
+        $native = $module.DefineType('Native', 'Public, Abstract, Sealed')
+        foreach ($call in @(@('FindFirstFileW', [IntPtr], @([string], [IntPtr])), @('FindClose', [bool], @([IntPtr])))) {
+            $method = $native.DefinePInvokeMethod($call[0], 'kernel32.dll', $call[0], 'Public, Static, PinvokeImpl', 'Standard', $call[1], [type[]]$call[2], 'Winapi', 'Unicode')
+            $method.SetImplementationFlags('PreserveSig')
+        }
+        $api = $native.CreateType()
+        [AppDomain]::CurrentDomain.SetData('PRA.FindFileApi', $api)
+    }
+    $full = [IO.Path]::GetFullPath($Path)
+    $full = if ($full.StartsWith('\\?\', [StringComparison]::OrdinalIgnoreCase)) { $full } elseif ($full.StartsWith('\\', [StringComparison]::OrdinalIgnoreCase)) { '\\?\UNC\' + $full.Substring(2) } else { '\\?\' + $full }
+    $data = [Runtime.InteropServices.Marshal]::AllocHGlobal(592)
+    try {
+        $handle = $api::FindFirstFileW($full, $data)
+        if ($handle -eq [IntPtr]::new(-1)) { throw "the reparse tag cannot be read (Windows error $([Runtime.InteropServices.Marshal]::GetLastSystemError()))" }
+        [void]$api::FindClose($handle)
+        if (([Runtime.InteropServices.Marshal]::ReadInt32($data, 0) -band 0x400) -eq 0) { return $null }
+        return [uint32]([long][Runtime.InteropServices.Marshal]::ReadInt32($data, 36) -band 0xFFFFFFFFL)
+    }
+    finally { [Runtime.InteropServices.Marshal]::FreeHGlobal($data) }
+}
+
+function Get-PcmRefusedModuleReparseTag {
+    <# Empty when the item is not a reparse point or carries a tag that does not redirect (the cloud files of OneDrive, data deduplication and WOF); otherwise the tag in hexadecimal, or UNREADABLE. #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][IO.FileAttributes]$Attributes)
+    if (-not ($Attributes -band [IO.FileAttributes]::ReparsePoint)) { return '' }
+    try { $tag = [long](Get-PcmModuleItemReparseTag $Path) } catch { return 'UNREADABLE' }
+    if (-not ($tag -band 0x20000000L) -and ((($tag -band 0xFFFF0FFFL) -eq 0x9000001AL) -or $tag -eq 0x80000013L -or $tag -eq 0x80000017L)) { return '' }
+    return $tag.ToString('X8')
+}
+
+function Get-PcmModuleFileHash {
+    <# The SHA-256 of every file of a module folder, taken when the tool checks the module, and the reparse points that it accepts by tag. A reparse point of a tag that redirects (a symbolic link, a junction), of an unknown tag or of a tag that cannot be read is a problem. The child checks the same list again just before it imports the module. #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$ModuleBase)
+    $base = [IO.Path]::GetFullPath($ModuleBase).TrimEnd('\')
+    $files = [ordered]@{}; $accepted = [Collections.Generic.List[string]]::new(); $problems = [Collections.Generic.List[string]]::new()
+    foreach ($folder in [IO.Directory]::EnumerateDirectories($base, '*', [IO.SearchOption]::AllDirectories)) {
+        $refused = Get-PcmRefusedModuleReparseTag -Path $folder -Attributes ([IO.File]::GetAttributes($folder))
+        if ($refused) { $problems.Add(('{0}: reparse point (tag 0x{1})' -f $folder.Substring($base.Length).TrimStart('\'), $refused)) }
+        elseif (([IO.File]::GetAttributes($folder) -band [IO.FileAttributes]::ReparsePoint)) { $problems.Add(('{0}: folder that is a reparse point' -f $folder.Substring($base.Length).TrimStart('\'))) }
+    }
+    foreach ($file in [IO.Directory]::EnumerateFiles($base, '*', [IO.SearchOption]::AllDirectories)) {
+        $relative = $file.Substring($base.Length).TrimStart('\')
+        $attributes = [IO.File]::GetAttributes($file)
+        $refused = Get-PcmRefusedModuleReparseTag -Path $file -Attributes $attributes
+        if ($refused) { $problems.Add(('{0}: reparse point (tag 0x{1})' -f $relative, $refused)); continue }
+        if ($attributes -band [IO.FileAttributes]::ReparsePoint) { $accepted.Add($relative) }
+        try {
+            $stream = [IO.File]::Open($file, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+            try { $files[$relative] = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)) } finally { $stream.Dispose() }
+        }
+        catch { $problems.Add(('{0}: {1}' -f $relative, $_.Exception.GetType().Name)) }
+    }
+    return [pscustomobject]@{ Ok = ($problems.Count -eq 0 -and $files.Count -gt 0); Files = $files; Reparse = @($accepted); Problems = @($problems | Select-Object -First 5); ProblemCount = $problems.Count }
+}
+
+function Test-PcmModuleFileHashSame {
+    <# True when two answers of Get-PcmModuleFileHash list the same files with the same hashes and the same accepted reparse points. #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param([Parameter(Mandatory)]$Left, [Parameter(Mandatory)]$Right)
+    if ($Left.Files.Count -ne $Right.Files.Count -or @($Left.Reparse).Count -ne @($Right.Reparse).Count) { return $false }
+    foreach ($name in $Left.Files.Keys) { if (-not $Right.Files.Contains($name) -or -not (Test-PcmSameText $Left.Files[$name] $Right.Files[$name])) { return $false } }
+    foreach ($name in @($Left.Reparse)) { if (@($Right.Reparse | Where-Object { Test-PcmSameText $_ $name }).Count -ne 1) { return $false } }
+    return $true
+}
+
+function Get-PcmExoProjection {
+    <# The properties that the call sites of one command read, which the child returns (and no other): Names, and Required, the ones that the object must have (the child refuses an object without them). A property that is not required and that the object lacks stays absent in the answer, as it is absent from the object in this process. A command that is not listed returns no output. #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Command, [AllowNull()][hashtable]$Context = $null)
+    $custom = @(1..15 | ForEach-Object { 'CustomAttribute{0}' -f $_ })
+    $tag = if ($null -ne $Context) { [string](Get-PcmValue (Get-PcmValue (Get-PcmValue $Context 'Config' @{}) 'Retention' @{}) 'TagAttribute' '') } else { '' }
+    $identity = @('Identity', 'Name', 'Alias', 'DisplayName', 'Guid', 'ExchangeGuid', 'ExternalDirectoryObjectId', 'LegacyExchangeDN', 'PrimarySmtpAddress', 'EmailAddresses', 'RecipientType', 'RecipientTypeDetails', 'UserPrincipalName', 'WhenSoftDeleted')
+    $holds = @('InPlaceHolds', 'LitigationHoldEnabled', 'RetentionHoldEnabled', 'DelayHoldApplied', 'DelayReleaseHoldApplied', 'ComplianceTagHoldApplied', 'MailboxLocations')
+    $names = @(); $required = @()
+    switch ($Command) {
+        { $_ -in 'Get-Recipient', 'Get-EXORecipient' } { $names = $identity + $custom + @($tag); if ($Command -eq 'Get-EXORecipient') { $required = @('ExternalDirectoryObjectId', 'RecipientTypeDetails') } }
+        'Get-User' { $names = $identity + @('IsDirSynced') + $script:ResourceDirectoryFields; $required = @('ExternalDirectoryObjectId') }
+        'Get-MailUser' { $names = $identity + $holds; $required = @('ExternalDirectoryObjectId', 'InPlaceHolds', 'ExchangeGuid', 'MailboxLocations') }
+        'Get-EXOMailbox' { $names = $identity + $holds; $required = @('ExternalDirectoryObjectId', 'InPlaceHolds', 'LitigationHoldEnabled', 'MailboxLocations') }
+        'Get-Mailbox' { $names = $identity + $holds + $custom + $script:ResourceDeliveryFields + @('IsInactiveMailbox', 'HiddenFromAddressListsEnabled', 'ResourceCapacity', 'ResourceCustom', 'GrantSendOnBehalfTo'); $required = @('ExchangeGuid') }
+        'Get-MailboxLocation' { $names = @('MailboxLocationType', 'MailboxGuid'); $required = $names }
+        'Get-OrganizationConfig' { $names = @('InPlaceHolds') }
+        'Get-MailboxPermission' { $names = @('Identity', 'User', 'AccessRights', 'Deny', 'IsInherited') }
+        'Get-RecipientPermission' { $names = @('Identity', 'Trustee', 'AccessRights') }
+        'Get-MailContact' { $names = $identity + $custom + @('ExternalEmailAddress', 'HiddenFromAddressListsEnabled') }
+        'Get-ResourceConfig' { $names = @('ResourcePropertySchema') }
+        'Get-CalendarProcessing' { $names = @('Identity') + $script:ResourceCalendarFields }
+        'Get-MailboxCalendarConfiguration' { $names = @('Identity', 'WorkDays') + $script:ResourceWorkFields }
+        'Get-DistributionGroup' { $names = $identity + $custom + $script:ResourceDeliveryFields + @('IsDirSynced', 'HiddenFromAddressListsEnabled', 'MemberJoinRestriction', 'MemberDepartRestriction', 'RoomList') }
+        'Get-DistributionGroupMember' { $names = @('Identity', 'Name', 'Guid', 'ExternalDirectoryObjectId') }
+        'New-Mailbox' { $names = @('Identity', 'Name', 'Guid', 'ExchangeGuid', 'ExternalDirectoryObjectId') }
+        'New-DistributionGroup' { $names = @('Identity', 'Name', 'Alias', 'Guid', 'ExternalDirectoryObjectId', 'PrimarySmtpAddress') }
+        'New-MailContact' { $names = @('Identity', 'Name', 'Guid', 'ExternalDirectoryObjectId') }
+        'Get-CaseHoldPolicy' { $names = @('Identity', 'Name', 'Mode', 'CaseId', 'Guid', 'ExchangeLocation'); $required = @('Name', 'Guid') }
+        'New-CaseHoldPolicy' { $names = @('Name', 'Guid'); $required = @('Guid') }
+        'Get-ConnectionInformation' { $names = @('ConnectionId', 'TenantID', 'AppId', 'State', 'TokenStatus', 'Name'); $required = @('ConnectionId') }
+        default { return $null }
+    }
+    return [pscustomobject]@{ Names = [string[]]@($names | Where-Object { $_ } | Get-PcmDistinctText); Required = [string[]]@($required) }
+}
+
+$script:ExoChildScript = @'
+$env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')
+$global:PSModuleAutoLoadingPreference = 'None'
+$ErrorActionPreference = 'Stop'
+$requestParts = [Console]::In.ReadLine().Split('|')
+$pipeName = [string]$requestParts[0]; $token = [string]$requestParts[1]
+$bootError = $null
+try { foreach ($core in 'Microsoft.PowerShell.Utility', 'Microsoft.PowerShell.Management', 'Microsoft.PowerShell.Security') { Import-Module -Name ([IO.Path]::Combine($PSHOME, 'Modules', $core, ($core + '.psd1'))) -ErrorAction Stop } } catch { $bootError = $_ }
+Set-StrictMode -Version Latest
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$ProgressPreference = 'SilentlyContinue'; $WarningPreference = 'SilentlyContinue'; $InformationPreference = 'SilentlyContinue'
+$cfg = $null; $pipe = $null; $reader = $null; $writer = $null; $code = 1; $callWarnings = $null; $callErrors = $null; $ctrlHandler = $false
+$moduleHandles = [Collections.Generic.List[object]]::new()
+try {
+    $ctrl = [Reflection.Emit.AssemblyBuilder]::DefineDynamicAssembly([Reflection.AssemblyName]::new('PcmCtrl'), [Reflection.Emit.AssemblyBuilderAccess]::Run).DefineDynamicModule('PcmCtrl').DefineType('Native', 'Public, Abstract, Sealed')
+    $handler = $ctrl.DefinePInvokeMethod('SetConsoleCtrlHandler', 'kernel32.dll', 'SetConsoleCtrlHandler', 'Public, Static, PinvokeImpl', 'Standard', [bool], [type[]]@([IntPtr], [bool]), 'Winapi', 'Auto')
+    $handler.SetImplementationFlags('PreserveSig')
+    $ctrlHandler = [bool]$ctrl.CreateType()::SetConsoleCtrlHandler([IntPtr]::Zero, $true)
+} catch { $null = $_ }
+__SECURITYTEST__
+__ERRORDETAIL__
+function Send-Line {
+    param($Object)
+    $writer.WriteLine(($Object | ConvertTo-Json -Depth 10 -Compress))
+}
+function Send-EarlyFatal {
+    param($ErrorRecord)
+    $fact = [Collections.Generic.Dictionary[string, object]]::new()
+    $fact['Message'] = [string]$ErrorRecord.Exception.Message; $fact['ErrorId'] = [string]$ErrorRecord.FullyQualifiedErrorId; $fact['Category'] = [string]$ErrorRecord.CategoryInfo.Category
+    $fact['Security'] = [bool](Test-PcmExoSecurityError $ErrorRecord); $fact['Detail'] = [string](Get-PcmExoErrorDetail $ErrorRecord)
+    $message = [Collections.Generic.Dictionary[string, object]]::new()
+    $message['Protocol'] = 1; $message['Type'] = 'Fatal'; $message['Token'] = $token; $message['Error'] = $fact
+    $writer.WriteLine([Text.Json.JsonSerializer]::Serialize($message, [Collections.Generic.Dictionary[string, object]]))
+}
+function Limit-Text {
+    param([string]$Text, [int]$Length = 2000)
+    if ($Text.Length -gt $Length) { return $Text.Substring(0, $Length) }
+    return $Text
+}
+function Get-ErrorFact {
+    param($ErrorRecord)
+    if ($ErrorRecord -isnot [Management.Automation.ErrorRecord]) {
+        $wrapped = if ($ErrorRecord -is [Management.Automation.IContainsErrorRecord]) { $ErrorRecord.ErrorRecord } else { $null }
+        if ($null -eq $wrapped) {
+            $inner = if ($ErrorRecord -is [Exception]) { $ErrorRecord } else { [Exception]::new([string]$ErrorRecord) }
+            $wrapped = [Management.Automation.ErrorRecord]::new($inner, 'ExchangeOnlineChildError', [Management.Automation.ErrorCategory]::NotSpecified, $null)
+        }
+        $ErrorRecord = $wrapped
+    }
+    $chain = @(); $exception = $ErrorRecord.Exception; $depth = 0
+    while ($null -ne $exception -and $depth -lt 5) {
+        $remote = ''
+        try {
+            $data = $exception.Data['RemoteException']
+            if ($data -is [Collections.IDictionary]) { $remote = [string]$data['TypeName'] }
+            elseif ($null -ne $data -and $null -ne $data.PSObject.Properties['TypeName']) { $remote = [string]$data.PSObject.Properties['TypeName'].Value }
+        } catch { $remote = '' }
+        $chain += @{ Type = [string]$exception.GetType().FullName; Remote = $remote; Message = (Limit-Text ([string]$exception.Message)) }
+        $exception = $exception.InnerException; $depth++
+    }
+    return @{ Message = (Limit-Text ([string]$ErrorRecord.Exception.Message) 8000); ErrorId = (Limit-Text ([string]$ErrorRecord.FullyQualifiedErrorId) 1000); Category = [string]$ErrorRecord.CategoryInfo.Category; Reason = [string]$ErrorRecord.CategoryInfo.Reason
+        Chain = $chain; Security = [bool](Test-PcmExoSecurityError $ErrorRecord); Detail = (Limit-Text ([string](Get-PcmExoErrorDetail $ErrorRecord)) 1000) }
+}
+function ConvertTo-Plain {
+    param($Value, [int]$Depth = 0)
+    if ($null -eq $Value) { return $null }
+    $base = $Value
+    if ($Value -is [psobject]) { $base = $Value.PSObject.BaseObject }
+    if ($base -is [string] -or $base -is [bool] -or $base -is [int] -or $base -is [long] -or $base -is [short] -or $base -is [byte] -or $base -is [uint16] -or $base -is [uint32] -or $base -is [uint64] -or $base -is [double] -or $base -is [single] -or $base -is [decimal]) { return $base }
+    if ($base -is [char] -or $base -is [guid] -or $base -is [enum] -or $base -is [uri]) { return [string]$base }
+    if ($base -is [datetime]) { return @{ '@t' = 'datetime'; v = $base.ToString('o', [Globalization.CultureInfo]::InvariantCulture) } }
+    if ($base -is [datetimeoffset]) { return @{ '@t' = 'datetimeoffset'; v = $base.ToString('o', [Globalization.CultureInfo]::InvariantCulture) } }
+    if ($base -is [timespan]) { return @{ '@t' = 'timespan'; v = $base.ToString('c', [Globalization.CultureInfo]::InvariantCulture) } }
+    if ($Depth -ge 3) { return [string]$base }
+    if ($base -is [Collections.IDictionary]) {
+        $entries = @{}
+        foreach ($key in $base.Keys) { $entries[[string]$key] = ConvertTo-Plain $base[$key] ($Depth + 1) }
+        return @{ '@t' = 'bag'; ts = ''; p = $entries }
+    }
+    if ($base -is [Collections.IEnumerable]) { return ,@(foreach ($item in $base) { ConvertTo-Plain $item ($Depth + 1) }) }
+    $properties = @{}; $count = 0
+    foreach ($property in $Value.PSObject.Properties) {
+        if ($count -ge 64) { break }
+        $count++
+        try { $properties[[string]$property.Name] = ConvertTo-Plain $property.Value ($Depth + 1) } catch { $null = $_ }
+    }
+    $text = ''
+    try { $text = [string]$base } catch { $text = '' }
+    return @{ '@t' = 'bag'; ts = $text; p = $properties }
+}
+function ConvertTo-Projection {
+    param($Object, $Spec, [string]$Command)
+    if ($null -eq $Object) { return $null }
+    $base = $Object
+    if ($Object -is [psobject]) { $base = $Object.PSObject.BaseObject }
+    if ($base -is [string] -or $base -is [bool] -or $base -is [int] -or $base -is [long] -or $base -is [double]) { return $base }
+    $bag = @{}
+    foreach ($name in @($Spec.Required)) {
+        if ($null -eq $Object.PSObject.Properties[[string]$name]) { throw ('The object that {0} returned has no property {1}, which this tool reads: the answer is refused and nothing is assumed.' -f $Command, $name) }
+    }
+    foreach ($name in @($Spec.Names)) {
+        $property = $Object.PSObject.Properties[[string]$name]
+        if ($null -eq $property) { continue }
+        $value = $null
+        try { $value = $property.Value } catch { throw ('The property {0} of the object that {1} returned cannot be read: the answer is refused.' -f $name, $Command) }
+        $bag[[string]$name] = ConvertTo-Plain $value 0
+    }
+    return $bag
+}
+function Test-TrustedCommand {
+    param($Command)
+    $module = $Command.Module
+    if ($null -eq $module) { return $false }
+    if ([string]::Equals([IO.Path]::GetFullPath([string]$module.ModuleBase).TrimEnd('\'), [IO.Path]::GetFullPath([string]$cfg.ExoBase).TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)) { return $true }
+    $temp = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
+    return ([string]$module.Name -match '^tmp(EXO|IPPS)_' -and -not [string]::IsNullOrEmpty([string]$module.Path) -and [IO.Path]::GetFullPath([string]$module.Path).StartsWith($temp + '\', [StringComparison]::OrdinalIgnoreCase))
+}
+function Get-TrustedCommand {
+    param([string]$Name)
+    foreach ($command in @(Get-Command -Name $Name -CommandType Cmdlet, Function -ErrorAction SilentlyContinue)) { if (Test-TrustedCommand $command) { return $command } }
+    return $null
+}
+function Get-CommandMeta {
+    param([string[]]$Name)
+    foreach ($item in $Name) {
+        $command = Get-TrustedCommand $item
+        if ($null -eq $command) { continue }
+        $list = @()
+        foreach ($parameter in $command.Parameters.Values) {
+            $position = -1
+            foreach ($set in $parameter.ParameterSets.Values) { if ($set.Position -ge 0 -and ($position -lt 0 -or $set.Position -lt $position)) { $position = [int]$set.Position } }
+            $list += @{ N = [string]$parameter.Name; S = [bool]$parameter.SwitchParameter; A = @($parameter.Aliases | ForEach-Object { [string]$_ }); P = $position }
+        }
+        @{ Name = [string]$command.Name; Parameters = $list }
+    }
+}
+function Get-StreamHash {
+    param([IO.Stream]$Stream)
+    $Stream.Position = 0
+    return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($Stream))
+}
+function Assert-ModuleFiles {
+    $base = [IO.Path]::GetFullPath([string]$cfg.ExoBase).TrimEnd('\')
+    $expected = @{}
+    foreach ($entry in $cfg.Files.PSObject.Properties) { $expected[([string]$entry.Name).ToLowerInvariant()] = [string]$entry.Value }
+    $reparse = @{}
+    foreach ($item in @($cfg.Reparse)) { $reparse[([string]$item).ToLowerInvariant()] = $true }
+    if ($expected.Count -eq 0) { throw 'The list of the files of the Exchange Online module that the tool checked was not given to the child process.' }
+    foreach ($folder in [IO.Directory]::EnumerateDirectories($base, '*', [IO.SearchOption]::AllDirectories)) {
+        if ([IO.File]::GetAttributes($folder) -band [IO.FileAttributes]::ReparsePoint) { throw ('The Exchange Online module changed after the tool checked it: {0} is a reparse point.' -f $folder.Substring($base.Length).TrimStart('\')) }
+    }
+    foreach ($file in [IO.Directory]::EnumerateFiles($base, '*', [IO.SearchOption]::AllDirectories)) {
+        $relative = $file.Substring($base.Length).TrimStart('\').ToLowerInvariant()
+        if (-not $expected.ContainsKey($relative)) { throw ('The Exchange Online module changed after the tool checked it: the file {0} was added.' -f $relative) }
+        if (([IO.File]::GetAttributes($file) -band [IO.FileAttributes]::ReparsePoint) -and -not $reparse.ContainsKey($relative)) { throw ('The Exchange Online module changed after the tool checked it: {0} is a reparse point.' -f $relative) }
+        $stream = [IO.File]::Open($file, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+        $moduleHandles.Add(@{ Stream = $stream; Name = $relative; Hash = $expected[$relative] })
+        if (-not [string]::Equals((Get-StreamHash $stream), $expected[$relative], [StringComparison]::OrdinalIgnoreCase)) { throw ('The Exchange Online module changed after the tool checked it: the file {0} is not the one that was checked.' -f $relative) }
+    }
+    if ($moduleHandles.Count -ne $expected.Count) { throw 'The Exchange Online module changed after the tool checked it: a file is missing.' }
+}
+function Test-ModuleHandle {
+    foreach ($handle in $moduleHandles) {
+        if (-not [string]::Equals((Get-StreamHash $handle.Stream), [string]$handle.Hash, [StringComparison]::OrdinalIgnoreCase)) { throw ('The Exchange Online module changed after the tool checked it: the file {0} is not the one that was checked.' -f $handle.Name) }
+    }
+}
+function Test-PolicyProbe {
+    $path = Join-Path ([IO.Path]::GetTempPath()) ('pcmexoprobe_' + [guid]::NewGuid().ToString('N') + '.psm1')
+    $stream = [IO.File]::Open($path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    try { $bytes = [Text.Encoding]::UTF8.GetBytes('function Get-PcmProbe { 1 }'); $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
+    try { Import-Module -Name $path -ErrorAction Stop; Remove-Module -Name ([IO.Path]::GetFileNameWithoutExtension($path)) -ErrorAction SilentlyContinue }
+    finally { [IO.File]::Delete($path) }
+}
+try {
+    if ([string]$pipeName -notmatch '^pcmexo_[a-f0-9]{32}$' -or [string]$token -notmatch '^[a-f0-9]{64}$') { throw 'Invalid Exchange Online request.' }
+    $pipe = [IO.Pipes.NamedPipeClientStream]::new('.', $pipeName, [IO.Pipes.PipeDirection]::InOut, [IO.Pipes.PipeOptions]::CurrentUserOnly)
+    $pipe.Connect(30000)
+    $utf8 = [Text.UTF8Encoding]::new($false)
+    $reader = [IO.StreamReader]::new($pipe, $utf8)
+    $writer = [IO.StreamWriter]::new($pipe, $utf8)
+    $writer.AutoFlush = $true; $writer.NewLine = "`n"
+    $writer.WriteLine('{"Protocol":1,"Type":"Started","Token":"' + $token + '","ProcessId":' + $PID + '}')
+    try {
+        if ($null -ne $bootError) { Send-EarlyFatal $bootError; throw $bootError }
+        $cfg = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([string]$requestParts[2])) | ConvertFrom-Json -DateKind String -ErrorAction Stop
+        if ($cfg.Protocol -ne 1) { throw 'Invalid Exchange Online request.' }
+        Test-PolicyProbe
+        if (-not $cfg.ExoManifest) { throw 'The Exchange Online module that the tool checked was not given to the child process.' }
+        Assert-ModuleFiles
+        Import-Module -Name ([string]$cfg.ExoManifest) -MinimumVersion ([string]$cfg.ExoMinVersion) -ErrorAction Stop
+        $imported = @(Get-Module -Name ExchangeOnlineManagement | Where-Object { [string]::Equals([string]$_.ModuleBase, [IO.Path]::GetDirectoryName([string]$cfg.ExoManifest), [StringComparison]::OrdinalIgnoreCase) })
+        if ($imported.Count -ne 1 -or @(Get-Module -Name ExchangeOnlineManagement).Count -ne 1) { throw 'The Exchange Online module that is loaded is not the one that the tool checked.' }
+        if (@(Get-ConnectionInformation -ErrorAction Stop).Count) { throw 'The Exchange Online child process is not clean.' }
+        Send-Line @{ Protocol = 1; Type = 'Hello'; Token = $token; Version = [string]$imported[0].Version; AutoLoading = [string]$global:PSModuleAutoLoadingPreference; ModulePath = [string]$env:PSModulePath; CtrlHandler = $ctrlHandler; Commands = @(Get-CommandMeta -Name @($cfg.Base)) }
+    }
+    catch {
+        if ($null -eq $bootError) { Send-Line @{ Protocol = 1; Type = 'Fatal'; Token = $token; Error = (Get-ErrorFact $_) } }
+        throw
+    }
+    while ($true) {
+        $line = $reader.ReadLine()
+        if ($null -eq $line) { break }
+        $request = $line | ConvertFrom-Json -DateKind String -ErrorAction Stop
+        if ($request.Protocol -ne 1 -or -not [string]::Equals([string]$request.Token, $token, [StringComparison]::OrdinalIgnoreCase)) { throw 'Invalid request from the parent process.' }
+        if ([string]::Equals([string]$request.Type, 'Quit', [StringComparison]::OrdinalIgnoreCase)) { $code = 0; break }
+        if ([string]::Equals([string]$request.Type, 'Describe', [StringComparison]::OrdinalIgnoreCase)) {
+            $names = @(@($request.Names) | Where-Object { $name = [string]$_; @($cfg.Allowed | Where-Object { [string]::Equals([string]$_, $name, [StringComparison]::OrdinalIgnoreCase) }).Count -eq 1 })
+            Send-Line @{ Protocol = 1; Type = 'Described'; Token = $token; Id = [int]$request.Id; Commands = @(Get-CommandMeta -Name $names) }
+            continue
+        }
+        $id = [int]$request.Id
+        try {
+            $name = [string]$request.Command
+            if (@($cfg.Allowed | Where-Object { [string]::Equals([string]$_, $name, [StringComparison]::OrdinalIgnoreCase) }).Count -ne 1) { throw ('The command {0} is not one that the Exchange Online child process runs.' -f $name) }
+            if ($name -match '^Connect-(ExchangeOnline|IPPSSession)$') { Test-ModuleHandle }
+            $command = Get-TrustedCommand $name
+            if ($null -eq $command) { throw ('The command {0} is not available in the Exchange Online child process.' -f $name) }
+            $values = [Management.Automation.PSSerializer]::Deserialize([string]$request.Params)
+            $splat = @{}
+            foreach ($key in @($values.Keys)) { $splat[[string]$key] = $values[$key] }
+            $action = [string]$request.ErrorAction
+            if ($action -notin 'Stop', 'SilentlyContinue', 'Continue') { $action = 'Stop' }
+            $callWarnings = $null; $callErrors = $null
+            $result = @(& $command @splat -ErrorAction $action -ErrorVariable callErrors -WarningAction SilentlyContinue -WarningVariable callWarnings 4>$null 5>$null 6>$null)
+            $specProperty = $request.PSObject.Properties['Spec']
+            $spec = if ($null -ne $specProperty) { $specProperty.Value } else { $null }
+            $parts = [Collections.Generic.List[string]]::new(); $size = 0; $total = 0
+            $flush = {
+                if ($parts.Count) {
+                    $writer.WriteLine('{"Protocol":1,"Token":"' + $token + '","Type":"Chunk","Id":' + $id + ',"Items":[' + ($parts -join ',') + ']}')
+                    $parts.Clear()
+                }
+            }
+            if ($null -ne $spec) {
+                foreach ($object in $result) {
+                    $json = ConvertTo-Json -InputObject (ConvertTo-Projection $object $spec $name) -Depth 12 -Compress
+                    if ($json.Length -gt 1048576) { throw ('An object that {0} returned is larger than the limit of one answer item.' -f $name) }
+                    $parts.Add($json); $size += $json.Length; $total++
+                    if ($size -ge 262144) { & $flush; $size = 0 }
+                }
+                & $flush
+            }
+            $warningList = @($callWarnings); $errorList = @($callErrors)
+            Send-Line @{ Protocol = 1; Type = 'Result'; Token = $token; Id = $id; Count = $total
+                Warnings = @($warningList | Select-Object -First 50 | ForEach-Object { Limit-Text ([string]$_.Message) }); WarningsDropped = [Math]::Max(0, $warningList.Count - 50)
+                Errors = @($errorList | Select-Object -First 50 | ForEach-Object { Get-ErrorFact $_ }); ErrorsDropped = [Math]::Max(0, $errorList.Count - 50) }
+        }
+        catch {
+            Send-Line @{ Protocol = 1; Type = 'Failure'; Token = $token; Id = $id; Error = (Get-ErrorFact $_) }
+        }
+    }
+}
+catch { $null = $_ }
+finally {
+    try {
+        if ($null -ne $cfg -and (Get-Command Get-ConnectionInformation -ErrorAction SilentlyContinue)) {
+            foreach ($ownedId in @(Get-ConnectionInformation -ErrorAction Stop | ForEach-Object { [string]$_.ConnectionId })) {
+                if ($ownedId) { Disconnect-ExchangeOnline -ConnectionId $ownedId -Confirm:$false -ErrorAction Stop 6>$null | Out-Null }
+            }
+        }
+    }
+    catch { $null = $_ }
+    foreach ($stream in @($writer, $reader, $pipe)) { try { if ($null -ne $stream) { $stream.Dispose() } } catch { $null = $_ } }
+    foreach ($handle in $moduleHandles) { try { $handle.Stream.Dispose() } catch { $null = $_ } }
+}
+exit $code
+'@
+
+function Get-PcmExoChildScript {
+    <# The script of the child: constant text, with the two functions that recognise a refusal by the policy. Nothing of the run is in it (no token, no pipe name, no path), because the text of a script block can be written to the PowerShell event log and to a transcript. #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param()
+    return $script:ExoChildScript.Replace('__SECURITYTEST__', ('function Test-PcmExoSecurityError {' + ${function:Test-PcmExoSecurityError}.ToString() + '}')).Replace('__ERRORDETAIL__', ('function Get-PcmExoErrorDetail {' + ${function:Get-PcmExoErrorDetail}.ToString() + '}'))
+}
+
+function Get-PcmExoChildRequest {
+    <# The request of one start, as the second line that the child reads from its standard input as data: the pipe, the token, then the base64 of the checked module, the list of its files with their hashes and the commands that the child accepts. #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)][string]$Pipe, [Parameter(Mandatory)][string]$Token, [Parameter(Mandatory)]$Module)
+    $hashes = Get-PcmValue $Module 'FileHashes' $null
+    $request = [ordered]@{ Protocol = 1; ExoManifest = [string]$Module.ManifestPath; ExoBase = [string]$Module.ModuleBase; ExoMinVersion = [string]$Module.MinimumVersion
+        Files = $(if ($null -ne $hashes) { $hashes.Files } else { @{} }); Reparse = @($(if ($null -ne $hashes) { $hashes.Reparse })); Base = @($script:ExoChildBaseName); Allowed = @(Get-PcmExoChildAllowedName) }
+    return ($Pipe + '|' + $Token + '|' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($request | ConvertTo-Json -Depth 6 -Compress))))
+}
+
+function Get-PcmPipeClientProcessId {
+    <# The process id of the client of a named pipe (the server side), asked of Windows. #>
+    [CmdletBinding()]
+    [OutputType([int])]
+    param([Parameter(Mandatory)][IO.Pipes.NamedPipeServerStream]$Pipe)
+    $api = [AppDomain]::CurrentDomain.GetData('PCM.PipeApi')
+    if ($null -eq $api) {
+        $native = [Reflection.Emit.AssemblyBuilder]::DefineDynamicAssembly([Reflection.AssemblyName]::new('PcmPipeApi'), [Reflection.Emit.AssemblyBuilderAccess]::Run).DefineDynamicModule('PcmPipeApi').DefineType('Native', 'Public, Abstract, Sealed')
+        $method = $native.DefinePInvokeMethod('GetNamedPipeClientProcessId', 'kernel32.dll', 'GetNamedPipeClientProcessId', 'Public, Static, PinvokeImpl', 'Standard', [bool], [type[]]@([IntPtr], [uint32].MakeByRefType()), 'Winapi', 'Auto')
+        $method.SetImplementationFlags('PreserveSig')
+        $api = $native.CreateType()
+        [AppDomain]::CurrentDomain.SetData('PCM.PipeApi', $api)
+    }
+    $clientId = [uint32]0
+    if (-not $api::GetNamedPipeClientProcessId($Pipe.SafePipeHandle.DangerousGetHandle(), [ref]$clientId)) { return -1 }
+    return [int]$clientId
+}
+
+function New-PcmExoPipe {
+    <# The server end of the pipe of one start: one instance, the first one of that name, an access list that names the account of this run and nothing else, and buffers, so that a write does not wait for the reader. The pipe is owned by the default owner of the token (the administrators group for an elevated account and for SYSTEM), which is the owner that a client opened with CurrentUserOnly requires. #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Name)
+    $security = [IO.Pipes.PipeSecurity]::new()
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $security.AddAccessRule([IO.Pipes.PipeAccessRule]::new($identity.User, [IO.Pipes.PipeAccessRights]::ReadWrite, [Security.AccessControl.AccessControlType]::Allow))
+    $security.SetOwner($identity.Owner)
+    return [IO.Pipes.NamedPipeServerStreamAcl]::Create($Name, [IO.Pipes.PipeDirection]::InOut, 1, [IO.Pipes.PipeTransmissionMode]::Byte, ([IO.Pipes.PipeOptions]::Asynchronous -bor [IO.Pipes.PipeOptions]::FirstPipeInstance), 65536, 65536, $security)
+}
+
+function Start-PcmExoChildProcess {
+    <#
+    .SYNOPSIS
+        Starts pwsh.exe with the script of the child on its standard input (with -ExecutionPolicy Bypass for that process only in File mode) and returns the process and the readers of its output.
+    .DESCRIPTION
+        Nothing is written to disk. The script is the first line of the standard input and the request (with the token) the second, which the child reads as data: the text of a script block can be logged, a line of data is not. The child sets its own module path first (the modules of PowerShell and the folder of the checked module): PowerShell adds the personal and the shared module folders to the one that it is started with.
+        An interactive sign-in keeps the console of the run (no CREATE_NO_WINDOW) and no -NonInteractive, so that the broker window has a parent window; the standard handles stay redirected.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][ValidateSet('Stdin', 'File')][string]$Mode, [Parameter(Mandatory)][string]$Child, [string]$Request = '', [switch]$Interactive)
+    $exe = Join-Path $PSHOME 'pwsh.exe'
+    if (-not [IO.File]::Exists($exe)) { throw 'PowerShell 7 (pwsh.exe) is not available for the Exchange Online child process.' }
+    $process = $null; $started = $false
+    try {
+        $si = New-Object Diagnostics.ProcessStartInfo
+        $si.FileName = $exe
+        foreach ($argument in @(Get-PcmExoChildArgumentList -Mode $Mode -Interactive:$Interactive)) { $si.ArgumentList.Add($argument) }
+        $si.UseShellExecute = $false; $si.CreateNoWindow = -not $Interactive
+        $si.RedirectStandardInput = $true; $si.RedirectStandardOutput = $true; $si.RedirectStandardError = $true
+        $si.StandardOutputEncoding = New-Object Text.UTF8Encoding($false); $si.StandardErrorEncoding = New-Object Text.UTF8Encoding($false)
+        $process = New-Object Diagnostics.Process; $process.StartInfo = $si
+        $started = $process.Start()
+        if (-not $started) { throw 'The Exchange Online child process cannot start.' }
+        $out = $process.StandardOutput.ReadToEndAsync(); $err = $process.StandardError.ReadToEndAsync()
+        $line = (New-Object Text.UTF8Encoding($false)).GetBytes((Get-PcmExoChildStdinLine -Child $Child) + $(if ($Request) { $Request + "`n" } else { '' }))
+        try { $process.StandardInput.BaseStream.Write($line, 0, $line.Length); $process.StandardInput.BaseStream.Flush() } catch { $null = $_ }
+        try { $process.StandardInput.Close() } catch { $null = $_ }
+        return [pscustomobject]@{ Process = $process; Out = $out; Err = $err }
+    }
+    catch {
+        $failure = $_
+        try { if ($null -ne $process) { try { if ($started -and -not $process.HasExited) { $process.Kill($true); $process.WaitForExit() } } finally { $process.Dispose() } } } catch { $null = $_ }
+        throw $failure
+    }
+}
+
+function Wait-PcmExoTask {
+    <# Waits for a task in slices of 250 ms, so that a stop of the pipeline (the time limit of the calls) is met at once. Answers Done, Exited (the child process ended and the task did not finish) or Timeout. #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)]$Task, [Parameter(Mandatory)][datetime]$Deadline, $Process = $null)
+    while (-not $Task.Wait(250)) {
+        if ($null -ne $Process -and $Process.HasExited) { if ($Task.Wait(1000)) { break }; return 'Exited' }
+        if ([DateTime]::UtcNow -ge $Deadline) { return 'Timeout' }
+    }
+    return 'Done'
+}
+
+function Send-PcmExoMessage {
+    <# One request to the child: a JSON line with the protocol, the token of the start and the fields of the request. #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$Session, [Parameter(Mandatory)][hashtable]$Message, [int]$TimeoutSeconds = 60)
+    $line = ([ordered]@{ Protocol = 1; Token = [string]$Session.Token } + $Message) | ConvertTo-Json -Depth 6 -Compress
+    $task = $Session.Writer.WriteLineAsync($line)
+    $state = Wait-PcmExoTask -Task $task -Deadline ([DateTime]::UtcNow.AddSeconds($TimeoutSeconds)) -Process $Session.Process
+    if ($state -ne 'Done') { throw ('The Exchange Online child process did not take the request ({0}).' -f $state) }
+}
+
+function Receive-PcmExoMessage {
+    <# One answer of the child, read without a limit on the wait but with a limit on the size of a line. Status: Done (Message holds the object), Closed (the pipe ended), Exited (the child process ended without answering), Timeout, Invalid (not the protocol or not the token of this start, or a line longer than the limit). A read that did not finish stays pending in the session, so that a second read never starts on the same stream. #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$Session, [Parameter(Mandatory)][datetime]$Deadline)
+    foreach ($field in @(@('Buffer', [Text.StringBuilder]::new()), @('Rest', ''), @('Pending', $null), @('Chars', [char[]]::new(65536)))) { if (-not $Session.ContainsKey($field[0])) { $Session[$field[0]] = $field[1] } }
+    $text = [string]$Session.Rest; $Session.Rest = ''
+    while ($true) {
+        if ($text.Length) {
+            $end = $text.IndexOf("`n")
+            if ($end -ge 0) {
+                [void]$Session.Buffer.Append($text, 0, $end)
+                $Session.Rest = $text.Substring($end + 1)
+                $line = $Session.Buffer.ToString(); [void]$Session.Buffer.Clear()
+                if ($line.Length -gt $script:ExoMessageLimit) { return [pscustomobject]@{ Status = 'Invalid'; Message = $null } }
+                try { $message = $line | ConvertFrom-PcmJson } catch { return [pscustomobject]@{ Status = 'Invalid'; Message = $null } }
+                if ((Get-PcmValue $message 'Protocol' 0) -ne 1 -or -not (Test-PcmSameText ([string](Get-PcmValue $message 'Token' '')) ([string]$Session.Token))) { return [pscustomobject]@{ Status = 'Invalid'; Message = $null } }
+                return [pscustomobject]@{ Status = 'Done'; Message = $message }
+            }
+            [void]$Session.Buffer.Append($text); $text = ''
+            if ($Session.Buffer.Length -gt $script:ExoMessageLimit) { return [pscustomobject]@{ Status = 'Invalid'; Message = $null } }
+        }
+        if ($null -eq $Session.Pending) { $Session.Pending = $Session.Reader.ReadAsync($Session.Chars, 0, $Session.Chars.Length) }
+        $state = Wait-PcmExoTask -Task $Session.Pending -Deadline $Deadline -Process $Session.Process
+        if ($state -ne 'Done') { return [pscustomobject]@{ Status = $state; Message = $null } }
+        $count = [int]$Session.Pending.GetAwaiter().GetResult()
+        $Session.Pending = $null
+        if ($count -eq 0) { return [pscustomobject]@{ Status = 'Closed'; Message = $null } }
+        $text = [string]::new($Session.Chars, 0, $count)
+    }
+}
+
+function Close-PcmExoChildAttempt {
+    <# Ends one start of the child: its pipe and its process (this one only, by the object that started it). Returns what the child wrote on its standard output and error. #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$Session, [int]$WaitMilliseconds = 2000)
+    foreach ($name in @('Writer', 'Reader', 'Pipe')) {
+        try { if ($null -ne $Session[$name]) { $Session[$name].Dispose() } } catch { $null = $_ }
+        $Session[$name] = $null
+    }
+    $Session.Pending = $null; $Session.Rest = ''
+    $text = ''
+    $process = $Session.Process
+    if ($null -ne $process) {
+        try {
+            if (-not $process.HasExited) { if (-not $process.WaitForExit($WaitMilliseconds)) { $process.Kill($true); $process.WaitForExit() } }
+            $Session.ExitCode = [int]$process.ExitCode
+        } catch { $null = $_ }
+        try { $text = (@($(if ($null -ne $Session.Err -and $Session.Err.Wait(2000)) { [string]$Session.Err.Result }), $(if ($null -ne $Session.Out -and $Session.Out.Wait(2000)) { [string]$Session.Out.Result })) | Where-Object { $_ }) -join ' ' } catch { $text = '' }
+        try { $process.Dispose() } catch { $null = $_ }
+        $Session.Process = $null
+    }
+    if ($text.Length -gt 2000) { $text = $text.Substring(0, 2000) }
+    return $text.Trim()
+}
+
+function Start-PcmExoChildAttempt {
+    <# One start of the child in one mode: the pipe, the process, the first messages. Returns Ok, Started (the child ran its script), PolicyRefused (it ran and the policy refused a file in its start-up check, before any sign-in), Detail ('Type|Identifier' of that refusal), TimedOut and Text (what the child wrote, for the error). #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$Session, [Parameter(Mandatory)][ValidateSet('Stdin', 'File')][string]$Mode, [Parameter(Mandatory)]$Module)
+    $answer = [pscustomobject]@{ Ok = $false; Started = $false; PolicyRefused = $false; Detail = ''; TimedOut = $false; Text = ''; Failure = ''; Hostile = $false }
+    $Session.Mode = $Mode
+    $Session.Token = ([Security.Cryptography.RandomNumberGenerator]::GetBytes(32) | ForEach-Object { $_.ToString('x2', [Globalization.CultureInfo]::InvariantCulture) }) -join ''
+    $pipeName = 'pcmexo_' + [guid]::NewGuid().ToString('N')
+    $Session.Pipe = New-PcmExoPipe -Name $pipeName
+    $launch = Start-PcmExoChildProcess -Mode $Mode -Child (Get-PcmExoChildScript) -Request (Get-PcmExoChildRequest -Pipe $pipeName -Token ([string]$Session.Token) -Module $Module) -Interactive:([bool]$Session.Interactive)
+    $Session.Process = $launch.Process; $Session.Out = $launch.Out; $Session.Err = $launch.Err
+    $deadline = [DateTime]::UtcNow.AddSeconds($script:ExoChildStartSeconds)
+    $accept = $Session.Pipe.WaitForConnectionAsync()
+    $state = Wait-PcmExoTask -Task $accept -Deadline $deadline -Process $Session.Process
+    if ($state -eq 'Done') {
+        $clientId = Get-PcmPipeClientProcessId -Pipe $Session.Pipe
+        if ($clientId -ne [int]$Session.Process.Id) {
+            $answer.Failure = 'the process that connected to the pipe is not the child process that was started'
+            $answer.Hostile = $true
+            $answer.Text = Close-PcmExoChildAttempt -Session $Session
+            return $answer
+        }
+        $utf8 = New-Object Text.UTF8Encoding($false)
+        $Session.Reader = New-Object IO.StreamReader($Session.Pipe, $utf8)
+        $Session.Writer = New-Object IO.StreamWriter($Session.Pipe, $utf8)
+        $Session.Writer.AutoFlush = $true; $Session.Writer.NewLine = "`n"
+        $first = Receive-PcmExoMessage -Session $Session -Deadline $deadline
+        $answer.Started = ($first.Status -eq 'Done' -and (Test-PcmSameText ([string](Get-PcmValue $first.Message 'Type' '')) 'Started') -and [int](Get-PcmValue $first.Message 'ProcessId' -1) -eq [int]$Session.Process.Id)
+        if ($answer.Started) {
+            $second = Receive-PcmExoMessage -Session $Session -Deadline $deadline
+            $type = if ($second.Status -eq 'Done') { [string](Get-PcmValue $second.Message 'Type' '') } else { '' }
+            if (Test-PcmSameText $type 'Hello') { $Session.Hello = $second.Message; $answer.Ok = $true }
+            elseif (Test-PcmSameText $type 'Fatal') {
+                $fact = Get-PcmValue $second.Message 'Error' $null
+                $answer.Failure = [string](Get-PcmValue $fact 'Message' '')
+                $answer.PolicyRefused = [bool](Get-PcmValue $fact 'Security' $false)
+                $answer.Detail = [string](Get-PcmValue $fact 'Detail' '')
+            }
+            else { $answer.TimedOut = ($second.Status -eq 'Timeout') }
+        }
+        else { $answer.TimedOut = ($first.Status -eq 'Timeout') }
+    }
+    else { $answer.TimedOut = ($state -eq 'Timeout') }
+    if (-not $answer.Ok) { $answer.Text = Close-PcmExoChildAttempt -Session $Session }
+    return $answer
+}
+
+function ConvertTo-PcmExoProxyText {
+    <# The text of the global function that stands for one Exchange Online command in this process: the parameters of the real command by name, alias and position (a switch stays a switch), every value an object, and a body that sends the call to the child. Names are checked here, because they come from the child. #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Parameter)
+    if ($Name -notmatch '^[A-Za-z]+-[A-Za-z0-9]+\z') { throw ('The name {0} is not the name of an Exchange Online command.' -f $Name) }
+    $used = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($common in @($script:ExoCommonParameter) + @($script:ExoCommonAlias)) { [void]$used.Add($common) }
+    $shouldProcess = $false
+    foreach ($item in $Parameter) { $itemName = [string](Get-PcmValue $item 'N' ''); if ((Test-PcmSameText $itemName 'WhatIf') -or (Test-PcmSameText $itemName 'Confirm')) { $shouldProcess = $true } }
+    $lines = [Collections.Generic.List[string]]::new()
+    $positions = [Collections.Generic.HashSet[int]]::new()
+    foreach ($item in $Parameter) {
+        $parameterName = [string](Get-PcmValue $item 'N' '')
+        if ($parameterName -notmatch '^[A-Za-z][A-Za-z0-9_]*\z' -or -not $used.Add($parameterName)) { continue }
+        $aliases = @(foreach ($alias in @(Get-PcmExoItem $item 'A')) { if ([string]$alias -match '^[A-Za-z][A-Za-z0-9_]*\z' -and $used.Add([string]$alias)) { [string]$alias } })
+        $position = [int](Get-PcmValue $item 'P' -1)
+        if ($position -ge 0 -and -not $positions.Add($position)) { $position = -1 }
+        $attribute = if ($position -ge 0) { '[Parameter(Position = {0})]' -f $position } else { '[Parameter()]' }
+        $aliasText = if ($aliases.Count) { "[Alias('" + ($aliases -join "', '") + "')]" } else { '' }
+        $type = if ([bool](Get-PcmValue $item 'S' $false)) { '[switch]' } else { '[object]' }
+        $lines.Add(('    {0}{1}{2}${3}' -f $attribute, $aliasText, $type, $parameterName))
+    }
+    $binding = if ($shouldProcess) { '[CmdletBinding(SupportsShouldProcess)]' } else { '[CmdletBinding()]' }
+    return ($binding + "`nparam(`n" + ($lines -join ",`n") + "`n)`n" + @'
+$pcmForward = [ordered]@{}
+foreach ($pcmKey in $PSBoundParameters.Keys) { $pcmForward[$pcmKey] = $PSBoundParameters[$pcmKey] }
+$pcmAnswer = Invoke-PcmExoForward -Command '__NAME__' -Parameters $pcmForward
+foreach ($pcmText in $pcmAnswer.Warnings) { Write-Warning -Message $pcmText }
+if ($null -ne $pcmAnswer.Error) { $PSCmdlet.ThrowTerminatingError($pcmAnswer.Error) }
+foreach ($pcmError in $pcmAnswer.Errors) { $PSCmdlet.WriteError($pcmError) }
+$pcmAnswer.Output
+'@.Replace('__NAME__', $Name) + "`n")
+}
+
+function Set-PcmExoProxyFunction {
+    <# Defines the global function of one command; a function of that name that someone else defined is kept and put back when the child ends (a stand-in left by a run that was cut short is not kept). #>
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'Defines the stand-in function of a command of this run; -WhatIf must not leave the run without it.')]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$Session, [Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][string]$Text)
+    $existing = Get-Item -LiteralPath ('Function:\' + $Name) -ErrorAction SilentlyContinue
+    $stale = $null -ne $existing -and ([string]$existing.ScriptBlock).Contains('Invoke-PcmExoForward')
+    if ($null -ne $existing -and -not $stale -and -not $Session.Replaced.ContainsKey($Name) -and -not $Session.Installed.Contains($Name)) { $Session.Replaced[$Name] = $existing.ScriptBlock }
+    Set-Item -Path ('Function:\global:' + $Name) -Value $ExecutionContext.InvokeCommand.NewScriptBlock($Text)
+    [void]$Session.Installed.Add($Name)
+}
+
+function Install-PcmExoProxy {
+    <# Gives this process a stand-in for each Exchange Online command that the child has now and that has none yet (-Meta: the answer of a Describe, or of the Hello). #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$Session, [AllowEmptyCollection()][object[]]$Meta = @())
+    foreach ($command in $Meta) {
+        $name = [string](Get-PcmValue $command 'Name' '')
+        $allowed = @(Get-PcmExoChildAllowedName | Where-Object { Test-PcmSameText $_ $name }).Count -eq 1
+        if (-not $allowed -or $Session.Installed.Contains($name)) { continue }
+        Set-PcmExoProxyFunction -Session $Session -Name $name -Text (ConvertTo-PcmExoProxyText -Name $name -Parameter @(Get-PcmExoItem $command 'Parameters'))
+    }
+}
+
+function Sync-PcmExoProxy {
+    <# After a sign-in: a stand-in for each command that the sign-in made available (the names of its -CommandName, which are on the allowed list). #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$Session, [AllowEmptyCollection()][string[]]$Name = @())
+    $allowed = @(Get-PcmExoChildAllowedName)
+    $names = @($Name | Where-Object { $wanted = $_; @($allowed | Where-Object { Test-PcmSameText $_ $wanted }).Count -and -not $Session.Installed.Contains($wanted) } | Get-PcmDistinctText)
+    if (-not $names.Count) { return }
+    $Session.NextId++
+    Send-PcmExoMessage -Session $Session -Message @{ Type = 'Describe'; Id = [int]$Session.NextId; Names = $names }
+    $reply = Receive-PcmExoMessage -Session $Session -Deadline ([DateTime]::UtcNow.AddSeconds($script:ExoChildStartSeconds))
+    if ($reply.Status -ne 'Done' -or -not (Test-PcmSameText ([string](Get-PcmValue $reply.Message 'Type' '')) 'Described')) { throw 'The Exchange Online child process did not answer the request for its commands.' }
+    Install-PcmExoProxy -Session $Session -Meta @(Get-PcmExoItem $reply.Message 'Commands')
+}
+
+function Remove-PcmExoProxy {
+    <# Removes the stand-in functions of this run and puts back the ones that someone else had defined. #>
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'Removes the stand-in functions of this run at its end; -WhatIf must not leave them behind.')]
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$Session)
+    foreach ($name in @($Session.Installed)) {
+        foreach ($path in @(('Function:\global:' + $name), ('Function:\' + $name))) { Remove-Item -Path $path -Force -ErrorAction SilentlyContinue }
+        if ($Session.Replaced.ContainsKey($name)) { Set-Item -Path ('Function:\global:' + $name) -Value $Session.Replaced[$name] }
+    }
+    $Session.Installed.Clear(); $Session.Replaced.Clear()
+}
+
+function Stop-PcmExoChildProcess {
+    <# Ends the child process of the session at once (this process only, by the object that started it) and marks the session as broken. #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$Session)
+    $Session.Broken = $true
+    $process = $Session.Process
+    if ($null -ne $process) { try { if (-not $process.HasExited) { $process.Kill($true) } } catch { $null = $_ } }
+    $null = Close-PcmExoChildAttempt -Session $Session
+}
+
+function Assert-PcmExoChildInteractive {
+    <# The one place that decides whether an interactive sign-in may run in the child process. Cloud.SignIn = Interactive with Exo.UseSubprocess is refused here, with its Next steps, while Test-PcmExoChildInteractiveSupported answers $false. #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Context)
+    if (Test-PcmExoChildInteractiveSupported) { return }
+    $refusal = Get-PcmExoChildInteractiveRefusal
+    $Context['NextSteps'] = @($refusal.NextSteps)
+    $Context['NextOnFailure'] = $true
+    $Context['ModuleAdvice'] = @($Context['NextSteps'])
+    throw ($refusal.Message + ' No sign-in was made.')
+}
+
+function Start-PcmExoChild {
+    <#
+    .SYNOPSIS
+        Starts the child process that holds the Exchange Online connections of this run (Exo.UseSubprocess) and gives this process the stand-ins of the commands that exist before the sign-in.
+    .DESCRIPTION
+        Auto: the mode is chosen from the execution policy (Get-PcmExoChildPlan). The child checks, before any sign-in, that it can import a module that is not signed (what ExchangeOnlineManagement does when it
+        connects); a start that never ran, or that the policy refused there, is made once more with -ExecutionPolicy Bypass for that process only, so that no sign-in is ever repeated. The module is the one that the tool checked
+        and hashed (Get-PcmExoVerifiedModule): the child checks its files again and imports it by its manifest path.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Context, [Parameter(Mandatory)]$Module)
+    if ($null -ne $script:ExoChild) { Stop-PcmExoChild -Context $Context }
+    $interactive = Test-PcmSameText (Get-PcmValue (Get-PcmValue $Context.Config 'Cloud' @{}) 'SignIn' 'Certificate') 'Interactive'
+    if ($interactive) { Assert-PcmExoChildInteractive -Context $Context }
+    if ($null -eq (Get-PcmValue $Module 'FileHashes' $null)) { throw 'The files of the Exchange Online module were not hashed when the tool checked them, so the child process cannot check them again. No sign-in was made.' }
+    $setting = Get-PcmExoChildStartSetting -Context $Context
+    $policy = Get-PcmExecutionPolicyState
+    $plan = Get-PcmExoChildPlan -ChildStart $setting.ChildStart -Policy $policy
+    if ($plan.RefuseFile) { throw (Get-PcmExoPolicyRefusal -Context $Context -Policy $policy -Mode 'File') }
+    if ($plan.AllSigned -and -not $plan.ByGroupPolicy -and (Test-PcmSameText ([string]$plan.Attempts[0]) 'File') -and -not [bool](Get-PcmValue $Context 'ExoPolicyStartSaid' $false)) {
+        $Context['ExoPolicyStartSaid'] = $true
+        Write-PcmItem -Context $Context -Status Warn -Text ('The execution policy is AllSigned (scope {0}): ExchangeOnlineManagement writes an unsigned temporary module that this policy refuses, so the Exchange Online child process starts with -ExecutionPolicy Bypass for that process only. The tool first checked that the files of ExchangeOnlineManagement {1} ({2}) have a valid Microsoft signature, and the child checks them again and imports that module by its path.' -f [string]$policy.Source, [string]$Module.Version, [string]$Module.ManifestPath)
+    }
+    $session = @{ Mode = ''; Token = ''; Pipe = $null; Reader = $null; Writer = $null; Process = $null; Out = $null; Err = $null; ExitCode = 0; Hello = $null
+        Connected = $false; Broken = $false; NextId = 0; Installed = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase); Replaced = @{}
+        Interactive = $interactive; Policy = $policy; Context = $Context; Module = $Module }
+    $script:ExoChild = $session
+    $ready = $false
+    try {
+        $attempts = @($plan.Attempts)
+        $answer = $null
+        for ($attempt = 0; $attempt -lt $attempts.Count; $attempt++) {
+            $answer = Start-PcmExoChildAttempt -Session $session -Mode ([string]$attempts[$attempt]) -Module $Module
+            if ($answer.Ok -or $answer.Hostile) { break }
+            if (-not (Test-PcmExoChildFallback -Mode ([string]$attempts[$attempt]) -Attempt $attempt -Attempts $attempts.Count -Started $answer.Started -Connected $false -TimedOut $answer.TimedOut -PolicyRefused $answer.PolicyRefused)) { break }
+            if (-not [bool](Get-PcmValue $Context 'ExoChildFallbackSaid' $false)) {
+                $Context['ExoChildFallbackSaid'] = $true
+                if ($answer.PolicyRefused) { Write-PcmItem -Context $Context -Status Warn -Text 'The execution policy refused a PowerShell file of the Exchange Online module in the child process started without -ExecutionPolicy Bypass. It is started once more with -ExecutionPolicy Bypass for that process only; no sign-in had been made. Exo.ChildStart = File skips the first start.' }
+                else { Write-PcmItem -Context $Context -Status Warn -Text 'The Exchange Online child process did not run without -ExecutionPolicy Bypass. This happens when the execution policy is AllSigned or PowerShell runs in Constrained Language mode. It is started once more with -ExecutionPolicy Bypass for that process only; no sign-in had been made. Exo.ChildStart = File skips the first start.' }
+            }
+        }
+        if (-not $answer.Ok) {
+            if ($answer.PolicyRefused -and (Test-PcmExoPolicyRefusal -Policy $policy -Detail $answer.Detail)) { throw (Get-PcmExoPolicyRefusal -Context $Context -Policy $policy -Mode ([string]$session.Mode) -Detail $answer.Detail) }
+            if ($answer.Hostile) { throw 'The Exchange Online child process could not start: the process that connected to the pipe is not the child process that was started. No sign-in was made.' }
+            if ($answer.TimedOut) { throw ('The Exchange Online child process did not answer within {0} seconds. No sign-in was made.' -f $script:ExoChildStartSeconds) }
+            $why = if ($answer.Failure) { $answer.Failure } else { 'it ended before it answered, exit code {0}' -f [int]$session.ExitCode }
+            throw ('The Exchange Online child process could not start ({0}){1}. No sign-in was made.' -f $why, $(if ($answer.Text) { ': ' + $answer.Text } else { '' }))
+        }
+        Install-PcmExoProxy -Session $session -Meta @(Get-PcmExoItem $session.Hello 'Commands')
+        if (-not (Test-PcmSameText ([string](Get-PcmValue $Context 'ExoChildStartLogged' '')) ([string]$session.Mode))) {
+            $Context['ExoChildStartLogged'] = [string]$session.Mode
+            Write-PcmLog -Context $Context -Level Detail -Message ('Exchange Online child process started {0}.' -f $(if (Test-PcmSameText ([string]$session.Mode) 'Stdin') { 'with the execution policy of the computer' } else { 'with -ExecutionPolicy Bypass for that process only' }))
+        }
+        $ready = $true
+    }
+    finally { if (-not $ready) { Stop-PcmExoChild -Context $Context } }
+}
+
+function Stop-PcmExoChild {
+    <# Ends the Exchange Online child process of the run: asks it to leave, ends it after a few seconds if it does not (this process only), and removes the stand-in functions. Safe to call when nothing runs. #>
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'Ends the child process of this run; -WhatIf must not leave it running.')]
+    [CmdletBinding()]
+    param([hashtable]$Context)
+    $session = $script:ExoChild
+    if ($null -eq $session) { return }
+    $script:ExoChild = $null
+    try {
+        if (-not $session.Broken -and $null -ne $session.Writer -and $null -ne $session.Process -and -not $session.Process.HasExited) {
+            try { Send-PcmExoMessage -Session $session -Message @{ Type = 'Quit'; Id = 0 } -TimeoutSeconds 10 } catch { $null = $_ }
+        }
+        $text = Close-PcmExoChildAttempt -Session $session -WaitMilliseconds 8000
+        if ($text -and $null -ne $Context) { try { Write-PcmLog -Context $Context -Level Detail -Message ('Exchange Online child process output: {0}' -f $text) } catch { $null = $_ } }
+    }
+    finally { Remove-PcmExoProxy -Session $session }
+}
+
+function ConvertTo-PcmExoErrorRecord {
+    <# The error record of a failure that the child reported: the same error identifier and category, and an exception chain whose members carry the type name of the original in Data['RemoteException'] (what Test-PcmRecipientNotFound and Test-PcmRecipientAmbiguous read). #>
+    [CmdletBinding()]
+    [OutputType([System.Management.Automation.ErrorRecord])]
+    param([Parameter(Mandatory)]$Failure)
+    $exception = $null
+    $chain = @(Get-PcmExoItem $Failure 'Chain')
+    for ($index = $chain.Count - 1; $index -ge 0; $index--) {
+        $link = $chain[$index]
+        $message = [string](Get-PcmValue $link 'Message' '')
+        $created = if ($null -ne $exception) { [System.Exception]::new($message, $exception) } else { [System.Exception]::new($message) }
+        $typeName = [string](Get-PcmValue $link 'Remote' '')
+        if (-not $typeName) { $typeName = [string](Get-PcmValue $link 'Type' '') }
+        $created.Data['RemoteException'] = @{ TypeName = $typeName }
+        $exception = $created
+    }
+    if ($null -eq $exception) {
+        $exception = [System.Exception]::new([string](Get-PcmValue $Failure 'Message' 'The Exchange Online child process reported an error.'))
+        $exception.Data['RemoteException'] = @{ TypeName = '' }
+    }
+    $category = [System.Management.Automation.ErrorCategory]::NotSpecified
+    $parsed = [System.Management.Automation.ErrorCategory]::NotSpecified
+    if ([enum]::TryParse([System.Management.Automation.ErrorCategory], [string](Get-PcmValue $Failure 'Category' ''), $true, [ref]$parsed)) { $category = $parsed }
+    $errorId = [string](Get-PcmValue $Failure 'ErrorId' '')
+    if (-not $errorId) { $errorId = 'ExchangeOnlineChildError' }
+    return [System.Management.Automation.ErrorRecord]::new($exception, $errorId, $category, $null)
+}
+
+function Resolve-PcmExoErrorAction {
+    <# What the caller asked for the errors that a command writes without stopping: Stop (also when nothing was asked: the module sets $ErrorActionPreference to Stop), Silent (SilentlyContinue, Ignore) or Continue (Continue, Inquire, Suspend). #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([AllowNull()][object]$Requested)
+    if ($null -eq $Requested) { return 'Stop' }
+    $text = [string]$Requested
+    if ((Test-PcmSameText $text 'SilentlyContinue') -or (Test-PcmSameText $text 'Ignore')) { return 'Silent' }
+    if ((Test-PcmSameText $text 'Continue') -or (Test-PcmSameText $text 'Inquire') -or (Test-PcmSameText $text 'Suspend')) { return 'Continue' }
+    return 'Stop'
+}
+
+function ConvertTo-PcmExoCallValue {
+    <# A value of a call as it goes to the child: a switch becomes its boolean, everything else is left to the serializer. #>
+    [CmdletBinding()]
+    param([AllowNull()][object]$Value)
+    if ($Value -is [System.Management.Automation.SwitchParameter]) { return ,[bool]$Value.IsPresent }
+    return ,$Value
+}
+
+$script:ExoBagToString = { [string]$this.PSObject.Properties['__PcmText'].Value }
+
+function ConvertFrom-PcmExoPlain {
+    <# The value that the child sent back as plain data, in the form that the call sites read: dates and times as dates and times, a property bag as an object (whose text is the text of the original), a list as a list. #>
+    [CmdletBinding()]
+    param([AllowNull()][object]$Value)
+    if ($null -eq $Value -or $Value -is [string] -or $Value -is [bool] -or $Value -is [ValueType]) { return ,$Value }
+    if ($Value -is [System.Collections.IList]) { return ,@(foreach ($item in $Value) { ConvertFrom-PcmExoPlain $item }) }
+    $type = [string](Get-PcmValue $Value '@t' '')
+    if ($type) {
+        $text = [string](Get-PcmValue $Value 'v' '')
+        if (Test-PcmSameText $type 'datetime') { return ,[datetime]::Parse($text, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind) }
+        if (Test-PcmSameText $type 'datetimeoffset') { return ,[datetimeoffset]::Parse($text, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind) }
+        if (Test-PcmSameText $type 'timespan') { return ,[timespan]::Parse($text, [Globalization.CultureInfo]::InvariantCulture) }
+        if (Test-PcmSameText $type 'bag') {
+            $bag = [ordered]@{}
+            $properties = Get-PcmValue $Value 'p' $null
+            if ($null -ne $properties) { foreach ($property in $properties.PSObject.Properties) { $bag[[string]$property.Name] = ConvertFrom-PcmExoPlain $property.Value } }
+            $object = [pscustomobject]$bag
+            $shown = [string](Get-PcmValue $Value 'ts' '')
+            if ($shown) {
+                $object | Add-Member -MemberType NoteProperty -Name '__PcmText' -Value $shown -Force
+                $object | Add-Member -MemberType ScriptMethod -Name ToString -Value $script:ExoBagToString -Force
+            }
+            return ,$object
+        }
+    }
+    $object = [ordered]@{}
+    foreach ($property in $Value.PSObject.Properties) { $object[[string]$property.Name] = ConvertFrom-PcmExoPlain $property.Value }
+    return ,[pscustomobject]$object
+}
+
+function Invoke-PcmExoForward {
+    <#
+    .SYNOPSIS
+        Sends one call of a stand-in function to the child process and returns Output (the objects), Warnings, Errors (the errors that the command wrote and did not stop on, when the caller asked to see them), Error (an error record of a failure that stopped the command, or nothing) and Action.
+    .DESCRIPTION
+        The child runs the command with the error action of the caller. The answer is plain data in chunks; the wait is a loop of short slices that is extended by each chunk, so a stop of the pipeline (the time limit of the calls)
+        reaches it. When the exchange does not complete, for any reason, the child is ended (a call that was cut short leaves the connection in an unknown state), the session is broken and the stop goes on.
+        After a sign-in, the stand-ins of the commands that its -CommandName made available are defined, inside the same protection.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Command, [Parameter(Mandatory)][System.Collections.IDictionary]$Parameters)
+    $session = $script:ExoChild
+    $action = Resolve-PcmExoErrorAction -Requested $(if ($Parameters.Contains('ErrorAction')) { $Parameters['ErrorAction'] } else { $null })
+    $isSignIn = ($Command -match '^(Connect-ExchangeOnline|Connect-IPPSSession)\z')
+    $empty = [pscustomobject]@{ Output = @(); Warnings = @(); Errors = @(); Error = $null; Action = $action }
+    if ($null -eq $session -or [bool]$session.Broken) {
+        if ((Test-PcmSameText $Command 'Disconnect-ExchangeOnline') -or (Test-PcmSameText $Command 'Get-ConnectionInformation')) { return $empty }
+        $empty.Error = [System.Management.Automation.ErrorRecord]::new([System.Exception]::new('The Exchange Online child process is not running, so the command was not sent.'), 'ExchangeOnlineChildNotRunning', [System.Management.Automation.ErrorCategory]::ResourceUnavailable, $null)
+        return $empty
+    }
+    $send = [ordered]@{}
+    foreach ($key in $Parameters.Keys) {
+        if ($script:ExoCommonParameter -contains [string]$key -and -not (Test-PcmSameText ([string]$key) 'WhatIf') -and -not (Test-PcmSameText ([string]$key) 'Confirm')) { continue }
+        $send[[string]$key] = ConvertTo-PcmExoCallValue $Parameters[$key]
+    }
+    $childAction = switch ($action) { 'Silent' { 'SilentlyContinue' } 'Continue' { 'Continue' } default { 'Stop' } }
+    $projection = Get-PcmExoProjection -Command $Command -Context $session.Context
+    $limit = [int](Get-PcmCallTimeoutSecond -Config (Get-PcmValue $session.Context 'Config' $null))
+    $guard = $script:CallGuard
+    if ($null -ne $guard -and [bool]$guard.Armed) { $limit = [int][Math]::Max($limit, [Math]::Ceiling(([DateTime]::new([long]$guard.DeadlineTicks, [DateTimeKind]::Utc) - [DateTime]::UtcNow).TotalSeconds)) }
+    $limit += $script:CallGuardGraceSeconds + 60
+    $session.NextId++
+    $id = [int]$session.NextId
+    $serialized = [Management.Automation.PSSerializer]::Serialize($send, 6)
+    $items = [Collections.Generic.List[object]]::new()
+    $result = $null; $failure = $null
+    $completed = $false
+    try {
+        try {
+            $request = @{ Type = 'Call'; Id = $id; Command = $Command; Params = $serialized; ErrorAction = $childAction }
+            if ($null -ne $projection) { $request.Spec = @{ Names = $projection.Names; Required = $projection.Required } }
+            Send-PcmExoMessage -Session $session -Message $request
+            $deadline = [DateTime]::UtcNow.AddSeconds($limit)
+            while ($true) {
+                $reply = Receive-PcmExoMessage -Session $session -Deadline $deadline
+                if ($reply.Status -ne 'Done') {
+                    $exit = ''
+                    try { if ($null -ne $session.Process -and $session.Process.HasExited) { $exit = ' Exit code {0}.' -f $session.Process.ExitCode } } catch { $exit = '' }
+                    $why = if ($reply.Status -eq 'Timeout') { 'it did not answer in time' } elseif ($reply.Status -eq 'Invalid') { 'its answer is not the protocol of this run' } else { 'it ended before it answered' }
+                    $text = Stop-PcmExoChildProcessText -Session $session
+                    throw ('Exchange Online child process: the call {0} did not complete ({1}).{2}{3} Its result is unknown.' -f $Command, $why, $exit, $(if ($text) { ' Output: ' + $text } else { '' }))
+                }
+                $type = [string](Get-PcmValue $reply.Message 'Type' '')
+                if ([int](Get-PcmValue $reply.Message 'Id' -1) -ne $id) { throw ('Exchange Online child process: the answer to {0} is not the one that was asked for. Its result is unknown.' -f $Command) }
+                if (Test-PcmSameText $type 'Chunk') {
+                    foreach ($item in @(Get-PcmExoItem $reply.Message 'Items')) { $items.Add((ConvertFrom-PcmExoPlain $item)) }
+                    $deadline = [DateTime]::UtcNow.AddSeconds($script:ExoChunkWindowSeconds)
+                    continue
+                }
+                if (Test-PcmSameText $type 'Result') { $result = $reply.Message; break }
+                if (Test-PcmSameText $type 'Failure') { $failure = Get-PcmValue $reply.Message 'Error' $null; break }
+                throw ('Exchange Online child process: the answer to {0} is not the one that was asked for. Its result is unknown.' -f $Command)
+            }
+            if ($null -ne $result) {
+                if ($null -ne $projection -and [int](Get-PcmValue $result 'Count' -1) -ne $items.Count) { throw ('Exchange Online child process: the answer to {0} is incomplete ({1} of {2} objects). Its result is unknown.' -f $Command, $items.Count, [int](Get-PcmValue $result 'Count' -1)) }
+                if ($isSignIn) {
+                    $session.Connected = $true
+                    $listed = if ($Parameters.Contains('CommandName')) { @($Parameters['CommandName'] | ForEach-Object { [string]$_ }) } else { @() }
+                    Sync-PcmExoProxy -Session $session -Name $listed
+                }
+            }
+            $completed = $true
+        }
+        catch {
+            if ($_.Exception -is [System.Management.Automation.PipelineStoppedException]) { throw }
+            $message = $_.Exception.Message
+            if ($message -like 'Exchange Online child process*' -or $message -like 'The Exchange Online child process*') { throw }
+            throw ('Exchange Online child process: the call {0} could not be exchanged ({1}). Its result is unknown.' -f $Command, $message)
+        }
+    }
+    finally { if (-not $completed) { Stop-PcmExoChildProcess -Session $session } }
+    if ($null -ne $failure) {
+        if ($isSignIn -and [bool](Get-PcmValue $failure 'Security' $false) -and -not $session.Connected -and (Test-PcmExoPolicyRefusal -Policy $session.Policy -Detail ([string](Get-PcmValue $failure 'Detail' '')))) {
+            throw (Get-PcmExoPolicyRefusal -Context $session.Context -Policy $session.Policy -Mode ([string]$session.Mode) -Detail ([string](Get-PcmValue $failure 'Detail' '')))
+        }
+        return [pscustomobject]@{ Output = @(); Warnings = @(); Errors = @(); Error = (ConvertTo-PcmExoErrorRecord -Failure $failure); Action = $action }
+    }
+    $warnings = @(Get-PcmExoItem $result 'Warnings' | ForEach-Object { [string]$_ })
+    $warningsDropped = [int](Get-PcmValue $result 'WarningsDropped' 0)
+    if ($warningsDropped -gt 0) { $warnings += ('{0} more warning(s) of {1} were not kept.' -f $warningsDropped, $Command) }
+    $errors = @(if ($action -eq 'Continue') {
+            foreach ($fact in @(Get-PcmExoItem $result 'Errors')) { ConvertTo-PcmExoErrorRecord -Failure $fact }
+            $errorsDropped = [int](Get-PcmValue $result 'ErrorsDropped' 0)
+            if ($errorsDropped -gt 0) { [System.Management.Automation.ErrorRecord]::new([System.Exception]::new(('{0} more error(s) of {1} were not kept.' -f $errorsDropped, $Command)), 'ExchangeOnlineChildErrorsDropped', [System.Management.Automation.ErrorCategory]::NotSpecified, $null) }
+        })
+    return [pscustomobject]@{ Output = @($items); Warnings = $warnings; Errors = $errors; Error = $null; Action = $action }
+}
+
+function Stop-PcmExoChildProcessText {
+    <# Ends the child (see Stop-PcmExoChildProcess) and returns what it wrote, for the error of the call that was waiting. #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)]$Session)
+    $Session.Broken = $true
+    $process = $Session.Process
+    if ($null -ne $process) { try { if (-not $process.HasExited) { $process.Kill($true) } } catch { $null = $_ } }
+    return (Close-PcmExoChildAttempt -Session $Session)
+}
+
+function Initialize-PcmExoSession {
+    <# Makes the Exchange Online commands available to this run, after the module has been checked: Exo.UseSubprocess starts the child process that imports it; otherwise the checked copy is imported in this process, and a refusal by the execution policy is told with its Next steps. #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Context, [Parameter(Mandatory)]$Module)
+    $setting = Get-PcmExoChildStartSetting -Context $Context
+    if ($setting.UseSubprocess) { Start-PcmExoChild -Context $Context -Module $Module; return }
+    try { Import-PcmVerifiedModule -Module $Module }
+    catch {
+        $refusal = Get-PcmExoInProcessRefusal -Context $Context -ErrorRecord $_
+        if ($refusal) { throw $refusal }
+        throw
+    }
+}
+
+function Get-PcmExoChildNote {
+    <# The words that the description of a sign-in adds when the Exchange Online part runs in the child process, otherwise an empty text. #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param()
+    if ($null -ne $script:ExoChild) { return ', Exchange Online in a child process' }
+    return ''
+}
+#endregion
 
 function Import-PcmGraphModule {
     <# Takes the highest Microsoft.Graph.Authentication version that the tool can use (its unsigned loader is pinned or accepted), says which higher versions it leaves out, imports the checked copy of that version by its full path and puts back a Graph sign-in option that an earlier cut-short sign-in left changed. #>
@@ -882,17 +2090,19 @@ function Connect-PcmCloud {
         Enter-PcmCall -Call 'Connect-MgGraph'
         try { Microsoft.Graph.Authentication\Connect-MgGraph -ClientId $cloud.AppId -TenantId $cloud.TenantId -CertificateThumbprint $cloud.CertificateThumbprint -ContextScope Process -NoWelcome -ErrorAction Stop } finally { Exit-PcmCall }
         Assert-PcmGraphTransport
-        Import-PcmVerifiedModule -Module $exoModule
+        Initialize-PcmExoSession -Context $Context -Module $exoModule
         Assert-PcmNoExoSession
         Enter-PcmCall -Call 'Connect-ExchangeOnline'
         try {
             Connect-ExchangeOnline -AppId $cloud.AppId -CertificateThumbprint $cloud.CertificateThumbprint -Organization $cloud.Organization -ShowBanner:$false `
                 -CommandName @(Get-PcmExoCommandName -Context $Context) -ErrorAction Stop
-        } finally { Exit-PcmCall; Save-PcmExoConnectionId -Context $Context }
+        }
+        catch { $refusal = Get-PcmExoInProcessRefusal -Context $Context -ErrorRecord $_; if ($refusal) { throw $refusal }; throw }
+        finally { Exit-PcmCall; Save-PcmExoConnectionId -Context $Context }
         $Context['ExoConnected'] = $true
         Confirm-PcmExoSession -Context $Context
         Install-PcmCallGuard
-        return ('Microsoft Graph and Exchange Online, app {0}, certificate {1} (valid until {2})' -f $cloud.AppId, $cloud.CertificateThumbprint.Substring(0, 8), $certificate.NotAfter.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture))
+        return (('Microsoft Graph and Exchange Online, app {0}, certificate {1} (valid until {2})' -f $cloud.AppId, $cloud.CertificateThumbprint.Substring(0, 8), $certificate.NotAfter.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)) + (Get-PcmExoChildNote))
     } catch {
         $failure = $_
         Disconnect-PcmCloudAfterFailure -Context $Context
@@ -931,6 +2141,7 @@ function Connect-PcmCloudInteractive {
     # Exo.DisableWAM is the one opt-in for the browser sign-in: Exchange Online gets -DisableWAM, Microsoft Graph gets its own option.
     $disableWam = Get-PcmValue (Get-PcmValue $Context.Config 'Exo' @{}) 'DisableWAM' $false
     if ($disableWam -isnot [bool]) { throw 'Exo.DisableWAM must be $true or $false.' }
+    if ((Get-PcmExoChildStartSetting -Context $Context).UseSubprocess) { Assert-PcmExoChildInteractive -Context $Context }
     # The Exchange Online module is checked before anything is signed in to, so that a refused copy stops the run before the Graph sign-in too.
     $exoModule = Get-PcmExoVerifiedModule -Context $Context
     Import-PcmGraphModule -Context $Context
@@ -967,7 +2178,7 @@ function Connect-PcmCloudInteractive {
         }
         Assert-PcmGraphTransport
         $account = [string](Get-PcmValue (Microsoft.Graph.Authentication\Get-MgContext) 'Account' '')
-        Import-PcmVerifiedModule -Module $exoModule
+        Initialize-PcmExoSession -Context $Context -Module $exoModule
         $connect = @{ ShowBanner = $false; CommandName = @(Get-PcmExoCommandName -Context $Context); ErrorAction = 'Stop' }
         $hint = if ([string]$cloud['UserPrincipalName']) { [string]$cloud['UserPrincipalName'] } else { $account }
         if ($hint) { $connect.UserPrincipalName = $hint }
@@ -978,11 +2189,13 @@ function Connect-PcmCloudInteractive {
         Assert-PcmNoExoSession
         Show-PcmSignInNotice -Service 'Exchange Online' -Browser $disableWam
         Enter-PcmCall -Call 'Connect-ExchangeOnline' -Seconds $signInSeconds
-        try { Connect-ExchangeOnline @connect } finally { Exit-PcmCall; Save-PcmExoConnectionId -Context $Context }
+        try { Connect-ExchangeOnline @connect }
+        catch { $refusal = Get-PcmExoInProcessRefusal -Context $Context -ErrorRecord $_; if ($refusal) { throw $refusal }; throw }
+        finally { Exit-PcmCall; Save-PcmExoConnectionId -Context $Context }
         $Context['ExoConnected'] = $true
         Confirm-PcmExoSession -Context $Context
         Install-PcmCallGuard
-        return ('Microsoft Graph and Exchange Online, interactive sign-in{0} (delegated permissions: {1})' -f $(if ($account) { " as $account" } else { '' }), ($scopes -join ', '))
+        return (('Microsoft Graph and Exchange Online, interactive sign-in{0} (delegated permissions: {1})' -f $(if ($account) { " as $account" } else { '' }), ($scopes -join ', ')) + (Get-PcmExoChildNote))
     } catch {
         $failure = $_
         Disconnect-PcmCloudAfterFailure -Context $Context
@@ -1072,6 +2285,7 @@ function Disconnect-PcmCloud {
             $Context['ExoConnectionIds'] = @()
         } catch { $signOutErrors.Add('Exchange Online sign-out: ' + $_.Exception.Message) } finally { Exit-PcmCall }
     }
+    Stop-PcmExoChild -Context $Context
     foreach ($text in @(Read-PcmModuleWarning)) { try { Write-PcmLog $Context ('Microsoft 365 module warning: ' + $text) -Level Detail } catch { $null = $_ } }
     if ([object]::ReferenceEquals($script:GraphRequestOwner, $Context)) {
         $script:GraphTransportReady = $false
@@ -3664,13 +4878,17 @@ function Connect-PcmCompliance {
             CommandName = @('Get-CaseHoldPolicy', 'Set-CaseHoldPolicy', 'New-CaseHoldPolicy', 'New-CaseHoldRule') }
         if ($hint) { $interactive.UserPrincipalName = $hint }
         Enter-PcmCall -Call 'Connect-IPPSSession' -Seconds ([Math]::Max((Get-PcmCallTimeoutSecond -Config $Context.Config), $script:CallGuardInteractiveSeconds))
-        try { Connect-IPPSSession @interactive } finally { Exit-PcmCall; Save-PcmExoConnectionId -Context $Context -Add }
+        try { Connect-IPPSSession @interactive }
+        catch { $refusal = Get-PcmExoInProcessRefusal -Context $Context -ErrorRecord $_; if ($refusal) { throw $refusal }; throw }
+        finally { Exit-PcmCall; Save-PcmExoConnectionId -Context $Context -Add }
     } else {
         Enter-PcmCall -Call 'Connect-IPPSSession'
         try {
             Connect-IPPSSession -AppId $cloud.AppId -CertificateThumbprint $cloud.CertificateThumbprint -Organization $cloud.Organization -ShowBanner:$false -EnableSearchOnlySession `
                 -CommandName Get-CaseHoldPolicy, Set-CaseHoldPolicy, New-CaseHoldPolicy, New-CaseHoldRule -ErrorAction Stop
-        } finally { Exit-PcmCall; Save-PcmExoConnectionId -Context $Context -Add }
+        }
+        catch { $refusal = Get-PcmExoInProcessRefusal -Context $Context -ErrorRecord $_; if ($refusal) { throw $refusal }; throw }
+        finally { Exit-PcmCall; Save-PcmExoConnectionId -Context $Context -Add }
     }
     Confirm-PcmComplianceSession -Context $Context -Before $before
     $Context['ComplianceConnected'] = $true
@@ -4155,10 +5373,10 @@ Export-ModuleMember -Function Get-PcmRunningPipeline, Get-PcmCallTimeout, Get-Pc
     Connect-PcmCompliance, Get-PcmHoldPolicySet, Test-PcmToolHold, Add-PcmHoldLocationSet, Remove-PcmHoldLocationSet, Get-PcmKioskAssignment, Get-PcmSharedGrant, Grant-PcmSharedPermission, Test-PcmSyncServer, Invoke-PcmEntraConnect, Invoke-PcmEntraConnectObject
 
 # SIG # Begin signature block
-# MIImKgYJKoZIhvcNAQcCoIImGzCCJhcCAQExDzANBglghkgBZQMEAgEFADB5Bgor
+# MIImKQYJKoZIhvcNAQcCoIImGjCCJhYCAQExDzANBglghkgBZQMEAgEFADB5Bgor
 # BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
-# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCDFqsFmPuhaDIv1
-# BNSyi5ENZICQlyEr0gGORHgm9kNxkaCCDW8wggZyMIIEWqADAgECAghkM1HTxzif
+# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCDD1MefhnSNpKTO
+# F196S14ZQbOP5vqr+rAn74dPloSfsaCCDW8wggZyMIIEWqADAgECAghkM1HTxzif
 # CDANBgkqhkiG9w0BAQsFADB8MQswCQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMx
 # EDAOBgNVBAcMB0hvdXN0b24xGDAWBgNVBAoMD1NTTCBDb3Jwb3JhdGlvbjExMC8G
 # A1UEAwwoU1NMLmNvbSBSb290IENlcnRpZmljYXRpb24gQXV0aG9yaXR5IFJTQTAe
@@ -4230,28 +5448,28 @@ Export-ModuleMember -Function Get-PcmRunningPipeline, Get-PcmCallTimeout, Get-Pc
 # ULeH38N0Vr83psiJVuBSxQyt5nRVrpYz7FACq5gtXELkyViq/rGOlJKaRrgQ6WWq
 # eoIXqKhVFAdP/jAEm2M8ezoVYsUgPyKY2OcuecV9coulAcxUIUydx6qYiOfsGj5u
 # Dy7l4aYjvB771wkUMzUQwxzcDYXJtMMTaWRe6n9EemR67jc73u5CJyFg3PfA5WR1
-# wZislcdCZuS6MYIYETCCGA0CAQEwgYwweDELMAkGA1UEBhMCVVMxDjAMBgNVBAgM
+# wZislcdCZuS6MYIYEDCCGAwCAQEwgYwweDELMAkGA1UEBhMCVVMxDjAMBgNVBAgM
 # BVRleGFzMRAwDgYDVQQHDAdIb3VzdG9uMREwDwYDVQQKDAhTU0wgQ29ycDE0MDIG
 # A1UEAwwrU1NMLmNvbSBDb2RlIFNpZ25pbmcgSW50ZXJtZWRpYXRlIENBIFJTQSBS
 # MQIQBof4ljXihJpmCqqt2mhAWzANBglghkgBZQMEAgEFAKCBhDAYBgorBgEEAYI3
 # AgEMMQowCKACgAChAoAAMBkGCSqGSIb3DQEJAzEMBgorBgEEAYI3AgEEMBwGCisG
-# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCC+SeOb1j8b
-# YSkfyTmdyztT7zNQwxi96jOJoXYf5n/TEDANBgkqhkiG9w0BAQEFAASCAgAMlt68
-# DBKDSeItC5ll3r0a3mnXrMJRZiVAGrA/zKmZs3LIc04CwDPRAxS5/hxJTTciHHRL
-# nl27U+zctBPqPRWbnujcbiGmiN+BDv+6DQu99zqxkyFanGqNCvEBQTCLoSQy/XSv
-# nNsXQ0oRhBpSDlqKWyGTAcmDht3BMoTcoTj0Okah3L0LhEvw+b/GpYswJPi9dh5c
-# rpsMf2FWK9sEZhbi9+qNeNJd3+Fj1yY5PRyp5IilbzdjN7O37PZ5kyfZ5HDgCYp8
-# r0k8BQOZrtp581+QkxfjfvmOeGtoiONZfc9na1QANsqYX/vLk6Q7GMCyFFAKmATC
-# tqtDkma19nJ2GVrw5hcO19+1mOQt4LCG/JkvkrNdAmocfLgZSVKHUSOkv3PDxL9J
-# /P83gnDob9SKdNVMNHLicBzXyHcoBzWH/qtv3eFv/qTw3sdhlob629cVLqIDZ7b2
-# lyJKhKDeQSa0wEULQFRBzzJb/q1RxfqH5/9Zk7tP2NN38Mg4KG47eUry8ydEXr3A
-# aDhpmMBFhmw06xrF8YwdOutbE3AdY7zvc4/qyouDYgjCJr8W1/0j7+XyzTAcIzrk
-# /eSUCzDbrw+yGzRDbQQ/BtKVvum/C0ACU0qTSDp8Rq1M4J7oTj45ZYLYt7Yb9MwM
-# aYm1ORBiXzRqBA6Zg6uaGmAF1YvgVjao98i8o6GCFM4wghTKBgorBgEEAYI3AwMB
-# MYIUujCCFLYGCSqGSIb3DQEHAqCCFKcwghSjAgEDMQ0wCwYJYIZIAWUDBAIBMIGJ
+# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCDiwuNrAFfn
+# 2o5NHxyUszgXcSgvUxxbcxmDPbE+4klRBjANBgkqhkiG9w0BAQEFAASCAgCpjhQ0
+# GMnJlRyf0KY4/7qtQSFA8BEOfA9KiDI4A/2IBa0kTWmV3g/HCvEpASml0x+hud6K
+# OdFGGbysX56N4DWNFTQE83FVRn8yyiTcWFnrYoOjPsV4sTNr7QhgcFPDMI2wcIw1
+# m9siWSdzamPucQTb27U/StL8KMxtwvDskhU6fGa95cbdjMQLi4DSOZxVYd7yL5XI
+# Wqr8fFtoTpamxHyJ55EAM2Ep3CFOPcUuyuB36CUqr2RfonMSgHZNSGlhdbyoey36
+# 6MyttVDyky5/H7dXheYN4iwYgABM6/8pi+mdIyAOlKEwMzJX3vILPLak0ek2sSSj
+# bcbwHoTLY3WgijPrXZFsxeK8Kk5DShIYg0/ycFW78sx8LX+gbcgMUScOXwUY+LKO
+# dDYfU3A0BGIXSaipFbb1XgHTowFrCygLVKQ9AmA3lmzX0RPGjhR2Xe0Q/XeAVnuc
+# Zqsi3wtxhSEzchEaO1txRUbkFcDjsKdHAr+f36pAug6Dsp83X9cqFmAbk1VfexJK
+# aQKFz/bwrvVVNw8dmtw5UlL/SoxRyj40jzjo4gy3f957vDwmzxx5X39yMrFCHXtd
+# vQsbfWbaC7nMVwxzGgJjs/yfvQmaq8xUOuv3NcVWrRZ0svT4gAhlhwynldvwB8CP
+# xzf0rq1zgksWr60vgeYOo85CpN429t1OA8ZqAaGCFM0wghTJBgorBgEEAYI3AwMB
+# MYIUuTCCFLUGCSqGSIb3DQEHAqCCFKYwghSiAgEDMQ0wCwYJYIZIAWUDBAIBMIGJ
 # BgsqhkiG9w0BCRABBKB6BHgwdgIBAQYMKwYBBAGCqTABAwYBMDEwDQYJYIZIAWUD
-# BAIBBQAEII1pH6PdIi/MMo72NXwT1d1UOVe98LW4/+76jn/sFO/DAgh1Nn93ih+h
-# ihgPMjAyNjEyMTExMzQyMThaMAMCAQECEBFYh63HMkpsp2rx03Jq1ZCgghGnMIIE
+# BAIBBQAEIPpvKOki73SjUr8V8+ATWMj/yPiZ12GvfnoefsP6UgSbAghr+pVEtzSL
+# hRgPMjAyNjEyMTMxMDA5MDBaMAMCAQECEAPyXBj0U3xdtlLYGZ5/7vGgghGnMIIE
 # 8zCCAtugAwIBAgIQVEP4N71a7hgBhHK4XNqO4zANBgkqhkiG9w0BAQsFADByMQsw
 # CQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMxEDAOBgNVBAcMB0hvdXN0b24xETAP
 # BgNVBAoMCFNTTCBDb3JwMS4wLAYDVQQDDCVTU0wuY29tIFRpbWVzdGFtcGluZyBJ
@@ -4346,17 +5564,17 @@ Export-ModuleMember -Function Get-PcmRunningPipeline, Get-PcmCallTimeout, Get-Pc
 # rDMtXndUg3qhJL4pA3ZUlo7w5lM5ml+A7ijr/3Gk2v4QRoDeE2ShmTXdHgtqo8L/
 # fT119mYcETycE2NYGRXsBl3N0rzDsHRr8P3TrprqhRrX04iS0P7eQ+lDxgS3yhGn
 # 3OzWGhDt9Gf2x1qe0/qdhFAVOkXxzMZz4Uat6xsAfzX0+/m8GEKW5Ojw/HY+kLvV
-# wzSPOzGCAlYwggJSAgEBMIGGMHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhh
+# wzSPOzGCAlUwggJRAgEBMIGGMHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhh
 # czEQMA4GA1UEBwwHSG91c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMM
 # JVNTTC5jb20gVGltZXN0YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4Y
 # AYRyuFzajuMwCwYJYIZIAWUDBAIBoIIBYDAaBgkqhkiG9w0BCQMxDQYLKoZIhvcN
-# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTIxMTEzNDIxOFowKAYJKoZIhvcNAQk0
-# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEIC+F
-# 8SCRHEbUoDpasHXnOW8lQJFUC9S6ifO+p6ZpsPRIMIHIBgsqhkiG9w0BCRACLzGB
+# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTIxMzEwMDkwMFowKAYJKoZIhvcNAQk0
+# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEIAKy
+# 5V5ZLq5k1FZtY7p7dyaqPFs+KhQaB8O8rHl2wA93MIHIBgsqhkiG9w0BCRACLzGB
 # uDCBtTCBsjCBrwQgV0/qF6r6XnxqK5sIyZixc15FCzhzykTmokygkw5j87AwgYow
 # dqR0MHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhhczEQMA4GA1UEBwwHSG91
 # c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMMJVNTTC5jb20gVGltZXN0
 # YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4YAYRyuFzajuMwCgYIKoZI
-# zj0EAwIERzBFAiAOoBqIzw6N1glHL5t69rkwFqtU6wWxwHd3iLQbKaILOQIhAKgw
-# kUeBJBG5eLdPL9Xt1beOxK9lTtTFt/rkABjcN+rd
+# zj0EAwIERjBEAiAnTllwYgtN2cX0guXlcgiKMO1Me1+ZJr2Cv4K5woRcagIgU9j3
+# W2cZ48IGIM9zjpoTwFD9/1N5GuJ0qJLSonkaDHE=
 # SIG # End signature block

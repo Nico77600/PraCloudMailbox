@@ -19,7 +19,7 @@
 
 .NOTES
     Author  : Nicolas Fabert
-    Version : 2.3.0
+    Version : 2.4.0
     History : see CHANGELOG.md
 #>
 #Requires -Version 7.6
@@ -1243,6 +1243,35 @@ function Merge-PcmConfiguration {
     }
 }
 
+$script:ExoChildInteractiveSupported = $false
+
+function Test-PcmExoChildInteractiveSupported {
+    <# The one switch that says whether an interactive sign-in may run in the Exchange Online child process (Exo.UseSubprocess). It is off: the child supports the certificate sign-in only. #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param()
+    return [bool]$script:ExoChildInteractiveSupported
+}
+
+function Get-PcmExoChildInteractiveRefusal {
+    <# The refusal of Cloud.SignIn = Interactive with Exo.UseSubprocess: the message and the Next steps, the same text in the configuration check, the setup lights and the run. #>
+    [CmdletBinding()]
+    param()
+    return [pscustomobject]@{
+        Message = 'Cloud.SignIn = Interactive cannot be used with Exo.UseSubprocess = $true: the Exchange Online child process supports the certificate sign-in only, and the interactive sign-in does not run in it.'
+        NextSteps = @('Use the certificate sign-in under AllSigned: set Cloud.SignIn = Certificate (see the administrator guide, chapter 4.3) and keep Exo.UseSubprocess = $true.',
+            'Or run the interactive sign-in where the execution policy allows Exchange Online in this process: set Exo.UseSubprocess = $false.') }
+}
+
+function Get-PcmConfigurationValueError {
+    <# The refusal of a configuration value that is not one of the accepted words: the key, the accepted words, the value found and the file. #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([string]$File, [Parameter(Mandatory)][string]$Key, [Parameter(Mandatory)][string]$Accepted, [AllowNull()][object]$Value)
+    $shown = if ($null -eq $Value -or [string]::IsNullOrWhiteSpace([string]$Value)) { 'empty' } else { "'$Value'" }
+    return ('Configuration: {0} must be {1}: the value is {2} in {3}.' -f $Key, $Accepted, $shown, $File)
+}
+
 function Get-PcmDefaultConfiguration {
     <# Default values of every setting (the reference list of the valid keys). #>
     return @{
@@ -1261,7 +1290,7 @@ function Get-PcmDefaultConfiguration {
         Storage = @{ Protect='Off'; KeyFile=''; RecoveryKeyFile=''; CertificateThumbprint=''; RecoveryCertificateThumbprint='' }
         Cleanup = @{ MinGenerations=10; MinDays=90 }
         Cloud = @{ TenantId=''; Organization=''; AppId=''; CertificateThumbprint=''; DefaultUsageLocation=''; SignIn='Certificate'; UserPrincipalName='' }
-        Exo = @{ MinModuleVersion='3.10.1'; DisableWAM=$false }
+        Exo = @{ MinModuleVersion='3.10.1'; UseSubprocess=$false; ChildStart='Auto'; DisableWAM=$false }
         Polling = @{ IntervalSeconds=20; MailboxTimeoutMinutes=30; SyncTimeoutMinutes=30; HoldTimeoutMinutes=30; CallTimeoutMinutes=5 }
         Licensing = @{
             Users = @{ Mode='Group'; GroupId=''; SkuPartNumber='' }
@@ -1529,6 +1558,10 @@ function Import-PcmConfiguration {
     $official = Resolve-PcmOfficialValue ([string]$cloud.SignIn) @('Certificate','Interactive')
     if (-not $official) { throw 'Configuration: Cloud.SignIn must be Certificate (the app registration signs in with its certificate) or Interactive (an administrator signs in with a Microsoft 365 account).' }
     $cloud.SignIn = $official
+    if ($official -eq 'Interactive' -and $config.Exo.UseSubprocess -eq $true -and -not (Test-PcmExoChildInteractiveSupported)) {
+        $refusal = Get-PcmExoChildInteractiveRefusal
+        throw ('Configuration: {0} {1}' -f $refusal.Message, ($refusal.NextSteps -join ' '))
+    }
     $cloud.UserPrincipalName = ([string]$cloud.UserPrincipalName).Trim()
     if ($cloud.UserPrincipalName -and $cloud.UserPrincipalName -notmatch '^[^@\s]+@[^@\s]+\z') { throw 'Configuration: Cloud.UserPrincipalName must be the sign-in name of the administrator (admin@contoso.com).' }
     if ($cloud.SignIn -eq 'Interactive' -and -not $cloud.TenantId) { throw 'Configuration: Cloud.SignIn = Interactive requires Cloud.TenantId (the sign-in must go to the right tenant).' }
@@ -1565,6 +1598,9 @@ function Import-PcmConfiguration {
     if ($config.Cloud.DefaultUsageLocation -and $config.Cloud.DefaultUsageLocation -notmatch '^[A-Za-z]{2}\z') { throw 'Configuration: Cloud.DefaultUsageLocation must be a two-letter country code (FR).' }
     if ($config.Cloud.DefaultUsageLocation) { $config.Cloud.DefaultUsageLocation = ([string]$config.Cloud.DefaultUsageLocation).ToUpperInvariant() }
     try { $null = [version]$config.Exo.MinModuleVersion } catch { throw 'Configuration: Exo.MinModuleVersion must be a version number (3.10.1).' }
+    $exoChildStart = Resolve-PcmOfficialValue ([string]$config.Exo.ChildStart) @('Auto', 'Stdin', 'File')
+    if (-not $exoChildStart) { throw (Get-PcmConfigurationValueError $file 'Exo.ChildStart' 'Auto, Stdin or File' $config.Exo.ChildStart) }
+    $config.Exo.ChildStart = $exoChildStart
     $polling = $config.Polling
     if ($polling.IntervalSeconds -lt 5 -or $polling.IntervalSeconds -gt 300) { throw 'Configuration: Polling.IntervalSeconds must be between 5 and 300.' }
     foreach ($name in @('MailboxTimeoutMinutes','SyncTimeoutMinutes','HoldTimeoutMinutes')) { if ($polling[$name] -lt 1 -or $polling[$name] -gt 720) { throw "Configuration: Polling.$name must be between 1 and 720." } }
@@ -3212,7 +3248,7 @@ function Write-PcmApplyEnded {
 
 Export-ModuleMember -Function ConvertFrom-PcmJson, ConvertTo-PcmBatchArgument, Get-PcmAcceptedModuleHash, Get-PcmUnsignedFileAdvice, Write-PcmGraphSkippedNotice, Get-PcmPinnedModuleFileHash, Write-PcmConsoleNotice, Get-PcmValue, Format-PcmDuration, Add-PcmIssue, Write-PcmLog, Write-PcmItem, Write-PcmProgress, Get-PcmDurationEstimate, Get-PcmRecoverWaveSize, ConvertTo-PcmSafeText,
     Write-PcmBanner, Write-PcmStep, Write-PcmPlan, Write-PcmStepState, Write-PcmStepCount, Write-PcmSummary, Write-PcmHost, Resolve-PcmPath, Import-PcmConfiguration, Get-PcmConfigurationWarning, Initialize-PcmAudit, Get-PcmOutcome, Complete-PcmRun,
-    Write-PcmEvent, Test-PcmStopRequest, Request-PcmOperator, Get-PcmOperatorIdentity, Get-PcmToolVersion, Get-PcmEngineReport, Test-PcmSameText, Get-PcmDistinctText, Resolve-PcmOfficialValue, Get-PcmCloudModuleReport,
+    Write-PcmEvent, Test-PcmStopRequest, Request-PcmOperator, Get-PcmOperatorIdentity, Get-PcmToolVersion, Get-PcmEngineReport, Test-PcmSameText, Get-PcmDistinctText, Resolve-PcmOfficialValue, Test-PcmExoChildInteractiveSupported, Get-PcmExoChildInteractiveRefusal, Get-PcmCloudModuleReport,
     Get-PcmReportHtml, Write-PcmReportHtml, Read-PcmReportData, Read-PcmGlobalReportData, ConvertTo-PcmHtmlText, Get-PcmGlobalModel, Write-PcmGlobalReport, Write-PcmGlobalReportHtml, Write-PcmGlobalReportCsv, Write-PcmGlobalEventsCsv, Format-PcmUtcText,
     Initialize-PcmPrivateFolder, ConvertTo-PcmCsvCell, ConvertTo-PcmCsvRow, Read-PcmCsvText,
     Get-PcmPhysicalPath, Get-PcmFolderExposure, Write-PcmFolderExposure, Format-PcmExposureRefusal, Get-PcmCertificateKeyExposure, Write-PcmCertificateWarning,
@@ -3221,10 +3257,10 @@ Export-ModuleMember -Function ConvertFrom-PcmJson, ConvertTo-PcmBatchArgument, G
     Test-PcmSystemMailboxName, ConvertTo-PcmDnKey, ConvertFrom-PcmDnToCanonical, Test-PcmInSearchBase, ConvertTo-PcmGuidKey, New-PcmRecordIndex, Find-PcmRecord
 
 # SIG # Begin signature block
-# MIImKQYJKoZIhvcNAQcCoIImGjCCJhYCAQExDzANBglghkgBZQMEAgEFADB5Bgor
+# MIImKgYJKoZIhvcNAQcCoIImGzCCJhcCAQExDzANBglghkgBZQMEAgEFADB5Bgor
 # BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
-# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCB1u0fmOeqTnIBu
-# j0Yo/3b09O0n+7NX4izMNabrYqwnAqCCDW8wggZyMIIEWqADAgECAghkM1HTxzif
+# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCBtcl4bAOnTkPjL
+# 4q35YFbrn5bs6FcfqLCvxYWszb4Nw6CCDW8wggZyMIIEWqADAgECAghkM1HTxzif
 # CDANBgkqhkiG9w0BAQsFADB8MQswCQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMx
 # EDAOBgNVBAcMB0hvdXN0b24xGDAWBgNVBAoMD1NTTCBDb3Jwb3JhdGlvbjExMC8G
 # A1UEAwwoU1NMLmNvbSBSb290IENlcnRpZmljYXRpb24gQXV0aG9yaXR5IFJTQTAe
@@ -3296,28 +3332,28 @@ Export-ModuleMember -Function ConvertFrom-PcmJson, ConvertTo-PcmBatchArgument, G
 # ULeH38N0Vr83psiJVuBSxQyt5nRVrpYz7FACq5gtXELkyViq/rGOlJKaRrgQ6WWq
 # eoIXqKhVFAdP/jAEm2M8ezoVYsUgPyKY2OcuecV9coulAcxUIUydx6qYiOfsGj5u
 # Dy7l4aYjvB771wkUMzUQwxzcDYXJtMMTaWRe6n9EemR67jc73u5CJyFg3PfA5WR1
-# wZislcdCZuS6MYIYEDCCGAwCAQEwgYwweDELMAkGA1UEBhMCVVMxDjAMBgNVBAgM
+# wZislcdCZuS6MYIYETCCGA0CAQEwgYwweDELMAkGA1UEBhMCVVMxDjAMBgNVBAgM
 # BVRleGFzMRAwDgYDVQQHDAdIb3VzdG9uMREwDwYDVQQKDAhTU0wgQ29ycDE0MDIG
 # A1UEAwwrU1NMLmNvbSBDb2RlIFNpZ25pbmcgSW50ZXJtZWRpYXRlIENBIFJTQSBS
 # MQIQBof4ljXihJpmCqqt2mhAWzANBglghkgBZQMEAgEFAKCBhDAYBgorBgEEAYI3
 # AgEMMQowCKACgAChAoAAMBkGCSqGSIb3DQEJAzEMBgorBgEEAYI3AgEEMBwGCisG
-# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCDMFlkKUKIO
-# KPzv3oD+TTLcDCnFTc1+JK/u151ZCPNaLDANBgkqhkiG9w0BAQEFAASCAgBVSlgP
-# 1TMlqEzsxeb/og8XJ3bzwipXFdv0accr9aGsijZazT3kBoRR0h23H5/q7aJukLqO
-# fqwhtabjFSD93i4zAaAPcijnqq0YFf9Q0ZoO797DnnzVY6Qw6YlZ0ntd19hmb95W
-# OOta2IXlkA2GrAFp4n8JmHw/58LHxHJn+HIyIUMBNvHoi+YXBJYKPKtZ3RNweAtv
-# Ot7mhHiHnjgUJqvlZkQ2PoG4/qFwxHT+dKm3pkN+Dd9TOYTXFJITn7/SZryjIWE+
-# w2U7JxeqwYq6SSz7lNosPzdieeUHwZJ8DPFGIlUA2TIa9OcSNmX9JV9OF4wNYTNu
-# eextB3vCx+MzQ0b/VMPQzhcliDavqf39P0VnfwnAEgz5Qf2yJXY7VWmWpe8mIyyF
-# fAM7LGjuLn7WO2/FnoW2C6CpWl7SxNoRWHA2R/uyRODy6KI1gmHfP7sw7QeTPT5B
-# gZBzMPtrLpJCPFgaegURzjFdasjhQpExL+IvvpTKWAVAu/u+8V0ZXQggHVbQBp8g
-# C4EWfquPQvk23W3JDm+pDdS/2lxivMRkZx4xqTwcwznhKhF+Dr3mJLmZgXx4mQq1
-# rA3lTxQSY4rYNpyp4pWXzUT5AJE0WYhJRjXZjvoGXC5dic6+gab/e+/mVrmhiZEM
-# 8vhF7/XB8ZUDQGOosl7HgbxDUVP0chHS4LkyY6GCFM0wghTJBgorBgEEAYI3AwMB
-# MYIUuTCCFLUGCSqGSIb3DQEHAqCCFKYwghSiAgEDMQ0wCwYJYIZIAWUDBAIBMIGJ
+# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCDYJYolKY/+
+# RkotqvLeXItWouMqEDcG/e8LwaeQeZOZ3TANBgkqhkiG9w0BAQEFAASCAgAzRFPy
+# V2o2vpkBbUCdI0pQvf/z3QCoy0naZcIs1iP003o96+mSumyQtDNLiHBp6zZxEg6Y
+# g0HtaFqodLFc7xUJLaRTJAWOg9Yj7REWx6aqSiF1Y4FiBvVoI1/IQe7f8KpH5LJ6
+# AhVaZbQ6qrN4dl7+2umGalDqh9CiqCPu1qtIcvhAVTh2b6h19Ej/3Ham+4lOYZ2p
+# GLC2nXwUQrQm+ZhFl7YwQijHJg860yDjEiKaNkMhO1piBrwAw/Bezzi7u5/BPUK9
+# ouG6xdRFYomrygRPMUOPTQ1QvktkAPRjzNbIJ8GX9wUKnhfUFTVp2FI0Ldbf5UgM
+# +5dCyBraLR5a3Gx5SjBXYc0VS9hgPR8AnGrBHNJwPfGut+h5rUtBbAGScPJC6M/H
+# TLY9VuNCoQHXWTpIUyYtr+GN5DTbrxgJt2hPsvqKGjmnOIkAYowsyIHXVWCuE6JL
+# Qs8kKXM4BPTxQn53H0RFNbZLMc1y/kB2BHn21N2hmsGGa0BLLoQuj528ik5MVgbj
+# RYu48ekaVn/hE7thLdww6Fp/HPJch/SEnarMLw47ZgmvZBuQDJG1Jd95Tm3d4Nbc
+# KiIxagof68b1HaFXbiQXctUv+BafHFXHjmO8s15haVXGa/a4VaOkFcGfcu7f2BQD
+# rcVwTJHac0JStWCzgCEgDJQnN6ixFJijppIjgaGCFM4wghTKBgorBgEEAYI3AwMB
+# MYIUujCCFLYGCSqGSIb3DQEHAqCCFKcwghSjAgEDMQ0wCwYJYIZIAWUDBAIBMIGJ
 # BgsqhkiG9w0BCRABBKB6BHgwdgIBAQYMKwYBBAGCqTABAwYBMDEwDQYJYIZIAWUD
-# BAIBBQAEICNAr1MmbUUd948DRyp5alxOyHGkc/ZLs5ZDzbvAPPKGAghESfi4tjRs
-# JRgPMjAyNjEyMTExMzQyMjVaMAMCAQECEFuvasBXi+BhfSgQ/L5WNCSgghGnMIIE
+# BAIBBQAEIEKd67ldP8ns+phHwZ6Ewny7Vy5U2xcnUxtJqdYjzDfQAggYZqMsQlG2
+# 9xgPMjAyNjEyMTMxMDA5MDdaMAMCAQECEFuZJjhxorYcl9Lg0HtSYGegghGnMIIE
 # 8zCCAtugAwIBAgIQVEP4N71a7hgBhHK4XNqO4zANBgkqhkiG9w0BAQsFADByMQsw
 # CQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMxEDAOBgNVBAcMB0hvdXN0b24xETAP
 # BgNVBAoMCFNTTCBDb3JwMS4wLAYDVQQDDCVTU0wuY29tIFRpbWVzdGFtcGluZyBJ
@@ -3412,17 +3448,17 @@ Export-ModuleMember -Function ConvertFrom-PcmJson, ConvertTo-PcmBatchArgument, G
 # rDMtXndUg3qhJL4pA3ZUlo7w5lM5ml+A7ijr/3Gk2v4QRoDeE2ShmTXdHgtqo8L/
 # fT119mYcETycE2NYGRXsBl3N0rzDsHRr8P3TrprqhRrX04iS0P7eQ+lDxgS3yhGn
 # 3OzWGhDt9Gf2x1qe0/qdhFAVOkXxzMZz4Uat6xsAfzX0+/m8GEKW5Ojw/HY+kLvV
-# wzSPOzGCAlUwggJRAgEBMIGGMHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhh
+# wzSPOzGCAlYwggJSAgEBMIGGMHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhh
 # czEQMA4GA1UEBwwHSG91c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMM
 # JVNTTC5jb20gVGltZXN0YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4Y
 # AYRyuFzajuMwCwYJYIZIAWUDBAIBoIIBYDAaBgkqhkiG9w0BCQMxDQYLKoZIhvcN
-# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTIxMTEzNDIyNVowKAYJKoZIhvcNAQk0
-# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEINe5
-# 5OWnIVaWKsseTAONcGdApHKHP3PT5MN7qFgd+vyIMIHIBgsqhkiG9w0BCRACLzGB
+# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTIxMzEwMDkwN1owKAYJKoZIhvcNAQk0
+# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEIDHp
+# Ei54INteipbB3earTFreXLaI9mlAxA/O/UW3z9/OMIHIBgsqhkiG9w0BCRACLzGB
 # uDCBtTCBsjCBrwQgV0/qF6r6XnxqK5sIyZixc15FCzhzykTmokygkw5j87AwgYow
 # dqR0MHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhhczEQMA4GA1UEBwwHSG91
 # c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMMJVNTTC5jb20gVGltZXN0
 # YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4YAYRyuFzajuMwCgYIKoZI
-# zj0EAwIERjBEAiBa3Ns7RnzbvcGWZKcWCECToe3r1/rbl9PK30pQ1OVLSwIgAUPU
-# Z6GRVmfImAPKlJ/pgG99Q6gNCw7VVvINK+/6Ack=
+# zj0EAwIERzBFAiA+8bjUA750UGZ3snQPGS93gvvLL65ZEWeIoSOxtyZrTwIhAOnC
+# z4bxDGqyNuZ0Tww6wHPemAg3Pm7k/mxTKWa8Ks6J
 # SIG # End signature block

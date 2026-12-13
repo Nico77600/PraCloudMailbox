@@ -33,7 +33,7 @@
 
 .NOTES
     Author  : Nicolas Fabert
-    Version : 2.3.0  (from Web Services Client for Exchange 1.0.0)
+    Version : 2.4.0  (from Web Services Client for Exchange 1.0.0)
     Part of : PRA Cloud Mailbox (repository tool, not in the package)
 #>
 [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidGlobalVars', '', Justification = 'The in-memory tenant of the tests lives in global variables.')]
@@ -72,10 +72,13 @@ function Save-Screenshot([string]$Html, [string]$Png, [int]$Width, [int]$Height)
     if (Test-Path $Png) { Remove-Item $Png -Force }
     # Start-Process, not &: an Edge helper process can keep the output pipe open after the capture.
     $edgeArgs = @('--headless=new', '--disable-gpu', '--hide-scrollbars', '--no-first-run', "--user-data-dir=`"$(Join-Path $work 'edge-profile')`"", "--window-size=$Width,$Height", '--force-device-scale-factor=1', '--virtual-time-budget=3000', "--screenshot=`"$Png`"", "`"$url`"")
-    $proc = Start-Process -FilePath $edge -ArgumentList $edgeArgs -PassThru -WindowStyle Hidden
-    $deadline = (Get-Date).AddSeconds(45)
-    while (-not (Test-Path $Png) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 300 }
-    if (-not $proc.WaitForExit(10000)) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+    # A headless Edge that exits without a picture is started again (up to three times).
+    for ($attempt = 1; $attempt -le 3 -and -not (Test-Path $Png); $attempt++) {
+        $proc = Start-Process -FilePath $edge -ArgumentList $edgeArgs -PassThru -WindowStyle Hidden
+        $deadline = (Get-Date).AddSeconds(45)
+        while (-not (Test-Path $Png) -and (Get-Date) -lt $deadline) { [Threading.Thread]::Sleep(300) }
+        if (-not $proc.WaitForExit(10000)) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+    }
     if (-not (Test-Path $Png)) { throw "Screenshot not written: $Png" }
 }
 
@@ -84,29 +87,100 @@ function Read-SharedText([string]$Path) {
     try { return [IO.StreamReader]::new($stream).ReadToEnd() } finally { $stream.Dispose() }
 }
 
-function Get-PageHeight([string]$Html, [int]$Width) {
-    # The page writes its height in body[data-h]; Edge returns the DOM with --dump-dom. A headless Edge that exits without an answer is started again (up to five times, a few seconds apart).
-    $url = 'file:///' + ($Html -replace '\\', '/')
-    for ($attempt = 1; $attempt -le 5; $attempt++) {
-        if ($attempt -gt 1) { Start-Sleep -Seconds 3 }
-        $dom =Join-Path $work ('dom-' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.html')
-        $edgeArgs = @('--headless=new', '--disable-gpu', '--hide-scrollbars', '--no-first-run', "--user-data-dir=`"$(Join-Path $work 'edge-profile')`"", "--window-size=$Width,2000", '--virtual-time-budget=3000', '--dump-dom', "`"$url`"")
-        $proc = Start-Process -FilePath $edge -ArgumentList $edgeArgs -PassThru -WindowStyle Hidden -RedirectStandardOutput $dom
-        if (-not $proc.WaitForExit(45000)) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
-        # Edge helper processes inherit the output handle: read in shared mode, retry until written.
-        $m = $null
-        for ($i = 0; $i -lt 20 -and -not ($m -and $m.Success); $i++) {
-            $stream = [IO.File]::Open($dom, 'Open', 'Read', 'ReadWrite')
-            try { $text = [IO.StreamReader]::new($stream).ReadToEnd() } finally { $stream.Dispose() }
-            $m = [regex]::Match($text, 'data-h="(\d+)"')
-            if (-not $m.Success) { Start-Sleep -Milliseconds 250 }
+function Invoke-CdpEvaluate($Socket, [int]$Id, [string]$Expression) {
+    $request = [Text.Encoding]::UTF8.GetBytes(([ordered]@{ id = $Id; method = 'Runtime.evaluate'; params = [ordered]@{ expression = $Expression; returnByValue = $true } } | ConvertTo-Json -Depth 5 -Compress))
+    $Socket.SendAsync([ArraySegment[byte]]::new($request), 'Text', $true, [Threading.CancellationToken]::None).Wait()
+    $buffer = [byte[]]::new(1MB); $text = [Text.StringBuilder]::new()
+    do {
+        $received = $Socket.ReceiveAsync([ArraySegment[byte]]::new($buffer), [Threading.CancellationToken]::None).Result
+        [void]$text.Append([Text.Encoding]::UTF8.GetString($buffer, 0, $received.Count))
+    } until ($received.EndOfMessage)
+    return ($text.ToString() | ConvertFrom-Json)
+}
+
+function Get-LocalData {
+    # What a published picture must never show: this computer, this account and the folders of this machine.
+    $account = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+    $values = [ordered]@{ UserName = $env:USERNAME; Account = $account; UserProfile = $env:USERPROFILE; Temp = $env:TEMP; TempPath = [IO.Path]::GetTempPath().TrimEnd('\')
+        LocalAppData = $env:LOCALAPPDATA; AppData = $env:APPDATA; ComputerName = $env:COMPUTERNAME; UserDomain = $env:USERDOMAIN; UserDnsDomain = $env:USERDNSDOMAIN; WorkFolder = $work }
+    foreach ($key in $values.Keys) { if ($values[$key] -and ([string]$values[$key]).Length -ge 3) { [pscustomobject]@{ Name = $key; Value = [string]$values[$key] } } }
+}
+
+function Assert-NoLocalData([string]$Text, [string]$Where) {
+    $variants = @($Text, [Net.WebUtility]::HtmlDecode($Text))
+    $variants += @($variants | ForEach-Object { $_.Replace('\\', '\').Replace('/', '\') })
+    foreach ($item in (Get-LocalData)) {
+        foreach ($variant in $variants) {
+            if ($variant.IndexOf($item.Value, [StringComparison]::OrdinalIgnoreCase) -ge 0) { throw "Local data ($($item.Name)) found in $Where. Neutralise it in Get-ShownText: the pictures are published." }
         }
-        if ($m.Success) { return [int]$m.Groups[1].Value }
     }
-    throw "Height not measured: $Html"
+}
+
+function Get-PageSourceText([string]$Html) {
+    # The page, with the gzip+base64 data chunks of a report decoded.
+    $text = [IO.File]::ReadAllText($Html)
+    $all = [Text.StringBuilder]::new($text)
+    foreach ($m in [regex]::Matches($text, '<script type="application/x-pra-chunk"[^>]*>([\s\S]*?)</script>')) {
+        try {
+            $packed = [IO.MemoryStream]::new([Convert]::FromBase64String($m.Groups[1].Value.Trim()))
+            $gzip = [IO.Compression.GZipStream]::new($packed, [IO.Compression.CompressionMode]::Decompress)
+            try { [void]$all.Append([IO.StreamReader]::new($gzip, [Text.Encoding]::UTF8).ReadToEnd()) } finally { $gzip.Dispose() }
+        } catch { throw "A data chunk of $Html cannot be decoded: it cannot be checked for local data." }
+    }
+    return $all.ToString()
+}
+function Get-PageHeightOnce([string]$Html, [int]$Width) {
+    # [Threading.Thread]::Sleep, not Start-Sleep: the in-memory tenant replaces the waits of the session.
+    # The page writes its height in body[data-h]. It is read through the DevTools protocol of a headless Edge: --dump-dom prints nothing on current Edge builds.
+    $url = 'file:///' + ($Html -replace '\\', '/')
+    $profilePath = Join-Path $work ('edge-' + [guid]::NewGuid().ToString('N'))
+    $edgeArgs = @('--headless=new', '--disable-gpu', '--hide-scrollbars', '--no-first-run', "--user-data-dir=`"$profilePath`"", '--remote-debugging-port=0', "--window-size=$Width,2000", "`"$url`"")
+    $proc = Start-Process -FilePath $edge -ArgumentList $edgeArgs -PassThru -WindowStyle Hidden
+    $socket = $null
+    try {
+        $portFile = Join-Path $profilePath 'DevToolsActivePort'
+        for ($i = 0; $i -lt 100 -and -not (Test-Path -LiteralPath $portFile); $i++) { [Threading.Thread]::Sleep(200) }
+        if (-not (Test-Path -LiteralPath $portFile)) { throw "Edge did not open its DevTools port: $Html" }
+        $port = (Get-Content -LiteralPath $portFile)[0]
+        $page = $null
+        for ($i = 0; $i -lt 50 -and -not $page; $i++) {
+            $page = (Invoke-RestMethod "http://127.0.0.1:$port/json") | Where-Object { $_.type -eq 'page' -and $_.url -like 'file:*' } | Select-Object -First 1
+            if (-not $page) { [Threading.Thread]::Sleep(300) }
+        }
+        if (-not $page) { throw "Edge did not open the page: $Html" }
+        $socket = [Net.WebSockets.ClientWebSocket]::new()
+        $socket.ConnectAsync([Uri]$page.webSocketDebuggerUrl, [Threading.CancellationToken]::None).Wait()
+        $height = $null
+        for ($i = 0; $i -lt 40 -and $null -eq $height; $i++) {
+            $reply = Invoke-CdpEvaluate $socket 1 "document.body.getAttribute('data-h')"
+            if ($reply.result.result.value -match '^\d+$') { $height = [int]$reply.result.result.value } else { [Threading.Thread]::Sleep(250) }
+        }
+        if ($null -ne $height) {
+            # The rendered page, as the picture will show it: scanned for local data by Assert-NoLocalData.
+            $script:RenderedDom = [string](Invoke-CdpEvaluate $socket 2 'document.documentElement.outerHTML').result.result.value
+            return $height
+        }
+        throw "Height not measured: $Html"
+    }
+    finally {
+        if ($socket) { $socket.Dispose() }
+        Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+        # Helper processes of this Edge only: they carry its private profile folder.
+        Get-CimInstance Win32_Process -Filter "Name='msedge.exe'" | Where-Object { $_.CommandLine -like "*$profilePath*" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    }
+}
+
+function Get-PageHeight([string]$Html, [int]$Width) {
+    # A headless Edge that does not answer is started again (up to five times, a few seconds apart).
+    for ($attempt = 1; $attempt -le 5; $attempt++) {
+        if ($attempt -gt 1) { [Threading.Thread]::Sleep(3000) }
+        try { return (Get-PageHeightOnce $Html $Width) } catch { if ($attempt -eq 5) { throw } }
+    }
 }
 function Save-Page([string]$Html, [string]$Name, [int]$Width, [int]$Height = 0) {
     if ($Height -le 0) { $Height = Get-PageHeight $Html $Width }
+    Assert-NoLocalData (Get-PageSourceText $Html) "the page $([IO.Path]::GetFileName($Html))"
+    Assert-NoLocalData $script:RenderedDom "the rendered page $([IO.Path]::GetFileName($Html))"
     $png = Join-Path $OutputFolder "$Name.png"
     Save-Screenshot $Html $png $Width $Height
     Write-Host ("  {0,-26} {1} x {2}" -f "$Name.png", $Width, $Height)
@@ -284,6 +358,11 @@ function Invoke-DocRun {
 function Get-ShownText([string]$Text) {
     # Work folder -> the folder of a real installation; this computer and this account -> neutral names.
     $account = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+    # The folder of the fake Microsoft Graph module -> the Windows PowerShell module folder of a normal machine (also as escaped in the JSON data of the HTML report).
+    if ($global:PraFakeGraphModuleFolder) {
+        $modules = 'C:\Program Files\PowerShell\Modules'
+        $Text = $Text.Replace($global:PraFakeGraphModuleFolder, $modules).Replace($global:PraFakeGraphModuleFolder.Replace('\', '\\'), $modules.Replace('\', '\\'))
+    }
     $Text = $Text.Replace((Join-Path $work 'package'), $shown).Replace($work, $shown).Replace($account, 'CONTOSO\pra-admin')
     # Also as escaped in the JSON data of the HTML report.
     $Text = $Text.Replace((Join-Path $work 'package').Replace('\', '\\'), $shown.Replace('\', '\\')).Replace($work.Replace('\', '\\'), $shown.Replace('\', '\\')).Replace($account.Replace('\', '\\'), 'CONTOSO\\pra-admin')

@@ -19,7 +19,7 @@
 #
 @{
     RootModule            = 'PraCloudMailbox.psm1'
-    ModuleVersion         = '2.3.0'
+    ModuleVersion         = '2.4.0'
     GUID                  = 'a26c3290-5d5e-4c64-8d21-da399dbc964f'
     Author                = 'Nicolas Fabert'
     Description           = 'PRA Cloud Mailbox: disaster-recovery tool for an Exchange environment whose Active Directory, Exchange and Entra Connect are lost. Collect reads Exchange before the disaster; Convert gives users and shared mailboxes a mailbox in Exchange Online; Recover rolls everything back when the infrastructure is rebuilt.'
@@ -32,7 +32,7 @@
         'ConvertFrom-PcmJson', 'ConvertTo-PcmBatchArgument', 'Get-PcmAcceptedModuleHash', 'Get-PcmUnsignedFileAdvice', 'Write-PcmGraphSkippedNotice', 'Get-PcmPinnedModuleFileHash', 'Write-PcmConsoleNotice', 'Get-PcmValue', 'Format-PcmDuration', 'Add-PcmIssue', 'Write-PcmLog', 'Write-PcmItem', 'Write-PcmProgress', 'Get-PcmDurationEstimate', 'Get-PcmRecoverWaveSize', 'ConvertTo-PcmSafeText',
         'Write-PcmBanner', 'Write-PcmStep', 'Write-PcmPlan', 'Write-PcmStepState', 'Write-PcmStepCount', 'Write-PcmSummary', 'Write-PcmHost', 'Resolve-PcmPath',
         'Import-PcmConfiguration', 'Get-PcmConfigurationWarning', 'Initialize-PcmAudit', 'Get-PcmOutcome', 'Complete-PcmRun', 'Write-PcmEvent', 'Test-PcmStopRequest', 'Request-PcmOperator',
-        'Get-PcmOperatorIdentity', 'Get-PcmToolVersion', 'Get-PcmEngineReport', 'Test-PcmSameText', 'Get-PcmDistinctText', 'Resolve-PcmOfficialValue', 'Get-PcmCloudModuleReport', 'Get-PcmReportHtml', 'Write-PcmReportHtml',
+        'Get-PcmOperatorIdentity', 'Get-PcmToolVersion', 'Get-PcmEngineReport', 'Test-PcmSameText', 'Get-PcmDistinctText', 'Resolve-PcmOfficialValue', 'Test-PcmExoChildInteractiveSupported', 'Get-PcmExoChildInteractiveRefusal', 'Get-PcmCloudModuleReport', 'Get-PcmReportHtml', 'Write-PcmReportHtml',
         'Read-PcmReportData', 'ConvertTo-PcmHtmlText', 'Get-PcmGlobalModel', 'Write-PcmGlobalReport', 'Write-PcmGlobalReportHtml', 'Write-PcmGlobalReportCsv', 'Write-PcmGlobalEventsCsv', 'Read-PcmGlobalReportData', 'Format-PcmUtcText',
         'Get-PcmConfigurationDifference', 'Get-PcmConfigurationFlat', 'ConvertTo-PcmScheduleTime', 'ConvertTo-PcmPlainMessage', 'Test-PcmSystemMailboxName', 'ConvertTo-PcmDnKey', 'ConvertFrom-PcmDnToCanonical', 'Test-PcmInSearchBase',
         'ConvertTo-PcmGuidKey', 'New-PcmRecordIndex', 'Find-PcmRecord',
@@ -53,10 +53,10 @@
 }
 
 # SIG # Begin signature block
-# MIImKgYJKoZIhvcNAQcCoIImGzCCJhcCAQExDzANBglghkgBZQMEAgEFADB5Bgor
+# MIImKwYJKoZIhvcNAQcCoIImHDCCJhgCAQExDzANBglghkgBZQMEAgEFADB5Bgor
 # BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
-# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCAHNy7SiwZfAMmn
-# g4cgTYzrVkbJhKoFwMPqA7gyD6mSJ6CCDW8wggZyMIIEWqADAgECAghkM1HTxzif
+# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCDV7EAuPqxn78E/
+# pmA2LAYwI6sX6cMuTOmFVGODpWRMHqCCDW8wggZyMIIEWqADAgECAghkM1HTxzif
 # CDANBgkqhkiG9w0BAQsFADB8MQswCQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMx
 # EDAOBgNVBAcMB0hvdXN0b24xGDAWBgNVBAoMD1NTTCBDb3Jwb3JhdGlvbjExMC8G
 # A1UEAwwoU1NMLmNvbSBSb290IENlcnRpZmljYXRpb24gQXV0aG9yaXR5IFJTQTAe
@@ -128,28 +128,28 @@
 # ULeH38N0Vr83psiJVuBSxQyt5nRVrpYz7FACq5gtXELkyViq/rGOlJKaRrgQ6WWq
 # eoIXqKhVFAdP/jAEm2M8ezoVYsUgPyKY2OcuecV9coulAcxUIUydx6qYiOfsGj5u
 # Dy7l4aYjvB771wkUMzUQwxzcDYXJtMMTaWRe6n9EemR67jc73u5CJyFg3PfA5WR1
-# wZislcdCZuS6MYIYETCCGA0CAQEwgYwweDELMAkGA1UEBhMCVVMxDjAMBgNVBAgM
+# wZislcdCZuS6MYIYEjCCGA4CAQEwgYwweDELMAkGA1UEBhMCVVMxDjAMBgNVBAgM
 # BVRleGFzMRAwDgYDVQQHDAdIb3VzdG9uMREwDwYDVQQKDAhTU0wgQ29ycDE0MDIG
 # A1UEAwwrU1NMLmNvbSBDb2RlIFNpZ25pbmcgSW50ZXJtZWRpYXRlIENBIFJTQSBS
 # MQIQBof4ljXihJpmCqqt2mhAWzANBglghkgBZQMEAgEFAKCBhDAYBgorBgEEAYI3
 # AgEMMQowCKACgAChAoAAMBkGCSqGSIb3DQEJAzEMBgorBgEEAYI3AgEEMBwGCisG
-# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCBtqbAaoDMd
-# bwdQxnTKqIa+YjKOosd6eguk4Lo3X69+dDANBgkqhkiG9w0BAQEFAASCAgATfGcU
-# kPRkmM4dhgzb0IP3b/y+B4A1Nz1Bzvgy/dSxprmagyryiT1IVmjWPbsRzSvctPLG
-# 7BCtOg7mEc0senSMln+PQ7c6oBfo2g5GPzeg+W1t74agChs2IrsYxkMrHYzPaLp8
-# P8CSUlRa1+XoWKlfwbgfBCBXm0NLF966L3vr5zkzeWedIUEp8/+3k8MgYTW2l/9w
-# ZnJ1gf1KCD+WZI2silACqyi/3YIXpAPmSXJNxPLOMF8MzLJeSR6oqLgTpwfSxst2
-# 9LDIwDPl2hciXRCoWzT1V8T4XsBtI1TyvvO3M3ql1iEuI7ezAMD9QzAIEUet6u41
-# OQFKjNKw92nVFp3u3cxQa31v5qHxNf1AKhXMyPuI3OsvSYskUCAzjW5NjG0zcezE
-# d0en+ZB2b+m1TJlotaqe0TNiQn443eY89dSoMnxvI7Y7Ba97dSYWMaxq2eEHMd0m
-# fP3kEKJmyD5CGMEiRyyVb+k0Jin/lTD+i9k18ThzOBKP/5+vGuldzv1yfdD9vNiz
-# LO4ejmrvZEWxB05L6SaSm3aoefdYB5edD8XiP4Z/ULgQkL9RTTiodHwcHFPAUmQ1
-# 4PchwPvf3Ybew60l3pQaSIq6VBXtDboo3YfOCXLeWw6PJfbc8Gz1lmiqmhZxDZaR
-# 9ROYey9Dx2Bto+GiAM3XsbGIAdAhczNUVQLRb6GCFM4wghTKBgorBgEEAYI3AwMB
-# MYIUujCCFLYGCSqGSIb3DQEHAqCCFKcwghSjAgEDMQ0wCwYJYIZIAWUDBAIBMIGJ
+# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCCPP4/WUhMb
+# 4mKPUtbNEHE4OMm/qinaPcIQqVgvkWKmqjANBgkqhkiG9w0BAQEFAASCAgCdC/4w
+# 0jjaUIQeh6h5TMNizbZ+ifq/skR7eyDK/5F1NZA8Fb7F03HIv9ZUq1CcIhVyzRBT
+# jiIHGgQcmlrUVmnK4/LBwpYLf5qt5FMPDbB7QX+YwbiHAI91FNDtSqzNoGejHCte
+# dXkAgCutVQ1QMk5qFYpZqLgEEXYd41Fq62G06mJCbhE5+ePh8m6UemYMK40BB48e
+# iih5rfkGR9282rGnb1O0qq+kOd232Kxf3RpifjMWdt+le1dGkgS5E21DMHAodinH
+# d3pgQeGesWIOedBOLzQ1GPzdkFAOln1IuIzX7ued7bM+HIYlNkT2mORi9vVEJbgh
+# JXiyrKgccO7ARx4Q/QROgflsE1ET8gOznnSl0w7azYVf4pgc1PSjUEWB1+NB//BW
+# 4pPNifWOq4IFf/D0NBxGhIBojQ9SU+2wdcyu9xO7SxQQT90pbmV1q8VxXX2kjgMr
+# F7Ca8X6UX9oKYJCf0sKxmQTYa7PgUJvtnOfpQzPAm6JiSoiizpuL0rF6r+ON5arx
+# PzAu9Usumam5aqdGpUT7yQ04a+SGP1xsU0x31xsNm2f1VapLJ5WSXs8xUaE9AwxZ
+# rI4tFgz0+/8YKb7j5RFjjxQgZba9P1SQcfBvLnqkpR2vtRE8ju8vkeI93PpATF86
+# 88ZYVa02XFXDYPRyES46TFIztQvmZJ0SbOr0S6GCFM8wghTLBgorBgEEAYI3AwMB
+# MYIUuzCCFLcGCSqGSIb3DQEHAqCCFKgwghSkAgEDMQ0wCwYJYIZIAWUDBAIBMIGJ
 # BgsqhkiG9w0BCRABBKB6BHgwdgIBAQYMKwYBBAGCqTABAwYBMDEwDQYJYIZIAWUD
-# BAIBBQAEIG2h3DpQ36J6vZsNegzsLhN8YE4Q7jySJ1hHVkYlquHXAghadx0E661D
-# ShgPMjAyNjEyMTExMzQyMTJaMAMCAQECEB0jSZ5yAbym7D5wrPd5KbGgghGnMIIE
+# BAIBBQAEIM+XbYmUjz+SfCCOLv8Nd3x0yfzgULH01u7AmCj1FFbSAgg5qDpQnbxz
+# jxgPMjAyNjEyMTMxMDA4NTNaMAMCAQECEEssRbRMmsWRxyEi0MiKFFCgghGnMIIE
 # 8zCCAtugAwIBAgIQVEP4N71a7hgBhHK4XNqO4zANBgkqhkiG9w0BAQsFADByMQsw
 # CQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMxEDAOBgNVBAcMB0hvdXN0b24xETAP
 # BgNVBAoMCFNTTCBDb3JwMS4wLAYDVQQDDCVTU0wuY29tIFRpbWVzdGFtcGluZyBJ
@@ -244,17 +244,17 @@
 # rDMtXndUg3qhJL4pA3ZUlo7w5lM5ml+A7ijr/3Gk2v4QRoDeE2ShmTXdHgtqo8L/
 # fT119mYcETycE2NYGRXsBl3N0rzDsHRr8P3TrprqhRrX04iS0P7eQ+lDxgS3yhGn
 # 3OzWGhDt9Gf2x1qe0/qdhFAVOkXxzMZz4Uat6xsAfzX0+/m8GEKW5Ojw/HY+kLvV
-# wzSPOzGCAlYwggJSAgEBMIGGMHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhh
+# wzSPOzGCAlcwggJTAgEBMIGGMHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhh
 # czEQMA4GA1UEBwwHSG91c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMM
 # JVNTTC5jb20gVGltZXN0YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4Y
 # AYRyuFzajuMwCwYJYIZIAWUDBAIBoIIBYDAaBgkqhkiG9w0BCQMxDQYLKoZIhvcN
-# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTIxMTEzNDIxMlowKAYJKoZIhvcNAQk0
-# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEIPKG
-# rdR2O1outcskwBgf/Jr6uMI8ABUlxtAFhhoR9shlMIHIBgsqhkiG9w0BCRACLzGB
+# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTIxMzEwMDg1M1owKAYJKoZIhvcNAQk0
+# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEIMHp
+# AAR1LCcnLiNFielfGbzh5NSWQz8UpISTt8WoAT2hMIHIBgsqhkiG9w0BCRACLzGB
 # uDCBtTCBsjCBrwQgV0/qF6r6XnxqK5sIyZixc15FCzhzykTmokygkw5j87AwgYow
 # dqR0MHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhhczEQMA4GA1UEBwwHSG91
 # c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMMJVNTTC5jb20gVGltZXN0
 # YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4YAYRyuFzajuMwCgYIKoZI
-# zj0EAwIERzBFAiEAr5qCktaxclGSAMiRPy16fyE8jeYZUut7hKgwxbpfljsCIE6S
-# YWjDI2Xk1YS8BrFKBfBWr99YwIWWVetS+ucwUyPo
+# zj0EAwIESDBGAiEA3p6sjAiFptZUJnd3MzeWQupC+T+l//x3WYeG/lQG6WQCIQCZ
+# vcu9XJqqxrTKKsmLrCwX7gDFA9puwUVG5jaPHdQteg==
 # SIG # End signature block

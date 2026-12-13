@@ -33,8 +33,9 @@ function Find-PcmGuiCertificate {
 
 function Get-PcmGuiSignInLight {
     <# The light of the sign-in: the certificate (store, expiry, private key, host topology) or the interactive sign-in. Returns Status, Name, Detail and Ok. #>
-    param([string]$SignIn = 'Certificate', [string]$Thumbprint = '', [string]$AppId = '', [string]$Tenant = '', [object]$Find, [AllowNull()][object]$PartOfDomain = $null, [bool]$AcceptedHostTopology = $false, [bool]$DisableWam = $false, [bool]$DisableWamInvalid = $false)
+    param([string]$SignIn = 'Certificate', [string]$Thumbprint = '', [string]$AppId = '', [string]$Tenant = '', [object]$Find, [AllowNull()][object]$PartOfDomain = $null, [bool]$AcceptedHostTopology = $false, [bool]$DisableWam = $false, [bool]$DisableWamInvalid = $false, [bool]$UseSubprocess = $false)
     if ([string]::Equals($SignIn, 'Interactive', [StringComparison]::OrdinalIgnoreCase)) {
+        if ($UseSubprocess -and -not (Test-PcmExoChildInteractiveSupported)) { $refusal = Get-PcmExoChildInteractiveRefusal; return @{ Name = 'Sign-in: interactive'; Status = 'Fail'; Ok = $false; Detail = ($refusal.Message + ' ' + ($refusal.NextSteps -join ' ')) } }
         $build = [Environment]::OSVersion.Version.Build
         if ($build -lt 17763) { return @{ Name = 'Sign-in: interactive'; Status = 'Fail'; Ok = $false; Detail = 'The Windows account broker needs Windows 10 version 1809 or later.' } }
         if (-not $Tenant) { return @{ Name = 'Sign-in: interactive'; Status = 'Fail'; Ok = $false; Detail = 'An interactive sign-in needs the Tenant ID (Settings for this run, or Cloud.TenantId in the configuration).' } }
@@ -247,7 +248,7 @@ function Get-PcmGuiPrerequisite {
     $modulesOk = [bool]$report.Graph.Ok -and [bool]$report.Exo.Ok
     if ($modulesOk) { & $light 'Cloud modules' 'Ok' ('Microsoft.Graph.Authentication {0}, ExchangeOnlineManagement {1}.' -f $report.Graph.Version, $report.Exo.Version) }
     else { & $light 'Cloud modules' 'Fail' (@($report.Messages) -join ' ') }
-    $signLight = Get-PcmGuiSignInLight -SignIn ([string](& $get 'SignIn' 'Certificate')) -Thumbprint ([string](& $get 'Thumbprint' '')) -AppId ([string](& $get 'AppId' '')) -Tenant ([string](& $get 'Tenant' '')) -Find (& $get 'Certificate' $null) -PartOfDomain (& $get 'PartOfDomain' $null) -AcceptedHostTopology ([bool](& $get 'AcceptedHostTopology' $false)) -DisableWam ([bool](& $get 'DisableWam' $false)) -DisableWamInvalid ([bool](& $get 'DisableWamInvalid' $false))
+    $signLight = Get-PcmGuiSignInLight -SignIn ([string](& $get 'SignIn' 'Certificate')) -Thumbprint ([string](& $get 'Thumbprint' '')) -AppId ([string](& $get 'AppId' '')) -Tenant ([string](& $get 'Tenant' '')) -Find (& $get 'Certificate' $null) -PartOfDomain (& $get 'PartOfDomain' $null) -AcceptedHostTopology ([bool](& $get 'AcceptedHostTopology' $false)) -DisableWam ([bool](& $get 'DisableWam' $false)) -DisableWamInvalid ([bool](& $get 'DisableWamInvalid' $false)) -UseSubprocess ([bool](& $get 'UseSubprocess' $false))
     & $light $signLight.Name $signLight.Status $signLight.Detail
     $cloudBase = $coreOk -and $modulesOk -and [bool]$signLight.Ok
 
@@ -496,10 +497,10 @@ function Get-PcmGuiExchangeLight {
 #endregion
 
 # SIG # Begin signature block
-# MIImKQYJKoZIhvcNAQcCoIImGjCCJhYCAQExDzANBglghkgBZQMEAgEFADB5Bgor
+# MIImKgYJKoZIhvcNAQcCoIImGzCCJhcCAQExDzANBglghkgBZQMEAgEFADB5Bgor
 # BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
-# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCA40ib6zceFwzVM
-# ImGIfxFJoOX/UUYZMVWnz2gCecnCRqCCDW8wggZyMIIEWqADAgECAghkM1HTxzif
+# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCAlHjp8nLX8m56W
+# IEfDfhPEbyV9VSpCqr+BIgA3U64ADaCCDW8wggZyMIIEWqADAgECAghkM1HTxzif
 # CDANBgkqhkiG9w0BAQsFADB8MQswCQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMx
 # EDAOBgNVBAcMB0hvdXN0b24xGDAWBgNVBAoMD1NTTCBDb3Jwb3JhdGlvbjExMC8G
 # A1UEAwwoU1NMLmNvbSBSb290IENlcnRpZmljYXRpb24gQXV0aG9yaXR5IFJTQTAe
@@ -571,28 +572,28 @@ function Get-PcmGuiExchangeLight {
 # ULeH38N0Vr83psiJVuBSxQyt5nRVrpYz7FACq5gtXELkyViq/rGOlJKaRrgQ6WWq
 # eoIXqKhVFAdP/jAEm2M8ezoVYsUgPyKY2OcuecV9coulAcxUIUydx6qYiOfsGj5u
 # Dy7l4aYjvB771wkUMzUQwxzcDYXJtMMTaWRe6n9EemR67jc73u5CJyFg3PfA5WR1
-# wZislcdCZuS6MYIYEDCCGAwCAQEwgYwweDELMAkGA1UEBhMCVVMxDjAMBgNVBAgM
+# wZislcdCZuS6MYIYETCCGA0CAQEwgYwweDELMAkGA1UEBhMCVVMxDjAMBgNVBAgM
 # BVRleGFzMRAwDgYDVQQHDAdIb3VzdG9uMREwDwYDVQQKDAhTU0wgQ29ycDE0MDIG
 # A1UEAwwrU1NMLmNvbSBDb2RlIFNpZ25pbmcgSW50ZXJtZWRpYXRlIENBIFJTQSBS
 # MQIQBof4ljXihJpmCqqt2mhAWzANBglghkgBZQMEAgEFAKCBhDAYBgorBgEEAYI3
 # AgEMMQowCKACgAChAoAAMBkGCSqGSIb3DQEJAzEMBgorBgEEAYI3AgEEMBwGCisG
-# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCDXUV7V2Zza
-# z07WAax3UhcFfa9b1SrzGlUXsH3zMCK1oTANBgkqhkiG9w0BAQEFAASCAgAaOsGF
-# HNaS6Hk75/La3MEHaHH8eSYiftzfsXbPA6kbgjfb3+ElYplMd0q1JKuBrSI6T8E7
-# U+5sSRSre/xY5pmvbtv2i3pwRvJ12jAxqfXbPb2VgBFg1q93Ai7KeD0d/CjhIpva
-# MaOOPmVCbsr1KJ7oVBjpDA9ARCC9R1cWfQV6tntrZN/ks8XUsvsp7+I+zMpkkSAq
-# Qm0MAj8t4fXChkBf5PqIubBG+DoGQMoaw/wdgJEG1QgD7TdfT0TshEtF5E47mknw
-# 0W4mzsqcxwCF5gdPT7YGWJcEpkggoFJwC3sJcrG1SaCiTG6XpRiWAAwer48tXr34
-# KcoEnFft2JGbnMv6J0dEOhV9WVDdWqLBjrRUaBXSfdDf213AB0mVfwLNZvOmZVih
-# 3QlubQdrOY4qFET2/h4QrS8vC60xFkz9o1LwfK9ouDHAkj1d9AI8IzGJWyOyoFvj
-# LeILMBGmctegy62dBAObthfQM3dTJgTix7NuU/03712esZjMixEu20aEIbqv/SvF
-# 6c85MfvS6El1XRC8UNT4QJbMZB5Q6zyCr7RjjD/hCZwMocG9KosIuoxbQo562P5V
-# 3J/CDqaagoD5941uErVuT31c4b6MgPp125xuo6fIeXjAkd5w3e3xIlUYcTEKOzkc
-# lLJcMrzclyNJNa+5j2HPpoGBFnnPHA1+ubdYkKGCFM0wghTJBgorBgEEAYI3AwMB
-# MYIUuTCCFLUGCSqGSIb3DQEHAqCCFKYwghSiAgEDMQ0wCwYJYIZIAWUDBAIBMIGJ
+# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCC2jIOLFdwq
+# zPCtaxREWjH+VnLtBkXkIqmWikJ8iItHoTANBgkqhkiG9w0BAQEFAASCAgAj3QF3
+# vzlz4N77KXIgHe+JALJ7hI4P6dEH9qoVB087OIm9WfrnarR+Bqj/xMiqis9vfznM
+# qYo9djFSj7Id844qS9u4ioysUY1x/BYNZLWfHw8OkHyENMqhG6hGnqHfEdClJrjE
+# JSbSf7YFJk6f7zTMkYqvdE8MVnFviKuAUEu1ZLeIMRb0zHRunNWahi3J9cd+/WT6
+# GUcUS6xk2huhtvdUmIUhs4a4QWgNxuMC8s9kHMQWgqta0dzdVH/1XcRmiSBV5Zdn
+# TJA4THWdwdMYUlHmBGmV1NnymWKzbpuTyxm5mPvEhwDxN+c3jAsjHEvmY+KhgflU
+# Ac/02DTql/RbGu0l3QPr0vIBgSUsI33Al9XRP1Sp1QYJOJL0akOAynYNZx6HTm2G
+# 8gd83Ky4Wi/z/gIMdN7HwSd+ugCsoB5zI0copFBIebo7cBbWBww6M1U9fAKXCh+S
+# 4ccL/eIWNFFq4PnC4ZBRXZ7uvL9fmS8I9D9GXi95VZomSsZe975F+gTD9Mw7TUAQ
+# oeo8IcVLFIiRFS7FzBJaDoceCrvitMv6BN3aVpSfY8XdFsDvHAMHlz1JvkEpM4Q9
+# xU9xwtmi59cd8xu5diB5cw0sm/5aaXxaVwyV29vLK8TyLvwRekHg8ij8Y9Vo/Cw+
+# NrE+ZhKmhvJcaB+m7TEE8r1BxmFcnDIZ7aYOmaGCFM4wghTKBgorBgEEAYI3AwMB
+# MYIUujCCFLYGCSqGSIb3DQEHAqCCFKcwghSjAgEDMQ0wCwYJYIZIAWUDBAIBMIGJ
 # BgsqhkiG9w0BCRABBKB6BHgwdgIBAQYMKwYBBAGCqTABAwYBMDEwDQYJYIZIAWUD
-# BAIBBQAEILP/wrdD+dvki8x1iuHpGptWQSNUO0UyH1qyBjXQzoH3AghzvOxLpPlL
-# hxgPMjAyNjEyMTExMzQyMzFaMAMCAQECEAuJ4y9bBzp29bG7LDiNAvKgghGnMIIE
+# BAIBBQAEIJgHxJi84KfIlzxy+i/yLEOzHQekSKnih65b4qdGMjakAggkm6EYXCNp
+# txgPMjAyNjEyMTMxMDA5MTBaMAMCAQECEG3CzNfu2zcLnTc6km3fJ3+gghGnMIIE
 # 8zCCAtugAwIBAgIQVEP4N71a7hgBhHK4XNqO4zANBgkqhkiG9w0BAQsFADByMQsw
 # CQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMxEDAOBgNVBAcMB0hvdXN0b24xETAP
 # BgNVBAoMCFNTTCBDb3JwMS4wLAYDVQQDDCVTU0wuY29tIFRpbWVzdGFtcGluZyBJ
@@ -687,17 +688,17 @@ function Get-PcmGuiExchangeLight {
 # rDMtXndUg3qhJL4pA3ZUlo7w5lM5ml+A7ijr/3Gk2v4QRoDeE2ShmTXdHgtqo8L/
 # fT119mYcETycE2NYGRXsBl3N0rzDsHRr8P3TrprqhRrX04iS0P7eQ+lDxgS3yhGn
 # 3OzWGhDt9Gf2x1qe0/qdhFAVOkXxzMZz4Uat6xsAfzX0+/m8GEKW5Ojw/HY+kLvV
-# wzSPOzGCAlUwggJRAgEBMIGGMHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhh
+# wzSPOzGCAlYwggJSAgEBMIGGMHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhh
 # czEQMA4GA1UEBwwHSG91c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMM
 # JVNTTC5jb20gVGltZXN0YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4Y
 # AYRyuFzajuMwCwYJYIZIAWUDBAIBoIIBYDAaBgkqhkiG9w0BCQMxDQYLKoZIhvcN
-# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTIxMTEzNDIzMVowKAYJKoZIhvcNAQk0
-# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEIBIa
-# Of3RamhVd7Sriof7iBPjcjLph24B5E6136jFszkIMIHIBgsqhkiG9w0BCRACLzGB
+# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTIxMzEwMDkxMFowKAYJKoZIhvcNAQk0
+# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEIKbL
+# SBNyx3PJNdz8cQUoXIqkjkv2qCBl0Tz5eYfE5VsRMIHIBgsqhkiG9w0BCRACLzGB
 # uDCBtTCBsjCBrwQgV0/qF6r6XnxqK5sIyZixc15FCzhzykTmokygkw5j87AwgYow
 # dqR0MHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhhczEQMA4GA1UEBwwHSG91
 # c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMMJVNTTC5jb20gVGltZXN0
 # YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4YAYRyuFzajuMwCgYIKoZI
-# zj0EAwIERjBEAiB/cxddaGSCVbfhg56jbp3LwL7PjUbH96Fdcv+RkDJOrAIgaGc2
-# l61RNrqcSn4uWwSVIos99MY+XkdVlzN/BMAJW2c=
+# zj0EAwIERzBFAiAVSY4bjB/5gjyIHcZB+MhDSwaLjHDND8uoN6MN84jFiAIhALop
+# hDzwRZT19sXqfiHXR+NUIdmSbpi0xSr4o181NltY
 # SIG # End signature block

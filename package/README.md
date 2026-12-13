@@ -1,6 +1,6 @@
 # PRA Cloud Mailbox
 
-When Active Directory, Exchange and Entra Connect are all lost, gives every user and shared mailbox a mailbox in Exchange Online, and rolls everything back when the infrastructure is rebuilt. PowerShell 7.6 engine, used through its guided console or the command line. Author: Nicolas Fabert. Version 2.3.0.
+When Active Directory, Exchange and Entra Connect are all lost, gives every user and shared mailbox a mailbox in Exchange Online, and rolls everything back when the infrastructure is rebuilt. PowerShell 7.6 engine, used through its guided console or the command line. Author: Nicolas Fabert. Version 2.4.0.
 
 This folder contains everything needed to run the tool: `Invoke-PraCloudMailbox.ps1`, its modules and the WPF console, the configuration and samples, the report template, the SQLite library and the two guides (user guide and administrator guide). Tests and build tools stay outside it, in the repository.
 
@@ -25,7 +25,7 @@ This folder contains everything needed to run the tool: `Invoke-PraCloudMailbox.
 
 ## Quick start
 
-The console is the usual way to use the tool. First check the download: compare the hash of the zip with its `.sha256` file (`(Get-FileHash .\PraCloudMailbox-2.3.0.zip -Algorithm SHA256).Hash`), extract it, and check that `Get-AuthenticodeSignature .\module\Test-PackageIntegrity.ps1` says `Valid`. Then, in PowerShell 7.6 (as administrator on the cloud admin server, which needs the two modules), in this folder:
+The console is the usual way to use the tool. First check the download: compare the hash of the zip with its `.sha256` file (`(Get-FileHash .\PraCloudMailbox-2.4.0.zip -Algorithm SHA256).Hash`), extract it, and check that `Get-AuthenticodeSignature .\module\Test-PackageIntegrity.ps1` says `Valid`. Then, in PowerShell 7.6 (as administrator on the cloud admin server, which needs the two modules), in this folder:
 
 ```powershell
 Get-ChildItem . -Recurse -File -Force | Unblock-File   # once: Windows blocks downloaded files
@@ -64,7 +64,7 @@ Every command can be narrowed: `-Identity`, `-CsvPath`, `-SearchBase`, `-Group`,
 
 What Convert and Recover handle: user mailboxes, shared mailboxes and, if you turn it on, native rooms and equipment. They do **not** recreate contacts, distribution groups, mail-enabled security groups, dynamic distribution groups or Microsoft 365 groups. Collect can keep contacts, distribution groups and dynamic distribution groups in the snapshot, for reference only; Microsoft 365 groups are not collected. The members of the groups you name are used only to choose the objects of a run with `-Group`. Calendar settings are restored only for the native rooms and equipment of the `CloudResource` mode.
 
-**Upgrading.** Replace the whole package folder, `lib` included, with the new one; do not copy the new files over the old ones. The integrity check refuses a leftover file that the new package does not list, for example the `lib\sqlite\netstandard2.0\x64\SQLite.Interop.dll` of an earlier version. Move your `config\` file and the `data\`, `logs\` and `reports\` folders from the old folder to the new one. **From 2.2.2 to 2.3.0**, nothing else is imposed: snapshots, journals and backups are read as before, and the two new settings, `Exo.DisableWAM` and `Security.AcceptedModuleFileHashes`, are optional. Add them to a configuration shared with other hosts only after every host runs 2.3.0.
+**Upgrading.** Replace the whole package folder, `lib` included, with the new one; do not copy the new files over the old ones. The integrity check refuses a leftover file that the new package does not list, for example the `lib\sqlite\netstandard2.0\x64\SQLite.Interop.dll` of an earlier version. Move your `config\` file and the `data\`, `logs\` and `reports\` folders from the old folder to the new one. **From 2.2.2 to 2.4.0**, nothing else is imposed: snapshots, journals and backups are read as before, and the two new settings, `Exo.DisableWAM` and `Security.AcceptedModuleFileHashes`, are optional. Add them to a configuration shared with other hosts only after every host runs 2.4.0.
 
 ## Protect the snapshot
 

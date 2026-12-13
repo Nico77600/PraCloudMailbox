@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.4.0 - 2026-12-12
+
+Highlights, in plain words:
+
+### Added
+
+- **Exchange Online under the `AllSigned` execution policy.** `Exo.UseSubprocess` (default `$false`) runs every Exchange Online and Security & Compliance command of a run in one child PowerShell 7 process, and `Exo.ChildStart` (`Auto`, `Stdin` or `File`, default `Auto`) says how that child starts. Under `AllSigned`, `Auto` starts it with `-ExecutionPolicy Bypass` for that process only, after the tool has checked the Microsoft signature of every file of the module and noted its hash; the child checks the files again just before it imports the module. The script, the request and the token go through standard input, no script file is written, and the child answers with plain data. Under `AllSigned` the child supports the certificate sign-in; the interactive sign-in is not supported there and `Cloud.SignIn = Interactive` with `Exo.UseSubprocess = $true` is refused when the configuration is read, with the Next steps. Microsoft Graph stays in the process of the run.
+- **A clear refusal.** A policy set by Group Policy cannot be overridden by a child process: the run stops before anything is sent to Exchange Online, with a message and Next steps that say so. A refusal by the policy at an in-process sign-in names `Exo.UseSubprocess` as the next step.
+
+### Changed
+
+- **Documents.** The guides no longer say that Exchange Online cannot be reached under `AllSigned`; they explain `Exo.UseSubprocess` and `Exo.ChildStart`.
+- **Upgrading from 2.3.0.** Replace the package folder; both new settings are optional and a configuration without them behaves as in 2.3.0. Add them to a shared configuration only after every host runs 2.4.0.
+
 ## 2.3.0 - 2026-12-11
 
 Highlights, in plain words:

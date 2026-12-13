@@ -2,7 +2,7 @@
 #  PRA Cloud Mailbox - configuration file
 #  --------------------------------------------------------------------------
 #  Author  : Nicolas Fabert
-#  Version : 2.3.0
+#  Version : 2.4.0
 #
 #  This file is read by Invoke-PraCloudMailbox.ps1. It is a PowerShell data
 #  file: text between quotes, $true / $false, numbers, and @( ) for lists.
@@ -155,10 +155,20 @@
     # (Microsoft.Graph.Authentication 2.41.1 or later is also required).
     # The modules are checked before they are imported: every file of the copy that the tool imports must have a valid Microsoft signature (see Security.AcceptedModuleFileHashes for the one file
     # of Microsoft.Graph.Authentication that Microsoft publishes unsigned).
+    #   UseSubprocess : $false (default) = Exchange Online runs in this PowerShell process. $true = every Exchange Online and Security & Compliance command runs in ONE child PowerShell 7 process of the run
+    #                (certificate sign-in only: Cloud.SignIn = Interactive with UseSubprocess = $true is refused; Microsoft Graph stays in this process). Needed under the execution policy AllSigned: ExchangeOnlineManagement writes an unsigned temporary module
+    #                when it connects, which that policy refuses in this process.
+    #   ChildStart : how the child process starts (Auto, Stdin or File; any letter case; only used when UseSubprocess = $true). The script of the child always goes through its standard input: no script file is
+    #                written and nothing is left on disk. Stdin = the execution policy of the computer applies to the child (AllSigned refuses it). File = -ExecutionPolicy Bypass for that child process only (nothing
+    #                else of the policy changes). Auto (default) = Stdin, and File when the child cannot import a module that is not signed (what ExchangeOnlineManagement does when it connects), which the child
+    #                checks before any sign-in; under AllSigned, File at once. The tool has checked and hashed every file of the module before, and the child checks the files again just before it imports it. A
+    #                Group Policy cannot be overridden by the child: the run then stops with a message that says so.
     #   DisableWAM : only for Cloud.SignIn = Interactive. $false (default) = sign-in through the Windows account broker (WAM); $true = sign-in in the browser instead, for Exchange Online
     #                (-DisableWAM) and for Microsoft Graph (its option DisableLoginByWAM, set for the sign-in only and put back after it).
     Exo = @{
         MinModuleVersion = '3.10.1'
+        UseSubprocess    = $false        # $true: Exchange Online in a child process of the run (needed under AllSigned)
+        ChildStart       = 'Auto'         # 'Auto', 'Stdin' or 'File' (only with UseSubprocess)
         DisableWAM       = $false
     }
 

@@ -437,7 +437,8 @@ Describe 'Release 2.3.0 - the modules are imported by the full path of a copy wh
         $cloud | Should -Not -Match 'Import-Module\s+ExchangeOnlineManagement'
         $cloud | Should -Not -Match 'Import-Module\s+Microsoft\.Graph\.'
         $cloud | Should -Not -Match 'EnableLoginByWAM'
-        ([regex]::Matches($cloud, 'Import-PcmVerifiedModule')).Count | Should -BeGreaterOrEqual 4
+        ([regex]::Matches($cloud, 'Import-PcmVerifiedModule')).Count | Should -BeGreaterOrEqual 3
+        ([regex]::Matches($cloud, '(?m)^\s*Initialize-PcmExoSession -Context \$Context -Module \$exoModule')).Count | Should -Be 2
         ([regex]::Matches($cloud, '(?m)^\s*\$exoModule = Get-PcmExoVerifiedModule -Context \$Context')).Count | Should -Be 2
         @(Get-ChildItem -LiteralPath $script:Source -Recurse -File -Include *.ps1, *.psm1 | Where-Object { [IO.File]::ReadAllText($_.FullName) -match 'EnableLoginByWAM' }).Count | Should -Be 0
     }
