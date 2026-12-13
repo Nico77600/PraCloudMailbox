@@ -198,24 +198,51 @@ function Save-Screenshot([string]$Html, [string]$Png, [int]$Width, [int]$Height,
     if (-not (Test-Path $Png)) { throw "Screenshot not written: $Png" }
 }
 
-function Get-PageHeight([string]$Html, [int]$Width) {
-    # Height of the .canvas element: the page writes it in body[data-h], read with --dump-dom.
+function Get-PageHeightOnce([string]$Html, [int]$Width) {
+    # The page writes its height in body[data-h]. It is read through the DevTools protocol of a headless Edge: --dump-dom prints nothing on current Edge builds.
     $url = 'file:///' + ($Html -replace '\\', '/')
-    $dom = Join-Path $work ('dom-' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.html')
     $profilePath = Join-Path $work ('edge-' + [guid]::NewGuid().ToString('N'))
-    $edgeArgs = @('--headless=new', '--disable-gpu', '--hide-scrollbars', '--no-first-run', "--user-data-dir=`"$profilePath`"", "--window-size=$Width,2000", '--dump-dom', "`"$url`"")
-    $proc = Start-Process -FilePath $edge -ArgumentList $edgeArgs -PassThru -WindowStyle Hidden -RedirectStandardOutput $dom
-    if (-not $proc.WaitForExit(45000)) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
-    # Edge helper processes inherit the output handle: read in shared mode, retry until written.
-    $m = $null
-    for ($i = 0; $i -lt 20 -and -not ($m -and $m.Success); $i++) {
-        $stream = [IO.File]::Open($dom, 'Open', 'Read', 'ReadWrite')
-        try { $text = [IO.StreamReader]::new($stream).ReadToEnd() } finally { $stream.Dispose() }
-        $m = [regex]::Match($text, 'data-h="(\d+)"')
-        if (-not $m.Success) { Start-Sleep -Milliseconds 250 }
+    $edgeArgs = @('--headless=new', '--disable-gpu', '--hide-scrollbars', '--no-first-run', "--user-data-dir=`"$profilePath`"", '--remote-debugging-port=0', "--window-size=$Width,2000", "`"$url`"")
+    $proc = Start-Process -FilePath $edge -ArgumentList $edgeArgs -PassThru -WindowStyle Hidden
+    $socket = $null
+    try {
+        $portFile = Join-Path $profilePath 'DevToolsActivePort'
+        for ($i = 0; $i -lt 100 -and -not (Test-Path -LiteralPath $portFile); $i++) { [Threading.Thread]::Sleep(200) }
+        if (-not (Test-Path -LiteralPath $portFile)) { throw "Edge did not open its DevTools port: $Html" }
+        $port = (Get-Content -LiteralPath $portFile)[0]
+        $page = $null
+        for ($i = 0; $i -lt 50 -and -not $page; $i++) {
+            $page = (Invoke-RestMethod "http://127.0.0.1:$port/json") | Where-Object { $_.type -eq 'page' -and $_.url -like 'file:*' } | Select-Object -First 1
+            if (-not $page) { [Threading.Thread]::Sleep(300) }
+        }
+        if (-not $page) { throw "Edge did not open the page: $Html" }
+        $socket = [Net.WebSockets.ClientWebSocket]::new()
+        $socket.ConnectAsync([Uri]$page.webSocketDebuggerUrl, [Threading.CancellationToken]::None).Wait()
+        $request = [Text.Encoding]::UTF8.GetBytes('{"id":1,"method":"Runtime.evaluate","params":{"expression":"document.body.getAttribute(''data-h'')","returnByValue":true}}')
+        for ($i = 0; $i -lt 40; $i++) {
+            $socket.SendAsync([ArraySegment[byte]]::new($request), 'Text', $true, [Threading.CancellationToken]::None).Wait()
+            $buffer = [byte[]]::new(65536)
+            $received = $socket.ReceiveAsync([ArraySegment[byte]]::new($buffer), [Threading.CancellationToken]::None).Result
+            $m = [regex]::Match([Text.Encoding]::UTF8.GetString($buffer, 0, $received.Count), '"value":"(\d+)"')
+            if ($m.Success) { return [int]$m.Groups[1].Value }
+            [Threading.Thread]::Sleep(250)
+        }
+        throw "Height not measured: $Html"
     }
-    if (-not $m.Success) { throw "Height not measured: $Html" }
-    return [int]$m.Groups[1].Value
+    finally {
+        if ($socket) { $socket.Dispose() }
+        Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+        # Helper processes of this Edge only: they carry its private profile folder.
+        Get-CimInstance Win32_Process -Filter "Name='msedge.exe'" | Where-Object { $_.CommandLine -like "*$profilePath*" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    }
+}
+
+function Get-PageHeight([string]$Html, [int]$Width) {
+    # A headless Edge that does not answer is started again (up to five times, a few seconds apart).
+    for ($attempt = 1; $attempt -le 5; $attempt++) {
+        if ($attempt -gt 1) { [Threading.Thread]::Sleep(3000) }
+        try { return (Get-PageHeightOnce $Html $Width) } catch { if ($attempt -eq 5) { throw } }
+    }
 }
 
 function New-ReadmeGraphic {
