@@ -1084,6 +1084,8 @@ Set `Console.NetworkProbes = 'Off'` in `config\PraCloudMailbox.config.psd1` to s
 
 MAJOR.MINOR.PATCH: MAJOR for an incompatible change of the configuration, of the databases or of the procedure, MINOR for a feature, PATCH for a fix. See `CHANGELOG.md`. **Supported versions:** only the latest release is supported and receives security updates.
 
+**From 2.4.0 to 2.4.1.** Replace the whole package folder ([chapter 5](#5-installation)) and keep your `config\` file and the `data\`, `logs\` and `reports\` folders. No setting is added or changed.
+
 **From 2.3.0 to 2.4.0.** Replace the whole package folder ([chapter 5](#5-installation)) and keep your `config\` file and the `data\`, `logs\` and `reports\` folders. Two optional settings are new, `Exo.UseSubprocess` and `Exo.ChildStart`, and no other setting is changed: a configuration without them behaves as in 2.3.0. Because an unknown key is refused, add them to a configuration that other hosts read only after every host runs 2.4.0. Only a cloud admin server under the execution policy `AllSigned` needs `Exo.UseSubprocess = $true`.
 
 **From 2.2.2 to 2.3.0.** Replace the whole package folder ([chapter 5](#5-installation), including the order of the hosts) and keep your `config\` file and the `data\`, `logs\` and `reports\` folders. Two optional settings are new, `Exo.DisableWAM` and `Security.AcceptedModuleFileHashes`, and no other setting is changed: a configuration without them behaves as in 2.2.2. Because an unknown key is refused, add them to a configuration that other hosts read only after every host runs 2.3.0. Snapshots, journals and backups written by 2.2.2 and by older versions are read as before (schema 3 for both, same digests). What you will notice:
