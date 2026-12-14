@@ -205,7 +205,7 @@ $script:MinExoVersion = '3.10.1'
 # are untouched (every call keeps -ErrorAction and its try/catch).
 $script:PcmModuleWarnings = [System.Collections.ArrayList]::new()
 $script:QuietModuleCommands = @('Connect-MgGraph', 'Disconnect-MgGraph', 'Invoke-MgGraphRequest', 'Connect-ExchangeOnline', 'Disconnect-ExchangeOnline', 'Connect-IPPSSession',
-    'Get-Recipient', 'Get-MailUser', 'Get-Mailbox', 'Get-MailboxLocation', 'Get-User', 'Get-OrganizationConfig', 'Set-MailUser', 'Set-Mailbox',
+    'Get-Recipient', 'Get-MailUser', 'Get-Mailbox', 'Get-MailboxLocation', 'Get-User', 'Get-OrganizationConfig', 'Get-AcceptedDomain', 'Set-MailUser', 'Set-Mailbox',
     'Add-MailboxPermission', 'Get-MailboxPermission', 'Add-RecipientPermission', 'Get-RecipientPermission',
     'New-Mailbox', 'Set-CalendarProcessing', 'Get-CalendarProcessing', 'Set-MailboxCalendarConfiguration', 'Get-MailboxCalendarConfiguration',
     'New-MailContact', 'Set-MailContact', 'Get-MailContact', 'Get-ResourceConfig', 'Set-User', 'Remove-MailContact', 'Remove-Mailbox',
@@ -1097,6 +1097,7 @@ function Get-PcmExoProjection {
         'Get-Mailbox' { $names = $identity + $holds + $custom + $script:ResourceDeliveryFields + @('IsInactiveMailbox', 'HiddenFromAddressListsEnabled', 'ResourceCapacity', 'ResourceCustom', 'GrantSendOnBehalfTo'); $required = @('ExchangeGuid') }
         'Get-MailboxLocation' { $names = @('MailboxLocationType', 'MailboxGuid'); $required = $names }
         'Get-OrganizationConfig' { $names = @('InPlaceHolds') }
+        'Get-AcceptedDomain' { $names = @('DomainName', 'MatchSubDomains'); $required = @('DomainName') }
         'Get-MailboxPermission' { $names = @('Identity', 'User', 'AccessRights', 'Deny', 'IsInherited') }
         'Get-RecipientPermission' { $names = @('Identity', 'Trustee', 'AccessRights') }
         'Get-MailContact' { $names = $identity + $custom + @('ExternalEmailAddress', 'HiddenFromAddressListsEnabled') }
@@ -2118,7 +2119,7 @@ function Get-PcmExoCommandName {
         'Add-MailboxPermission','Get-MailboxPermission','Add-RecipientPermission','Get-RecipientPermission')
     if ([bool](Get-PcmValue $Context 'NativeResourceScope' (Test-PcmSameText ([string](Get-PcmValue $Context.Config.Scope 'ResourceMode' 'SynchronizedShared')) 'CloudResource'))) {
         $commands += @('New-Mailbox','Set-CalendarProcessing','Get-CalendarProcessing','Set-MailboxCalendarConfiguration','Get-MailboxCalendarConfiguration',
-            'New-MailContact','Set-MailContact','Get-MailContact','Get-ResourceConfig','Set-User',
+            'Get-AcceptedDomain','New-MailContact','Set-MailContact','Get-MailContact','Get-ResourceConfig','Set-User',
             'Get-DistributionGroup','Get-DistributionGroupMember','Add-DistributionGroupMember','New-DistributionGroup','Set-DistributionGroup')
     }
     return $commands
@@ -3480,6 +3481,67 @@ function Test-PcmRecipientNotFound {
     }
     if ($ErrorRecord.CategoryInfo.Reason -ceq 'ManagementObjectNotFoundException') { return $true }
     return ([string]$ErrorRecord.FullyQualifiedErrorId -cmatch '(?:^|,)(?:Microsoft\.Exchange\.Configuration\.Tasks\.)?ManagementObjectNotFoundException(?:,|$)|\[FailureCategory=Cmdlet-ManagementObjectNotFoundException\]')
+function Get-PcmAcceptedDomainSet {
+    <# The accepted domains of the tenant that Exchange Online reads for an address: Domain (lower case, without a wildcard) and MatchSubDomains (the subdomains of the domain are accepted too). An answer without any domain is an unreadable answer. #>
+    [CmdletBinding()]
+    param()
+    $set = [System.Collections.Generic.List[object]]::new()
+    foreach ($item in @(Get-AcceptedDomain -ResultSize Unlimited -ErrorAction Stop)) {
+        $domain = ([string](Get-PcmValue $item 'DomainName' '')).Trim().TrimEnd('.').ToLowerInvariant()
+        $flag = Get-PcmValue $item 'MatchSubDomains' $false
+        $subdomains = if ($flag -is [string]) { $flag -ieq 'true' } else { [bool]$flag }
+        if ($domain.StartsWith('*.')) { $domain = $domain.Substring(2); $subdomains = $true }
+        if ($domain) { $set.Add([pscustomobject]@{ Domain = $domain; MatchSubDomains = $subdomains }) }
+    }
+    if (-not $set.Count) { throw 'Get-AcceptedDomain returned no accepted domain.' }
+    return $set.ToArray()
+}
+
+function Test-PcmDomainAccepted {
+    <# True when an accepted domain is the domain, or covers it as a subdomain (MatchSubDomains). The letter case is ignored. #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Domain, [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$AcceptedDomain)
+    $wanted = $Domain.Trim().TrimEnd('.').ToLowerInvariant()
+    foreach ($accepted in $AcceptedDomain) {
+        $name = ([string]$accepted.Domain).ToLowerInvariant()
+        if ($wanted -eq $name) { return $true }
+        if ([bool]$accepted.MatchSubDomains -and $wanted.EndsWith('.' + $name, [StringComparison]::Ordinal)) { return $true }
+    }
+    return $false
+}
+
+function Get-PcmResourceUnacceptedAddress {
+    <# The SMTP addresses of a native resource, and of the room lists that it joins, whose domain the tenant does not accept: Owner, Address and Domain. The tool sets each of them as it is collected, none is dropped or rewritten. #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][object]$Record, [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$AcceptedDomain)
+    $owners = [System.Collections.Generic.List[object]]::new()
+    $owners.Add([pscustomobject]@{ Name = ('{0} ({1})' -f [string]$Record.primary_smtp_address, ([string]$Record.kind).ToLowerInvariant()); Addresses = @(Get-PcmResourceAddresses $Record) })
+    foreach ($list in @((Read-PcmResourceSettings $Record).RoomLists)) {
+        $owners.Add([pscustomobject]@{ Name = ('room list {0}' -f [string]$list.PrimarySmtpAddress); Addresses = @(Get-PcmResourceAddresses (ConvertTo-PcmRoomListRecord $list)) })
+    }
+    foreach ($owner in $owners) {
+        foreach ($address in $owner.Addresses) {
+            if ($address -match '^smtp:(?<local>[^@\s]+)@(?<domain>[^@\s]+)$') {
+                $domain = $Matches['domain'].TrimEnd('.').ToLowerInvariant()
+                if (-not (Test-PcmDomainAccepted -Domain $domain -AcceptedDomain $AcceptedDomain)) { [pscustomobject]@{ Owner = $owner.Name; Address = ('{0}@{1}' -f $Matches['local'], $Matches['domain']); Domain = $domain } }
+            }
+        }
+    }
+}
+
+function Format-PcmResourceDomainRefusal {
+    <# The refusal of a native resource whose addresses use a domain that the tenant does not accept. #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][object]$Record, [Parameter(Mandatory)][object[]]$Problem)
+    $parts = foreach ($group in @($Problem | Group-Object Domain)) {
+        $addresses = @($group.Group | ForEach-Object { $_.Address } | Get-PcmDistinctText)
+        $shown = ($addresses | Select-Object -First 3) -join ', '
+        if ($addresses.Count -gt 3) { $shown += (' and {0} more' -f ($addresses.Count - 3)) }
+        '{0} ({1})' -f $group.Name, $shown
+    }
+    return ('Native {0} {1} is not converted: its addresses use {2} that Exchange Online does not accept: {3}. Exchange Online refuses an address of a domain that is not an accepted domain of the tenant, so the cloud {0} would be created and its configuration would then stop. Nothing was created or changed for it.' -f ([string]$Record.kind).ToLowerInvariant(), [string]$Record.primary_smtp_address, $(if (@($Problem | Select-Object -ExpandProperty Domain -Unique).Count -eq 1) { 'a domain' } else { 'domains' }), ($parts -join '; '))
+}
+
 }
 
 function Test-PcmRecipientAmbiguous {
@@ -5377,6 +5439,7 @@ Export-ModuleMember -Function Get-PcmRunningPipeline, Get-PcmCallTimeout, Get-Pc
 # BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
 # KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCDD1MefhnSNpKTO
 # F196S14ZQbOP5vqr+rAn74dPloSfsaCCDW8wggZyMIIEWqADAgECAghkM1HTxzif
+    Get-PcmAcceptedDomainSet, Test-PcmDomainAccepted, Get-PcmResourceUnacceptedAddress, Format-PcmResourceDomainRefusal,
 # CDANBgkqhkiG9w0BAQsFADB8MQswCQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMx
 # EDAOBgNVBAcMB0hvdXN0b24xGDAWBgNVBAoMD1NTTCBDb3Jwb3JhdGlvbjExMC8G
 # A1UEAwwoU1NMLmNvbSBSb290IENlcnRpZmljYXRpb24gQXV0aG9yaXR5IFJTQTAe

@@ -2092,6 +2092,8 @@ function Invoke-PcmCheck {
             if (Get-PcmValue $state 'NativeResource' $false) {
                 try { Test-PcmResourceConfigurationReadiness -Record $record -AllowRoomListCreation -RoomListPlan @((Read-PcmResourceSettings $record).RoomLists) }
                 catch { $findings += [pscustomobject]@{ Level = 'Error'; Field = 'ExchangeOnline'; Code = 'RESOURCE_CONFIGURATION_REQUIRED'; Message = $_.Exception.Message } }
+                try { Test-PcmRunResourceDomain -Record $record }
+                catch { $findings += [pscustomobject]@{ Level = 'Error'; Field = 'ExchangeOnline'; Code = 'RESOURCE_DOMAIN_NOT_ACCEPTED'; Message = $_.Exception.Message } }
             } elseif ($record.kind -ne 'User') {
                 $subset = Get-PcmPermissionSubset -Index $permissionIndex -MailboxGuid ([string]$record.object_guid)
                 $findings += @(Get-PcmTrusteeFinding -Record $record -Permissions $subset.Permissions -Members $subset.Members -Lookup $lookup)
@@ -2120,7 +2122,7 @@ function Invoke-PcmCheck {
     $context.CurrentIdentity = ''
     Write-PcmItem -Context $context -Status $(if ($ready -eq $records.Count) { 'Ok' } else { 'Info' }) -Icon Target -Text ('{0} of {1} object(s) ready for Convert' -f $ready, $records.Count)
     $context.CheckFinished = $true
-    $context.NextSteps = @('Disaster: run the Preview of Convert first (nothing is changed), then the same command with -Mode Apply:', (Get-PcmCommandLine -ActionName 'Convert' -KeepFilters))
+    $context.NextSteps = @(Get-PcmDomainRefusalStep -ActionName 'Check') + @('Disaster: run the Preview of Convert first (nothing is changed), then the same command with -Mode Apply:', (Get-PcmCommandLine -ActionName 'Convert' -KeepFilters))
 }
 
 function Invoke-PcmResolveGroup {
@@ -2460,6 +2462,38 @@ function Get-PcmResourceLicenceFinding {
     }
 }
 
+function Get-PcmRunAcceptedDomain {
+    <# The accepted domains of the tenant, read once per run. A failed read is kept and refused again for every native resource, so that none is created without the proof. #>
+    if (-not $context.ContainsKey('AcceptedDomains')) {
+        try { $context.AcceptedDomains = @(Get-PcmAcceptedDomainSet) }
+        catch { $context.AcceptedDomains = $null; $context.AcceptedDomainError = [string]$_.Exception.Message }
+    }
+    if ($null -eq $context.AcceptedDomains) {
+        throw ('The accepted domains of the tenant cannot be read with Get-AcceptedDomain ({0}), so the domains of the addresses of this native resource cannot be checked before anything is created. Nothing was created or changed for it. The Exchange role of the app must allow Get-AcceptedDomain (administrator guide, chapter 4.5).' -f $context.AcceptedDomainError)
+    }
+    return $context.AcceptedDomains
+}
+
+function Test-PcmRunResourceDomain {
+    <# Refuses a native resource whose addresses use a domain that the tenant does not accept; the domains refused are kept for the next steps. #>
+    param([Parameter(Mandatory)][object]$Record)
+    $problems = @(Get-PcmResourceUnacceptedAddress -Record $Record -AcceptedDomain @(Get-PcmRunAcceptedDomain))
+    if (-not $problems.Count) { return }
+    if (-not $context.ContainsKey('RefusedDomains')) { $context.RefusedDomains = [System.Collections.Generic.List[string]]::new() }
+    foreach ($problem in $problems) { if (-not $context.RefusedDomains.Contains([string]$problem.Domain)) { $context.RefusedDomains.Add([string]$problem.Domain) } }
+    throw (Format-PcmResourceDomainRefusal -Record $Record -Problem $problems)
+}
+
+function Get-PcmDomainRefusalStep {
+    <# The next steps of a run that refused native resources for a domain that the tenant does not accept; nothing when none was refused. #>
+    param([Parameter(Mandatory)][string]$ActionName, [string]$ModeName = '', [string]$BatchId = '')
+    $unreadable = $context.ContainsKey('AcceptedDomains') -and $null -eq $context.AcceptedDomains
+    if (-not $unreadable -and (-not $context.ContainsKey('RefusedDomains') -or -not $context.RefusedDomains.Count)) { return @() }
+    $command = Get-PcmCommandLine -ActionName $ActionName -ModeName $ModeName -BatchId $BatchId -KeepFilters
+    if ($unreadable) { return @('Let the app read the accepted domains of the tenant (its Exchange role must allow Get-AcceptedDomain, administrator guide, chapter 4.5), then run the same command again:', $command) }
+    return @(('Exchange Online must accept the domain of every address of a native resource. Add and verify {0} in the Microsoft 365 admin center (Settings, Domains), or leave the refused resources out of the run. Then run the same command again:' -f (($context.RefusedDomains | Sort-Object) -join ', ')), $command)
+}
+
 function Get-PcmObjectAssessment {
     <# Cloud state (read in bulk beforehand, or now) + readiness findings of one snapshot object (Check rules). #>
     param([Parameter(Mandatory)][object]$Record, [Parameter(Mandatory)][object]$Tenant, [object[]]$Permissions = @(), [object[]]$Members = @(), [scriptblock]$Lookup, [object]$State)
@@ -2471,6 +2505,8 @@ function Get-PcmObjectAssessment {
             try { Test-PcmResourceConfigurationReadiness -Record $Record -AllowRoomListCreation -RoomListPlan @((Read-PcmResourceSettings $Record).RoomLists) -RoomListIntents (Get-PcmValue $context 'RoomListIntents' @{}) }
             catch { $findings += [pscustomobject]@{ Level = 'Error'; Field = 'ExchangeOnline'; Code = 'RESOURCE_CONFIGURATION_REQUIRED'; Message = $_.Exception.Message } }
         }
+        try { Test-PcmRunResourceDomain -Record $Record }
+        catch { $findings += [pscustomobject]@{ Level = 'Error'; Field = 'ExchangeOnline'; Code = 'RESOURCE_DOMAIN_NOT_ACCEPTED'; Message = $_.Exception.Message } }
     } elseif ($Record.kind -ne 'User' -and $Lookup) { $findings += @(Get-PcmTrusteeFinding -Record $Record -Permissions $Permissions -Members $Members -Lookup $Lookup) }
     return [pscustomobject]@{ State = $state; Findings = $findings; Errors = @($findings | Where-Object Level -eq 'Error'); Warnings = @($findings | Where-Object Level -eq 'Warn') }
 }
@@ -3308,10 +3344,14 @@ function Invoke-PcmConvert {
         Skip-PcmStep -Title 'Users: source of authority and Exchange plan' -Reason 'Preview: not run.' -Icon Write
         Skip-PcmStep -Title 'Users: cloud mailboxes' -Reason 'Preview: not run.' -Icon Clock
         Skip-PcmStep -Title 'Shared mailboxes' -Reason 'Preview: not run.' -Icon Mail
-        $context.NextSteps = @('To make the changes, run the same command in Apply mode (the confirmation is asked once):', (Get-PcmCommandLine -ActionName 'Convert' -ModeName 'Apply' -BatchId $(if ($resume) { [string]$resume.id } else { '' }) -KeepFilters))
+        $context.NextSteps = @(Get-PcmDomainRefusalStep -ActionName 'Convert' -BatchId $(if ($resume) { [string]$resume.id } else { '' })) + @('To make the changes, run the same command in Apply mode (the confirmation is asked once):', (Get-PcmCommandLine -ActionName 'Convert' -ModeName 'Apply' -BatchId $(if ($resume) { [string]$resume.id } else { '' }) -KeepFilters))
         return
     }
-    if (-not $plan.Count) { throw 'No object can be converted (see the reasons above).' }
+    if (-not $plan.Count) {
+        $refusal = @(Get-PcmDomainRefusalStep -ActionName 'Convert' -ModeName 'Apply' -BatchId $(if ($resume) { [string]$resume.id } else { '' }))
+        if ($refusal.Count) { $context.NoChangeMade = $true; $context.NextOnFailure = $true; $context.NextSteps = $refusal }
+        throw 'No object can be converted (see the reasons above).'
+    }
     Confirm-PcmApply (('Convert {0} object(s) to Exchange Online ({1} user(s), {2} shared, {3} native resources)?' -f $plan.Count, $planUsers.Count, $planShared.Count, $planResources.Count) + $(if ($changeText) { ' ' + $changeText + ' See the plan above.' } else { '' }))
     Open-PcmJournalWrite
     if (-not $resume) {
@@ -3462,6 +3502,7 @@ function Invoke-PcmConvert {
     }
     $context.NextOnFailure = $true
     $next = [System.Collections.Generic.List[string]]::new()
+    foreach ($step in @(Get-PcmDomainRefusalStep -ActionName 'Convert' -ModeName 'Apply' -BatchId $(if ($resume) { [string]$resume.id } else { '' }))) { $next.Add($step) }
     if ($counts.done -ne $items.Count -or $pendingLists) {
         $next.Add('Some objects or lists are not finished. Fix what is named above, then resume them (nothing is converted twice):')
         $next.Add((Get-PcmCommandLine -ActionName 'Convert' -ModeName 'Apply' -BatchId $context.BatchId -KeepFilters))

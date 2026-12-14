@@ -73,9 +73,10 @@ function global:New-PraFakeTenant {
             NewRoomListFails = $false; CrashAfterNewRoomList = $false; RoomListConfigFails = $false; CrashAfterRoomListConfig = $false; RoomListConfigMismatch = $false
             RoomListExchangeOnly = $false; RoomListReadAfterCreateFails = $false; ResourceReadAfterCreateFails = $false; ContactReadAfterCreateFails = $false
             SignInPropagationReads = 0; SignInReadFault = ''; GroupReadDenied = $false
-            NoLicenseReads = $false; NoSoftDeleted = $false; SoftDeletedAddressBlocks = $false; OrganizationReadFails = $false }
+            NoLicenseReads = $false; NoSoftDeleted = $false; SoftDeletedAddressBlocks = $false; OrganizationReadFails = $false; AcceptedDomainReadFails = $false }
         PageSize = 999; FilterCalls = 0; CaseHoldCalls = 0
         OrgHolds = @()
+        AcceptedDomains = @(@{ DomainName = 'contoso.com'; MatchSubDomains = $true }, @{ DomainName = 'c.com'; MatchSubDomains = $false }, @{ DomainName = 'partner.com'; MatchSubDomains = $false }, @{ DomainName = 'source.example'; MatchSubDomains = $false }, @{ DomainName = 'tenant.onmicrosoft.com'; MatchSubDomains = $false }, @{ DomainName = 'contoso.mail.onmicrosoft.com'; MatchSubDomains = $false })
         ResourceSchema = @('Room/Video','Equipment/Video')
         Calls = [System.Collections.Generic.List[string]]::new()
         Reads = [System.Collections.Generic.List[string]]::new()
@@ -1081,6 +1082,13 @@ function global:Get-OrganizationConfig {
     [pscustomobject]@{ InPlaceHolds = @($global:PraFake.OrgHolds) }
 }
 
+function global:Get-AcceptedDomain {
+    [CmdletBinding()] param([Parameter(Position = 0)][string]$Identity, [string]$ResultSize)
+    $global:PraFake.Reads.Add('Get-AcceptedDomain')
+    if ($global:PraFake.Faults.AcceptedDomainReadFails) { throw 'Accepted domains access denied.' }
+    foreach ($domain in @($global:PraFake.AcceptedDomains)) { [pscustomobject]@{ Name = [string]$domain.DomainName; DomainName = [string]$domain.DomainName; MatchSubDomains = [bool]$domain.MatchSubDomains; DomainType = 'Authoritative' } }
+}
+
 function global:Get-ResourceConfig {
     [CmdletBinding()] param()
     [pscustomobject]@{ ResourcePropertySchema = @($global:PraFake.ResourceSchema) }
@@ -1141,7 +1149,7 @@ function global:New-CaseHoldRule {
 
 Initialize-PraFakeGraphModule
 
-$global:PraFakeCommands = @('Add-PraFakeEntraGroup', 'Get-MgContext', 'Get-MgRequestContext', 'Set-MgRequestContext', 'Reset-PraFakeGraphTransport', 'Invoke-MgGraphRequest', 'Get-Recipient', 'Get-User', 'Get-MailUser', 'Get-Mailbox', 'Get-MailboxLocation', 'Set-MailUser', 'Set-Mailbox', 'Get-OrganizationConfig', 'Get-PraFakeMailboxPlan',
+$global:PraFakeCommands = @('Add-PraFakeEntraGroup', 'Get-MgContext', 'Get-MgRequestContext', 'Set-MgRequestContext', 'Reset-PraFakeGraphTransport', 'Invoke-MgGraphRequest', 'Get-Recipient', 'Get-User', 'Get-MailUser', 'Get-Mailbox', 'Get-MailboxLocation', 'Set-MailUser', 'Set-Mailbox', 'Get-OrganizationConfig', 'Get-AcceptedDomain', 'Get-PraFakeMailboxPlan',
     'New-Mailbox', 'Set-CalendarProcessing', 'Get-CalendarProcessing', 'Set-MailboxCalendarConfiguration', 'Get-MailboxCalendarConfiguration', 'New-MailContact', 'Get-MailContact', 'Set-MailContact', 'Get-ResourceConfig',
     'Set-User', 'Get-DistributionGroup', 'Get-DistributionGroupMember', 'Add-DistributionGroupMember',
     'New-DistributionGroup', 'Set-DistributionGroup',

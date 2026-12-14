@@ -683,6 +683,7 @@ Describe 'Release 2.4.0 - the stand-in functions, the plain answers and the erro
         @{ Command = 'Get-User'; Has = @('IsDirSynced', 'Office', 'Notes'); Need = @('ExternalDirectoryObjectId') }
         @{ Command = 'Get-CaseHoldPolicy'; Has = @('ExchangeLocation', 'CaseId', 'Mode'); Need = @('Name', 'Guid') }
         @{ Command = 'Get-ConnectionInformation'; Has = @('ConnectionId', 'TenantID', 'AppId'); Need = @('ConnectionId') }
+        @{ Command = 'Get-AcceptedDomain'; Has = @('DomainName', 'MatchSubDomains'); Need = @('DomainName') }
         @{ Command = 'Set-Mailbox'; Has = $null; Need = $null }
         @{ Command = 'Connect-ExchangeOnline'; Has = $null; Need = $null }) {
         $spec = InModuleScope PRA.Cloud -Parameters @{ Command = $Command } { param($Command) Get-PcmExoProjection -Command $Command -Context @{ Config = @{ Retention = @{ TagAttribute = 'MyTag' } } } }

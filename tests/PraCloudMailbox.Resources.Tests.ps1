@@ -1170,6 +1170,119 @@ Describe 'Native resource safety rules' {
         }
     }
 
+    Describe 'Accepted domains of a native resource' {
+        BeforeAll {
+            $script:acceptedStub = $false
+            if (-not (Get-Command Get-AcceptedDomain -ErrorAction SilentlyContinue)) {
+                New-Item -Path 'function:global:Get-AcceptedDomain' -Value { param([object]$Identity, [object]$ResultSize) } | Out-Null
+                $script:acceptedStub = $true
+            }
+            function script:New-AcceptedSet {
+                param([hashtable[]]$Domain)
+                @($Domain | ForEach-Object { [pscustomobject]@{ Domain = $_.Name; MatchSubDomains = [bool]$_.Sub } })
+            }
+            function script:New-RoomListMetadata {
+                param([string]$Smtp, [string[]]$Address = @())
+                [pscustomobject]@{ SchemaVersion = 1; SourceGuid = 'list-source'; Name = 'Paris rooms'; DisplayName = 'Paris rooms'; Alias = 'paris-rooms'; PrimarySmtpAddress = $Smtp
+                    LegacyExchangeDN = ''; HiddenFromAddressListsEnabled = $false; EmailAddresses = @($Address) }
+            }
+        }
+        AfterAll { if ($script:acceptedStub) { Remove-Item -Path 'function:global:Get-AcceptedDomain' -ErrorAction SilentlyContinue } }
+
+        It 'reads the accepted domains in lower case, with the subdomain flag, and a wildcard name as a domain that matches its subdomains' {
+            Mock Get-AcceptedDomain -ModuleName PRA.Cloud {
+                [pscustomobject]@{ DomainName = 'Contoso.COM'; MatchSubDomains = $false }
+                [pscustomobject]@{ DomainName = 'Sub.Example.org'; MatchSubDomains = $true }
+                [pscustomobject]@{ DomainName = '*.Wild.Example'; MatchSubDomains = $false }
+                [pscustomobject]@{ DomainName = 'tenant.onmicrosoft.com'; MatchSubDomains = 'False' }
+            }
+            $set = @(InModuleScope PRA.Cloud { Get-PcmAcceptedDomainSet })
+            $set.Count | Should -Be 4
+            ($set | Where-Object Domain -eq 'contoso.com').MatchSubDomains | Should -BeFalse
+            ($set | Where-Object Domain -eq 'sub.example.org').MatchSubDomains | Should -BeTrue
+            ($set | Where-Object Domain -eq 'wild.example').MatchSubDomains | Should -BeTrue
+            ($set | Where-Object Domain -eq 'tenant.onmicrosoft.com').MatchSubDomains | Should -BeFalse
+            Should -Invoke Get-AcceptedDomain -ModuleName PRA.Cloud -Times 1 -Exactly -ParameterFilter { $ResultSize -eq 'Unlimited' }
+        }
+
+        It 'refuses an answer without any domain and a read that fails, instead of accepting every domain' -ForEach @(@{ Case = 'empty'; Fails = $false }, @{ Case = 'denied'; Fails = $true }) {
+            $global:PraAcceptedFails = $Fails
+            try {
+                Mock Get-AcceptedDomain -ModuleName PRA.Cloud { if ($global:PraAcceptedFails) { throw 'access denied' } }
+                { InModuleScope PRA.Cloud { Get-PcmAcceptedDomainSet } } | Should -Throw
+            } finally { Remove-Variable -Name PraAcceptedFails -Scope Global -ErrorAction SilentlyContinue }
+        }
+
+        It 'accepts a domain by its name in any letter case, and a subdomain only when MatchSubDomains is on (<Domain> against <Accepted>, subdomains <Sub>: <Expected>)' -ForEach @(
+            @{ Domain = 'contoso.com'; Accepted = 'contoso.com'; Sub = $false; Expected = $true }
+            @{ Domain = 'CONTOSO.Com'; Accepted = 'contoso.com'; Sub = $false; Expected = $true }
+            @{ Domain = 'contoso.com'; Accepted = 'Contoso.COM'; Sub = $false; Expected = $true }
+            @{ Domain = 'rooms.contoso.com'; Accepted = 'contoso.com'; Sub = $false; Expected = $false }
+            @{ Domain = 'rooms.contoso.com'; Accepted = 'contoso.com'; Sub = $true; Expected = $true }
+            @{ Domain = 'A.B.Contoso.com'; Accepted = 'contoso.com'; Sub = $true; Expected = $true }
+            @{ Domain = 'contoso.com'; Accepted = 'contoso.com'; Sub = $true; Expected = $true }
+            @{ Domain = 'notcontoso.com'; Accepted = 'contoso.com'; Sub = $true; Expected = $false }
+            @{ Domain = 'contoso.com.evil.example'; Accepted = 'contoso.com'; Sub = $true; Expected = $false }
+            @{ Domain = 'contoso.com'; Accepted = 'rooms.contoso.com'; Sub = $true; Expected = $false }
+            @{ Domain = 'other.example'; Accepted = 'contoso.com'; Sub = $true; Expected = $false }) {
+            $set = New-AcceptedSet -Domain @(@{ Name = $Accepted.ToLowerInvariant(); Sub = $Sub }, @{ Name = 'tenant.onmicrosoft.com'; Sub = $false })
+            InModuleScope PRA.Cloud -Parameters @{ Domain = $Domain; Set = $set } { param($Domain, $Set) Test-PcmDomainAccepted -Domain $Domain -AcceptedDomain $Set } | Should -Be $Expected
+        }
+
+        It 'lets a resource whose SMTP addresses are all in accepted domains go, in any letter case, and ignores the X500 addresses' {
+            Mock Read-PcmResourceSettings -ModuleName PRA.Cloud { [pscustomobject]@{ RoomLists = @() } }
+            $record.email_addresses_json = '["SMTP:Room@CONTOSO.com","SMTP:Room@Contoso.com","smtp:alternate@Sub.Contoso.COM","smtp:other@tenant.onmicrosoft.com","X500:/o=legacy/cn=room@nowhere.example"]'
+            $set = New-AcceptedSet -Domain @(@{ Name = 'contoso.com'; Sub = $true }, @{ Name = 'tenant.onmicrosoft.com'; Sub = $false })
+            @(InModuleScope PRA.Cloud -Parameters @{ Record = $record; Set = $set } { param($Record, $Set) Get-PcmResourceUnacceptedAddress -Record $Record -AcceptedDomain $Set }).Count | Should -Be 0
+        }
+
+        It 'names each domain that the tenant does not accept, for the primary address and for the proxy addresses, whatever its letter case' {
+            Mock Read-PcmResourceSettings -ModuleName PRA.Cloud { [pscustomobject]@{ RoomLists = @() } }
+            $record.primary_smtp_address = 'Room@Elsewhere.Example'
+            $record.email_addresses_json = '["SMTP:Room@Elsewhere.Example","smtp:alternate@contoso.com","smtp:Second@Other.Example","smtp:third@OTHER.example","X500:/o=legacy/cn=room"]'
+            $set = New-AcceptedSet -Domain @(@{ Name = 'contoso.com'; Sub = $false })
+            $found = @(InModuleScope PRA.Cloud -Parameters @{ Record = $record; Set = $set } { param($Record, $Set) Get-PcmResourceUnacceptedAddress -Record $Record -AcceptedDomain $Set })
+            @($found.Domain | Sort-Object -Unique) | Should -Be @('elsewhere.example', 'other.example')
+            @($found | Where-Object Domain -eq 'other.example').Count | Should -Be 2
+            @($found | Where-Object Domain -eq 'elsewhere.example').Address | Should -Contain 'Room@Elsewhere.Example'
+        }
+
+        It 'refuses a subdomain address when the accepted domain does not match subdomains, and accepts it when it does' -ForEach @(@{ Sub = $false; Count = 1 }, @{ Sub = $true; Count = 0 }) {
+            Mock Read-PcmResourceSettings -ModuleName PRA.Cloud { [pscustomobject]@{ RoomLists = @() } }
+            $record.email_addresses_json = '["SMTP:room@contoso.com","smtp:alternate@rooms.contoso.com"]'
+            $set = New-AcceptedSet -Domain @(@{ Name = 'contoso.com'; Sub = $Sub })
+            $found = @(InModuleScope PRA.Cloud -Parameters @{ Record = $record; Set = $set } { param($Record, $Set) Get-PcmResourceUnacceptedAddress -Record $Record -AcceptedDomain $Set })
+            $found.Count | Should -Be $Count
+            if ($Count) { $found[0].Domain | Should -BeExactly 'rooms.contoso.com' }
+        }
+
+        It 'checks the SMTP addresses of the room lists of the resource too' {
+            $list = New-RoomListMetadata -Smtp 'paris-rooms@lists.example' -Address @('SMTP:paris-rooms@lists.example', 'smtp:rooms@contoso.com')
+            Mock Read-PcmResourceSettings -ModuleName PRA.Cloud { [pscustomobject]@{ RoomLists = @($global:PraRoomLists) } }
+            $global:PraRoomLists = @($list)
+            try {
+                $set = New-AcceptedSet -Domain @(@{ Name = 'contoso.com'; Sub = $false })
+                $found = @(InModuleScope PRA.Cloud -Parameters @{ Record = $record; Set = $set } { param($Record, $Set) Get-PcmResourceUnacceptedAddress -Record $Record -AcceptedDomain $Set })
+                $found.Count | Should -BeGreaterThan 0
+                @($found.Domain | Sort-Object -Unique) | Should -Be @('lists.example')
+                @($found.Owner | Sort-Object -Unique) | Should -Be @('room list paris-rooms@lists.example')
+            } finally { Remove-Variable -Name PraRoomLists -Scope Global -ErrorAction SilentlyContinue }
+        }
+
+        It 'loads Get-AcceptedDomain with the commands of the native resources, and not for a run without one (<Native>)' -ForEach @(@{ Native = $true }, @{ Native = $false }) {
+            $names = @(InModuleScope PRA.Cloud -Parameters @{ Native = $Native } { param($Native) Get-PcmExoCommandName -Context @{ Config = @{ Scope = @{ ResourceMode = 'SynchronizedShared' } }; NativeResourceScope = $Native } })
+            if ($Native) { $names | Should -Contain 'Get-AcceptedDomain' } else { $names | Should -Not -Contain 'Get-AcceptedDomain' }
+            @(InModuleScope PRA.Cloud { Get-PcmExoChildAllowedName }) | Should -Contain 'Get-AcceptedDomain'
+        }
+
+        It 'words the refusal with the resource and every domain, and says that nothing was created' {
+            $problems = @([pscustomobject]@{ Owner = 'x'; Address = 'a@elsewhere.example'; Domain = 'elsewhere.example' }, [pscustomobject]@{ Owner = 'x'; Address = 'b@elsewhere.example'; Domain = 'elsewhere.example' },
+                [pscustomobject]@{ Owner = 'x'; Address = 'c@other.example'; Domain = 'other.example' })
+            $text = InModuleScope PRA.Cloud -Parameters @{ Record = $record; Problems = $problems } { param($Record, $Problems) Format-PcmResourceDomainRefusal -Record $Record -Problem $Problems }
+            $text | Should -BeLike '*room*room@contoso.com*elsewhere.example (a@elsewhere.example, b@elsewhere.example)*other.example (c@other.example)*Nothing was created or changed*'
+        }
+    }
+
     Describe 'Unprotected deletion proof' {
         BeforeAll {
             $script:stubs = @()

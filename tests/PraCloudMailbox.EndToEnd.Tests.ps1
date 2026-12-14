@@ -1607,6 +1607,68 @@ Describe 'Convert and Recover end to end (fake tenant)' -Skip:($PSVersionTable.P
         $context.BatchId | Should -BeNullOrEmpty
     }
 
+    It 'refuses a native resource whose address domain the tenant does not accept, in <Action>, with the domain and the next steps, and changes nothing' -TestCases @(@{ Action = 'Check' }, @{ Action = 'Convert' }) {
+        param($Action)
+        $null = Add-E2ENativeResource -Upn 'room@elsewhere.example' -Only
+        Start-E2E -Action $Action -Mode Preview
+        if ($Action -eq 'Check') { Invoke-PcmCheck } else { Invoke-PcmConvert }
+        $row = Get-E2ERow 'room@elsewhere.example'
+        $row.FinalStatus | Should -Be Error
+        $row.Detail | Should -BeLike '*room@elsewhere.example*does not accept: elsewhere.example (*Nothing was created or changed*'
+        if ($Action -eq 'Check') { $row.ExchangeOnline | Should -Match 'RESOURCE_DOMAIN_NOT_ACCEPTED' }
+        $context.NextSteps[0] | Should -BeLike '*Add and verify elsewhere.example*'
+        $context.NextSteps[1] | Should -BeLike ".\Invoke-PraCloudMailbox.ps1 -Action $Action*"
+        $global:PraFake.Calls.Count | Should -Be 0
+        $context.BatchId | Should -BeNullOrEmpty
+    }
+
+    It 'refuses the Apply of Convert before the first change when no native resource has an accepted domain, and writes no batch' {
+        $null = Add-E2ENativeResource -Upn 'room@elsewhere.example' -Only
+        Start-E2E -Action Convert
+        { Invoke-PcmConvert } | Should -Throw '*No object can be converted*'
+        (Get-E2ERow 'room@elsewhere.example').FinalStatus | Should -Be Error
+        $global:PraFake.Calls.Count | Should -Be 0
+        @($global:PraFake.Calls | Where-Object { $_ -match 'New-Mailbox' }).Count | Should -Be 0
+        $context.BatchId | Should -BeNullOrEmpty
+        $context.NoChangeMade | Should -BeTrue
+        $context.NextSteps[0] | Should -BeLike '*Add and verify elsewhere.example*'
+        $context.NextSteps[1] | Should -BeLike '*-Action Convert -Mode Apply*'
+    }
+
+    It 'converts the native resource of an accepted domain and leaves the other one untouched in the same Apply' {
+        $null = Add-E2ENativeResource -Upn 'good@contoso.com' -Only
+        $null = Add-E2ENativeResource -Upn 'bad@Elsewhere.Example' -Kind Equipment
+        Start-E2E -Action Convert
+        Invoke-PcmConvert
+        (Get-E2ERow 'good@contoso.com').FinalStatus | Should -Be Success
+        (Get-E2ERow 'bad@Elsewhere.Example').FinalStatus | Should -Be Error
+        @($global:PraFake.Calls | Where-Object { $_ -match 'New-Mailbox good@contoso.com' }).Count | Should -Be 1
+        @($global:PraFake.Calls | Where-Object { $_ -match 'New-Mailbox bad@' }).Count | Should -Be 0
+        @($context.NextSteps | Where-Object { $_ -like '*Add and verify elsewhere.example*' }).Count | Should -Be 1
+    }
+
+    It 'accepts a subdomain address only when the accepted domain matches subdomains (MatchSubDomains <Sub>)' -TestCases @(@{ Sub = $true; Status = 'Planned' }, @{ Sub = $false; Status = 'Error' }) {
+        param($Sub, $Status)
+        $null = Add-E2ENativeResource -Upn 'room@rooms.contoso.com' -Only
+        $global:PraFake.AcceptedDomains = @(@{ DomainName = 'Contoso.COM'; MatchSubDomains = $Sub })
+        Start-E2E -Action Convert -Mode Preview
+        Invoke-PcmConvert
+        $row = Get-E2ERow 'room@rooms.contoso.com'
+        $row.FinalStatus | Should -Be $Status
+        if (-not $Sub) { $row.Detail | Should -BeLike '*rooms.contoso.com*' }
+        $global:PraFake.Calls.Count | Should -Be 0
+    }
+
+    It 'refuses every native resource, and creates none, when the accepted domains cannot be read' {
+        $null = Add-E2ENativeResource -Only
+        $global:PraFake.Faults.AcceptedDomainReadFails = $true
+        Start-E2E -Action Convert
+        { Invoke-PcmConvert } | Should -Throw '*No object can be converted*'
+        (Get-E2ERow 'room@contoso.com').Detail | Should -BeLike '*accepted domains of the tenant cannot be read with Get-AcceptedDomain*Nothing was created or changed*'
+        $global:PraFake.Calls.Count | Should -Be 0
+        $context.NextSteps[0] | Should -BeLike '*Get-AcceptedDomain*'
+    }
+
     It 'does not impose resource group prerequisites on unrelated user/shared requests' {
         $text = [IO.File]::ReadAllText($global:PraE2E.Config).Replace("Scope = @{ Mode = 'Auto' }", "Scope = @{ Mode = 'Auto'; ResourceMode = 'CloudResource' }")
         [IO.File]::WriteAllText($global:PraE2E.Config, $text)
