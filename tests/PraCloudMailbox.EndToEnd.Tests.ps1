@@ -1618,6 +1618,7 @@ Describe 'Convert and Recover end to end (fake tenant)' -Skip:($PSVersionTable.P
         if ($Action -eq 'Check') { $row.ExchangeOnline | Should -Match 'RESOURCE_DOMAIN_NOT_ACCEPTED' }
         $context.NextSteps[0] | Should -BeLike '*Add and verify elsewhere.example*'
         $context.NextSteps[1] | Should -BeLike ".\Invoke-PraCloudMailbox.ps1 -Action $Action*"
+        $context.NextOnFailure | Should -BeTrue
         $global:PraFake.Calls.Count | Should -Be 0
         $context.BatchId | Should -BeNullOrEmpty
     }

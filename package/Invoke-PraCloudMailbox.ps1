@@ -2122,7 +2122,9 @@ function Invoke-PcmCheck {
     $context.CurrentIdentity = ''
     Write-PcmItem -Context $context -Status $(if ($ready -eq $records.Count) { 'Ok' } else { 'Info' }) -Icon Target -Text ('{0} of {1} object(s) ready for Convert' -f $ready, $records.Count)
     $context.CheckFinished = $true
-    $context.NextSteps = @(Get-PcmDomainRefusalStep -ActionName 'Check') + @('Disaster: run the Preview of Convert first (nothing is changed), then the same command with -Mode Apply:', (Get-PcmCommandLine -ActionName 'Convert' -KeepFilters))
+    $domainSteps = @(Get-PcmDomainRefusalStep -ActionName 'Check')
+    if ($domainSteps.Count) { $context.NextOnFailure = $true; $context.NextSteps = $domainSteps }
+    else { $context.NextSteps = @('Disaster: run the Preview of Convert first (nothing is changed), then the same command with -Mode Apply:', (Get-PcmCommandLine -ActionName 'Convert' -KeepFilters)) }
 }
 
 function Invoke-PcmResolveGroup {
@@ -3344,7 +3346,9 @@ function Invoke-PcmConvert {
         Skip-PcmStep -Title 'Users: source of authority and Exchange plan' -Reason 'Preview: not run.' -Icon Write
         Skip-PcmStep -Title 'Users: cloud mailboxes' -Reason 'Preview: not run.' -Icon Clock
         Skip-PcmStep -Title 'Shared mailboxes' -Reason 'Preview: not run.' -Icon Mail
-        $context.NextSteps = @(Get-PcmDomainRefusalStep -ActionName 'Convert' -BatchId $(if ($resume) { [string]$resume.id } else { '' })) + @('To make the changes, run the same command in Apply mode (the confirmation is asked once):', (Get-PcmCommandLine -ActionName 'Convert' -ModeName 'Apply' -BatchId $(if ($resume) { [string]$resume.id } else { '' }) -KeepFilters))
+        $previewRefusal = @(Get-PcmDomainRefusalStep -ActionName 'Convert' -BatchId $(if ($resume) { [string]$resume.id } else { '' }))
+        if ($previewRefusal.Count) { $context.NextOnFailure = $true }
+        $context.NextSteps = $previewRefusal + @('To make the changes, run the same command in Apply mode (the confirmation is asked once):', (Get-PcmCommandLine -ActionName 'Convert' -ModeName 'Apply' -BatchId $(if ($resume) { [string]$resume.id } else { '' }) -KeepFilters))
         return
     }
     if (-not $plan.Count) {
