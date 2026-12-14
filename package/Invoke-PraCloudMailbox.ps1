@@ -2123,8 +2123,8 @@ function Invoke-PcmCheck {
     Write-PcmItem -Context $context -Status $(if ($ready -eq $records.Count) { 'Ok' } else { 'Info' }) -Icon Target -Text ('{0} of {1} object(s) ready for Convert' -f $ready, $records.Count)
     $context.CheckFinished = $true
     $domainSteps = @(Get-PcmDomainRefusalStep -ActionName 'Check')
-    if ($domainSteps.Count) { $context.NextOnFailure = $true; $context.NextSteps = $domainSteps }
-    else { $context.NextSteps = @('Disaster: run the Preview of Convert first (nothing is changed), then the same command with -Mode Apply:', (Get-PcmCommandLine -ActionName 'Convert' -KeepFilters)) }
+    if ($domainSteps.Count) { $context.NextOnFailure = $true }
+    $context.NextSteps = $domainSteps + @('Disaster: run the Preview of Convert first (nothing is changed), then the same command with -Mode Apply:', (Get-PcmCommandLine -ActionName 'Convert' -KeepFilters))
 }
 
 function Invoke-PcmResolveGroup {
