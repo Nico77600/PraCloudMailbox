@@ -18,7 +18,7 @@
 
 .NOTES
     Author  : Nicolas Fabert
-    Version : 2.4.0
+    Version : 2.4.1
     History : see CHANGELOG.md
 #>
 #Requires -Version 7.6

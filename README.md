@@ -24,7 +24,7 @@
 </p>
 
 > [!TIP]
-> **Download the latest release.** Open the [latest release](https://github.com/Nico77600/PraCloudMailbox/releases/latest) and download **`PraCloudMailbox-2.4.0.zip`** and **`PraCloudMailbox-2.4.0.zip.sha256`** under *Assets*. That ZIP is the owner-signed tool, with the HTML guides and bundled SQLite. Do not use the **Source code** archives or the green **Code** button: they are a copy of the repository, not the release package.
+> **Download the latest release.** Open the [latest release](https://github.com/Nico77600/PraCloudMailbox/releases/latest) and download **`PraCloudMailbox-2.4.1.zip`** and **`PraCloudMailbox-2.4.1.zip.sha256`** under *Assets*. That ZIP is the owner-signed tool, with the HTML guides and bundled SQLite. Do not use the **Source code** archives or the green **Code** button: they are a copy of the repository, not the release package.
 
 > [!CAUTION]
 > The on-premises mailbox contents are **not migrated**. User and shared-mailbox cloud data is protected during Recover (eDiscovery case hold and inactive mailbox). New opt-in native resources follow a separate **destructive** lifecycle: no hold, no inactive copy, and cloud-created bookings/messages are **not preserved or merged** — export/reconcile them before Recover.
@@ -48,12 +48,12 @@
 The **console** is the normal way to use the tool. Set it up once (**1 to 4**), then follow its pages: one path for everyone, split between the two computers. The console detects the job of the computer it runs on (**Collect**, **Cloud actions**, or **Everything**). **Always try one mailbox first.** The [user guide](package/docs/PraCloudMailbox-UserGuide.md) shows each step with a picture, in the console and on the command line.
 
 ```powershell
-# 1 · Download PraCloudMailbox-2.4.0.zip and .sha256 from the latest release (under Assets, not Source code), verify and extract to C:\PRA\PraCloudMailbox
-(Get-FileHash .\PraCloudMailbox-2.4.0.zip -Algorithm SHA256).Hash
-Get-Content .\PraCloudMailbox-2.4.0.zip.sha256
+# 1 · Download PraCloudMailbox-2.4.1.zip and .sha256 from the latest release (under Assets, not Source code), verify and extract to C:\PRA\PraCloudMailbox
+(Get-FileHash .\PraCloudMailbox-2.4.1.zip -Algorithm SHA256).Hash
+Get-Content .\PraCloudMailbox-2.4.1.zip.sha256
 Get-ChildItem C:\PRA\PraCloudMailbox -Recurse -File -Force | Unblock-File
 Get-AuthenticodeSignature C:\PRA\PraCloudMailbox\module\Test-PackageIntegrity.ps1 | Format-List Status, SignerCertificate
-gh attestation verify PraCloudMailbox-2.4.0.zip --repo Nico77600/PraCloudMailbox
+gh attestation verify PraCloudMailbox-2.4.1.zip --repo Nico77600/PraCloudMailbox
 
 # 2 · On the cloud admin server (PowerShell 7.6 as administrator): install the two cloud modules
 Install-Module Microsoft.Graph.Authentication -MinimumVersion 2.41.1 -Scope AllUsers -Force
@@ -145,7 +145,7 @@ In a hybrid organisation, a mailbox hosted on-premises is only a *mail user* for
 
 Done by hand, giving each user a cloud mailbox means changing the source of authority of every identity, licensing it in the right order, recreating the shared mailboxes with their permissions — which can no longer be read on-premises — and, months later, undoing all of it **without deleting the mails received in the cloud**. This tool collects what it needs before the disaster, then does the conversion and the rollback in the order proven against a real tenant, verified at each step and journaled.
 
-**Author:** Nicolas Fabert · **Version:** 2.4.0, 2026-12-12 ([changelog](CHANGELOG.md)).
+**Author:** Nicolas Fabert · **Version:** 2.4.1, 2026-12-14 ([changelog](CHANGELOG.md)).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="package/docs/images/readme-principles-dark.png">

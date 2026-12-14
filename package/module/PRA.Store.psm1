@@ -16,7 +16,7 @@
 
 .NOTES
     Author  : Nicolas Fabert
-    Version : 2.4.0
+    Version : 2.4.1
 #>
 #Requires -Version 7.6
 Set-StrictMode -Version Latest

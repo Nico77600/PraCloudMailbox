@@ -24,7 +24,7 @@
 
 .NOTES
     Author  : Nicolas Fabert
-    Version : 2.4.0
+    Version : 2.4.1
 #>
 #Requires -Version 7.6
 Set-StrictMode -Version Latest
@@ -1375,7 +1375,7 @@ try {
             $warningList = @($callWarnings); $errorFacts = Get-ErrorFactList $callErrors
             Send-Line @{ Protocol = 1; Type = 'Result'; Token = $token; Id = $id; Count = $total
                 Warnings = @($warningList | Select-Object -First 50 | ForEach-Object { Limit-Text ([string]$_.Message) }); WarningsDropped = [Math]::Max(0, $warningList.Count - 50)
-                Errors = @($errorList | Select-Object -First 50 | ForEach-Object { Get-ErrorFact $_ }); ErrorsDropped = [Math]::Max(0, $errorList.Count - 50) }
+                Errors = @($errorFacts.Facts); ErrorsDropped = [int]$errorFacts.Dropped }
         }
         catch {
             Send-Line @{ Protocol = 1; Type = 'Failure'; Token = $token; Id = $id; Error = (Get-ErrorFact $_) }
@@ -3481,19 +3481,6 @@ function Get-PcmResourceKeys {
     return @($keys | Get-PcmDistinctText)
 }
 
-function Test-PcmRecipientNotFound {
-    param([Parameter(Mandatory)][System.Management.Automation.ErrorRecord]$ErrorRecord)
-    # EXO can serialize the server exception as a generic exception; inspect metadata, never its localized message.
-    if ($ErrorRecord.CategoryInfo.Category -notin @('ObjectNotFound', 'NotSpecified')) { return $false }
-    $exception = $ErrorRecord.Exception
-    while ($exception) {
-        if ($exception.GetType().FullName -ceq 'Microsoft.Exchange.Configuration.Tasks.ManagementObjectNotFoundException') { return $true }
-        $remoteTypeName = Get-PcmValue -Object $exception.Data['RemoteException'] -Name 'TypeName'
-        if ($remoteTypeName -is [string] -and $remoteTypeName -ceq 'Microsoft.Exchange.Configuration.Tasks.ManagementObjectNotFoundException') { return $true }
-        $exception = $exception.InnerException
-    }
-    if ($ErrorRecord.CategoryInfo.Reason -ceq 'ManagementObjectNotFoundException') { return $true }
-    return ([string]$ErrorRecord.FullyQualifiedErrorId -cmatch '(?:^|,)(?:Microsoft\.Exchange\.Configuration\.Tasks\.)?ManagementObjectNotFoundException(?:,|$)|\[FailureCategory=Cmdlet-ManagementObjectNotFoundException\]')
 function Get-PcmAcceptedDomainSet {
     <# The accepted domains of the tenant that Exchange Online reads for an address: Domain (lower case, without a wildcard) and MatchSubDomains (the subdomains of the domain are accepted too). An answer without any domain is an unreadable answer. #>
     [CmdletBinding()]
@@ -3555,6 +3542,19 @@ function Format-PcmResourceDomainRefusal {
     return ('Native {0} {1} is not converted: its addresses use {2} that Exchange Online does not accept: {3}. Exchange Online refuses an address of a domain that is not an accepted domain of the tenant, so the cloud {0} would be created and its configuration would then stop. Nothing was created or changed for it.' -f ([string]$Record.kind).ToLowerInvariant(), [string]$Record.primary_smtp_address, $(if (@($Problem | Select-Object -ExpandProperty Domain -Unique).Count -eq 1) { 'a domain' } else { 'domains' }), ($parts -join '; '))
 }
 
+function Test-PcmRecipientNotFound {
+    param([Parameter(Mandatory)][System.Management.Automation.ErrorRecord]$ErrorRecord)
+    # EXO can serialize the server exception as a generic exception; inspect metadata, never its localized message.
+    if ($ErrorRecord.CategoryInfo.Category -notin @('ObjectNotFound', 'NotSpecified')) { return $false }
+    $exception = $ErrorRecord.Exception
+    while ($exception) {
+        if ($exception.GetType().FullName -ceq 'Microsoft.Exchange.Configuration.Tasks.ManagementObjectNotFoundException') { return $true }
+        $remoteTypeName = Get-PcmValue -Object $exception.Data['RemoteException'] -Name 'TypeName'
+        if ($remoteTypeName -is [string] -and $remoteTypeName -ceq 'Microsoft.Exchange.Configuration.Tasks.ManagementObjectNotFoundException') { return $true }
+        $exception = $exception.InnerException
+    }
+    if ($ErrorRecord.CategoryInfo.Reason -ceq 'ManagementObjectNotFoundException') { return $true }
+    return ([string]$ErrorRecord.FullyQualifiedErrorId -cmatch '(?:^|,)(?:Microsoft\.Exchange\.Configuration\.Tasks\.)?ManagementObjectNotFoundException(?:,|$)|\[FailureCategory=Cmdlet-ManagementObjectNotFoundException\]')
 }
 
 function Test-PcmRecipientAmbiguous {
@@ -5439,6 +5439,7 @@ Export-ModuleMember -Function Get-PcmRunningPipeline, Get-PcmCallTimeout, Get-Pc
     Test-PcmSharedGrant, Test-PcmBatchExpectation, Get-PcmDelegatedScope, Test-PcmNonInteractiveProcess, Test-PcmGroupReadRole, Get-PcmAdminRole, Get-PcmRoleNeed, Test-PcmAdminRole, Find-PcmEntraGroup, Get-PcmEntraGroupMember, Get-PcmExoCommandName,
     Test-PcmNativeResource, Get-PcmResourceIntent, Get-PcmResourceProtectionMode, Assert-PcmUnprotectedResource, Assert-PcmResourceOrganizationUnheld, Test-PcmUnprotectedResourceDeleted, Get-PcmUnprotectedRecoverCollisions, Get-PcmUnprotectedDeletionProgress, Assert-PcmUnprotectedDeletionRepeatable, Get-PcmResourceAddresses, Get-PcmResourceInventory, Get-PcmResourceCollisions,
     Get-PcmOwnedResource, Read-PcmResourceSettings, Test-PcmResourceConfigurationReadiness, Get-PcmResourceGroup, Test-PcmResourceLicence, Set-PcmResourceProvisioningDisabled, Set-PcmResourceConfiguration, Enable-PcmResourceBooking, Set-PcmResourceRoomListMembership, Get-PcmResourceRoute,
+    Get-PcmAcceptedDomainSet, Test-PcmDomainAccepted, Get-PcmResourceUnacceptedAddress, Format-PcmResourceDomainRefusal,
     Get-PcmResourceKeys, Get-PcmCloudLegacyDn, ConvertTo-PcmRoomListRecord, Get-PcmResourceCloudRoomList, Test-PcmRoomListCreationReadiness, Set-PcmRoomListConfiguration,
     Get-PcmMailboxPlanId, Get-PcmFreeUnit, Get-PcmSkuSpelling, Get-PcmSharedUnitCount, Test-PcmTenantReadiness, Get-PcmCloudState, Get-PcmReadiness, Get-PcmTrusteeFinding,
     Get-PcmCloudStateSet, Get-PcmExoStateSet, Get-PcmSyncBehaviorSet, Invoke-PcmGraphBatch, Get-PcmGraphUserSet, Test-PcmEntraGuid, Get-PcmAnchorUserSet, Get-PcmAnchorFinding, ConvertFrom-PcmMailboxLocation, Test-PcmNetworkFailure,
@@ -5452,7 +5453,6 @@ Export-ModuleMember -Function Get-PcmRunningPipeline, Get-PcmCallTimeout, Get-Pc
 # BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
 # KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCDD1MefhnSNpKTO
 # F196S14ZQbOP5vqr+rAn74dPloSfsaCCDW8wggZyMIIEWqADAgECAghkM1HTxzif
-    Get-PcmAcceptedDomainSet, Test-PcmDomainAccepted, Get-PcmResourceUnacceptedAddress, Format-PcmResourceDomainRefusal,
 # CDANBgkqhkiG9w0BAQsFADB8MQswCQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMx
 # EDAOBgNVBAcMB0hvdXN0b24xGDAWBgNVBAoMD1NTTCBDb3Jwb3JhdGlvbjExMC8G
 # A1UEAwwoU1NMLmNvbSBSb290IENlcnRpZmljYXRpb24gQXV0aG9yaXR5IFJTQTAe
