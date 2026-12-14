@@ -24,7 +24,7 @@
 </p>
 
 > [!TIP]
-> **Download the latest release.** Open the [latest release](https://github.com/Nico77600/PraCloudMailbox/releases/latest) and download **`PraCloudMailbox-2.4.0.zip`** and **`PraCloudMailbox-2.4.0.zip.sha256`** under *Assets*. That ZIP is the owner-signed tool, with the HTML guides and bundled SQLite. Do not use the **Source code** archives or the green **Code** button: they are a copy of the repository, not the release package.
+> **Download the latest release.** Open the [latest release](https://github.com/Nico77600/PraCloudMailbox/releases/latest) and download **`PraCloudMailbox-2.4.1.zip`** and **`PraCloudMailbox-2.4.1.zip.sha256`** under *Assets*. That ZIP is the owner-signed tool, with the HTML guides and bundled SQLite. Do not use the **Source code** archives or the green **Code** button: they are a copy of the repository, not the release package.
 
 > [!CAUTION]
 > The on-premises mailbox contents are **not migrated**. User and shared-mailbox cloud data is protected during Recover (eDiscovery case hold and inactive mailbox). New opt-in native resources follow a separate **destructive** lifecycle: no hold, no inactive copy, and cloud-created bookings/messages are **not preserved or merged** — export/reconcile them before Recover.
@@ -48,12 +48,12 @@
 The **console** is the normal way to use the tool. Set it up once (**1 to 4**), then follow its pages: one path for everyone, split between the two computers. The console detects the job of the computer it runs on (**Collect**, **Cloud actions**, or **Everything**). **Always try one mailbox first.** The [user guide](package/docs/PraCloudMailbox-UserGuide.md) shows each step with a picture, in the console and on the command line.
 
 ```powershell
-# 1 · Download PraCloudMailbox-2.4.0.zip and .sha256 from the latest release (under Assets, not Source code), verify and extract to C:\PRA\PraCloudMailbox
-(Get-FileHash .\PraCloudMailbox-2.4.0.zip -Algorithm SHA256).Hash
-Get-Content .\PraCloudMailbox-2.4.0.zip.sha256
+# 1 · Download PraCloudMailbox-2.4.1.zip and .sha256 from the latest release (under Assets, not Source code), verify and extract to C:\PRA\PraCloudMailbox
+(Get-FileHash .\PraCloudMailbox-2.4.1.zip -Algorithm SHA256).Hash
+Get-Content .\PraCloudMailbox-2.4.1.zip.sha256
 Get-ChildItem C:\PRA\PraCloudMailbox -Recurse -File -Force | Unblock-File
 Get-AuthenticodeSignature C:\PRA\PraCloudMailbox\module\Test-PackageIntegrity.ps1 | Format-List Status, SignerCertificate
-gh attestation verify PraCloudMailbox-2.4.0.zip --repo Nico77600/PraCloudMailbox
+gh attestation verify PraCloudMailbox-2.4.1.zip --repo Nico77600/PraCloudMailbox
 
 # 2 · On the cloud admin server (PowerShell 7.6 as administrator): install the two cloud modules
 Install-Module Microsoft.Graph.Authentication -MinimumVersion 2.41.1 -Scope AllUsers -Force
@@ -145,7 +145,7 @@ In a hybrid organisation, a mailbox hosted on-premises is only a *mail user* for
 
 Done by hand, giving each user a cloud mailbox means changing the source of authority of every identity, licensing it in the right order, recreating the shared mailboxes with their permissions — which can no longer be read on-premises — and, months later, undoing all of it **without deleting the mails received in the cloud**. This tool collects what it needs before the disaster, then does the conversion and the rollback in the order proven against a real tenant, verified at each step and journaled.
 
-**Author:** Nicolas Fabert · **Version:** 2.4.0, 2026-12-12 ([changelog](CHANGELOG.md)).
+**Author:** Nicolas Fabert · **Version:** 2.4.1, 2026-12-14 ([changelog](CHANGELOG.md)).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="package/docs/images/readme-principles-dark.png">
@@ -277,9 +277,10 @@ The full path, with the commands, is in [Get started](#get-started). In short:
 
 ## Upgrading
 
-- **From 2.3.0:** replace the whole package folder with 2.4.0; keep your `config\` file and `data\`, `logs\` and `reports\` folders unchanged. Nothing is imposed: the two new settings, `Exo.UseSubprocess` and `Exo.ChildStart`, are optional, and a configuration without them behaves as in 2.3.0. Only a cloud admin server under the `AllSigned` execution policy needs `Exo.UseSubprocess = $true`.
-- **From 2.2.2:** replace the whole package folder with 2.4.0; keep your `config\` file and `data\`, `logs\` and `reports\` folders unchanged. Snapshots, journals and backups of 2.2.2 and of older versions are read as before, and nothing is imposed: the two new settings, `Exo.DisableWAM` and `Security.AcceptedModuleFileHashes`, are optional, and a configuration without them behaves as in 2.2.2. Each run now spends a few seconds checking the Microsoft modules before it imports them. Add the new keys to a configuration shared with other hosts only after every host runs 2.4.0: an older version refuses a key it does not know.
-- **From 2.2.0 or 2.2.1:** replace the whole package folder with 2.4.0, keep the same folders, and read the note of 2.2.2 below.
+- **From 2.4.0:** replace the whole package folder with 2.4.1; keep your `config\` file and `data\`, `logs\` and `reports\` folders unchanged. No setting is added or changed.
+- **From 2.3.0:** replace the whole package folder with 2.4.1; keep your `config\` file and `data\`, `logs\` and `reports\` folders unchanged. Nothing is imposed: the two settings of 2.4.0, `Exo.UseSubprocess` and `Exo.ChildStart`, are optional, and a configuration without them behaves as in 2.3.0. Only a cloud admin server under the `AllSigned` execution policy needs `Exo.UseSubprocess = $true`.
+- **From 2.2.2:** replace the whole package folder with 2.4.1; keep your `config\` file and `data\`, `logs\` and `reports\` folders unchanged. Snapshots, journals and backups of 2.2.2 and of older versions are read as before, and nothing is imposed: the settings of 2.3.0, `Exo.DisableWAM` and `Security.AcceptedModuleFileHashes`, and those of 2.4.0, `Exo.UseSubprocess` and `Exo.ChildStart`, are optional, and a configuration without them behaves as in 2.2.2. Each run now spends a few seconds checking the Microsoft modules before it imports them. Add the new keys to a configuration shared with other hosts only after every host runs 2.4.1: an older version refuses a key it does not know.
+- **From 2.2.0 or 2.2.1:** replace the whole package folder with 2.4.1, keep the same folders, and read the note of 2.2.2 below.
 - **Built-in accounts (2.2.2):** `Collect.ExcludeBuiltInBySid` is now on by default: a new snapshot no longer contains the built-in privileged trustees (Administrator, Domain Admins and the like, recognised by SID in any Windows language). Snapshots written earlier are read unchanged; set the key to `$false` to keep them. A configuration copied from 2.2.1 still says `ExcludeBuiltInBySid = $false`: set it to `$true`.
 - **From 2.1.1:** upgrade the **cloud admin server first**, then the Collect host. Upgrade PowerShell to **7.6 LTS** on every host and re-register the scheduled Collect task (`-Action Schedule -Mode Apply`) if it still points to a 7.5 `pwsh.exe`. Existing schema 3 snapshots and journals stay compatible; add new 2.2.x configuration keys only after every host runs 2.2.x.
 - **From 1.x:** recreate the scheduled task of Collect with `pwsh.exe` 7.6 (not `powershell.exe`), set `Exchange.Server` and remove `Exchange.ConnectionMode`. Snapshots written before 2.0.0 have no `.sha256` file, so Convert or Recover in Apply mode stops until you run a Collect (or add `-AcceptUnverifiedSnapshot`).

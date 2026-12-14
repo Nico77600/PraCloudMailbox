@@ -24,7 +24,7 @@
 
 .NOTES
     Author  : Nicolas Fabert
-    Version : 2.4.0
+    Version : 2.4.1
 #>
 #Requires -Version 7.6
 Set-StrictMode -Version Latest
@@ -205,7 +205,7 @@ $script:MinExoVersion = '3.10.1'
 # are untouched (every call keeps -ErrorAction and its try/catch).
 $script:PcmModuleWarnings = [System.Collections.ArrayList]::new()
 $script:QuietModuleCommands = @('Connect-MgGraph', 'Disconnect-MgGraph', 'Invoke-MgGraphRequest', 'Connect-ExchangeOnline', 'Disconnect-ExchangeOnline', 'Connect-IPPSSession',
-    'Get-Recipient', 'Get-MailUser', 'Get-Mailbox', 'Get-MailboxLocation', 'Get-User', 'Get-OrganizationConfig', 'Set-MailUser', 'Set-Mailbox',
+    'Get-Recipient', 'Get-MailUser', 'Get-Mailbox', 'Get-MailboxLocation', 'Get-User', 'Get-OrganizationConfig', 'Get-AcceptedDomain', 'Set-MailUser', 'Set-Mailbox',
     'Add-MailboxPermission', 'Get-MailboxPermission', 'Add-RecipientPermission', 'Get-RecipientPermission',
     'New-Mailbox', 'Set-CalendarProcessing', 'Get-CalendarProcessing', 'Set-MailboxCalendarConfiguration', 'Get-MailboxCalendarConfiguration',
     'New-MailContact', 'Set-MailContact', 'Get-MailContact', 'Get-ResourceConfig', 'Set-User', 'Remove-MailContact', 'Remove-Mailbox',
@@ -1097,6 +1097,7 @@ function Get-PcmExoProjection {
         'Get-Mailbox' { $names = $identity + $holds + $custom + $script:ResourceDeliveryFields + @('IsInactiveMailbox', 'HiddenFromAddressListsEnabled', 'ResourceCapacity', 'ResourceCustom', 'GrantSendOnBehalfTo'); $required = @('ExchangeGuid') }
         'Get-MailboxLocation' { $names = @('MailboxLocationType', 'MailboxGuid'); $required = $names }
         'Get-OrganizationConfig' { $names = @('InPlaceHolds') }
+        'Get-AcceptedDomain' { $names = @('DomainName', 'MatchSubDomains'); $required = @('DomainName') }
         'Get-MailboxPermission' { $names = @('Identity', 'User', 'AccessRights', 'Deny', 'IsInherited') }
         'Get-RecipientPermission' { $names = @('Identity', 'Trustee', 'AccessRights') }
         'Get-MailContact' { $names = $identity + $custom + @('ExternalEmailAddress', 'HiddenFromAddressListsEnabled') }
@@ -1178,6 +1179,19 @@ function Get-ErrorFact {
     }
     return @{ Message = (Limit-Text ([string]$ErrorRecord.Exception.Message) 8000); ErrorId = (Limit-Text ([string]$ErrorRecord.FullyQualifiedErrorId) 1000); Category = [string]$ErrorRecord.CategoryInfo.Category; Reason = [string]$ErrorRecord.CategoryInfo.Reason
         Chain = $chain; Security = [bool](Test-PcmExoSecurityError $ErrorRecord); Detail = (Limit-Text ([string](Get-PcmExoErrorDetail $ErrorRecord)) 1000) }
+}
+function Get-ErrorFactList {
+    param($List, [int]$Limit = 50)
+    $items = @(@($List) | Where-Object { $null -ne $_ })
+    $records = @($items | Where-Object { $_ -is [Management.Automation.ErrorRecord] })
+    $distinct = @(foreach ($item in $items) {
+        if ($item -isnot [Management.Automation.ErrorRecord] -and $item -is [Management.Automation.IContainsErrorRecord]) {
+            $inner = $item.ErrorRecord
+            if ($null -ne $inner -and @($records | Where-Object { [object]::ReferenceEquals($_, $inner) -or ([string]$_.FullyQualifiedErrorId -eq [string]$inner.FullyQualifiedErrorId -and [string]$_.Exception.Message -eq [string]$inner.Exception.Message) }).Count) { continue }
+        }
+        $item
+    })
+    return @{ Facts = @($distinct | Select-Object -First $Limit | ForEach-Object { Get-ErrorFact $_ }); Dropped = [Math]::Max(0, $distinct.Count - $Limit) }
 }
 function ConvertTo-Plain {
     param($Value, [int]$Depth = 0)
@@ -1358,10 +1372,10 @@ try {
                 }
                 & $flush
             }
-            $warningList = @($callWarnings); $errorList = @($callErrors)
+            $warningList = @($callWarnings); $errorFacts = Get-ErrorFactList $callErrors
             Send-Line @{ Protocol = 1; Type = 'Result'; Token = $token; Id = $id; Count = $total
                 Warnings = @($warningList | Select-Object -First 50 | ForEach-Object { Limit-Text ([string]$_.Message) }); WarningsDropped = [Math]::Max(0, $warningList.Count - 50)
-                Errors = @($errorList | Select-Object -First 50 | ForEach-Object { Get-ErrorFact $_ }); ErrorsDropped = [Math]::Max(0, $errorList.Count - 50) }
+                Errors = @($errorFacts.Facts); ErrorsDropped = [int]$errorFacts.Dropped }
         }
         catch {
             Send-Line @{ Protocol = 1; Type = 'Failure'; Token = $token; Id = $id; Error = (Get-ErrorFact $_) }
@@ -1534,7 +1548,7 @@ function Close-PcmExoChildAttempt {
     $process = $Session.Process
     if ($null -ne $process) {
         try {
-            if (-not $process.HasExited) { if (-not $process.WaitForExit($WaitMilliseconds)) { $process.Kill($true); $process.WaitForExit() } }
+            if (-not $process.HasExited) { if (-not $process.WaitForExit($WaitMilliseconds)) { $process.Kill($true); $process.WaitForExit(); $Session.EndedByTool = $true } }
             $Session.ExitCode = [int]$process.ExitCode
         } catch { $null = $_ }
         try { $text = (@($(if ($null -ne $Session.Err -and $Session.Err.Wait(2000)) { [string]$Session.Err.Result }), $(if ($null -ne $Session.Out -and $Session.Out.Wait(2000)) { [string]$Session.Out.Result })) | Where-Object { $_ }) -join ' ' } catch { $text = '' }
@@ -1550,7 +1564,7 @@ function Start-PcmExoChildAttempt {
     [CmdletBinding()]
     param([Parameter(Mandatory)]$Session, [Parameter(Mandatory)][ValidateSet('Stdin', 'File')][string]$Mode, [Parameter(Mandatory)]$Module)
     $answer = [pscustomobject]@{ Ok = $false; Started = $false; PolicyRefused = $false; Detail = ''; TimedOut = $false; Text = ''; Failure = ''; Hostile = $false }
-    $Session.Mode = $Mode
+    $Session.Mode = $Mode; $Session.EndedByTool = $false
     $Session.Token = ([Security.Cryptography.RandomNumberGenerator]::GetBytes(32) | ForEach-Object { $_.ToString('x2', [Globalization.CultureInfo]::InvariantCulture) }) -join ''
     $pipeName = 'pcmexo_' + [guid]::NewGuid().ToString('N')
     $Session.Pipe = New-PcmExoPipe -Name $pipeName
@@ -1722,7 +1736,7 @@ function Start-PcmExoChild {
         $Context['ExoPolicyStartSaid'] = $true
         Write-PcmItem -Context $Context -Status Warn -Text ('The execution policy is AllSigned (scope {0}): ExchangeOnlineManagement writes an unsigned temporary module that this policy refuses, so the Exchange Online child process starts with -ExecutionPolicy Bypass for that process only. The tool first checked that the files of ExchangeOnlineManagement {1} ({2}) have a valid Microsoft signature, and the child checks them again and imports that module by its path.' -f [string]$policy.Source, [string]$Module.Version, [string]$Module.ManifestPath)
     }
-    $session = @{ Mode = ''; Token = ''; Pipe = $null; Reader = $null; Writer = $null; Process = $null; Out = $null; Err = $null; ExitCode = 0; Hello = $null
+    $session = @{ Mode = ''; Token = ''; Pipe = $null; Reader = $null; Writer = $null; Process = $null; Out = $null; Err = $null; ExitCode = 0; EndedByTool = $false; Hello = $null
         Connected = $false; Broken = $false; NextId = 0; Installed = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase); Replaced = @{}
         Interactive = $interactive; Policy = $policy; Context = $Context; Module = $Module }
     $script:ExoChild = $session
@@ -1744,7 +1758,7 @@ function Start-PcmExoChild {
             if ($answer.PolicyRefused -and (Test-PcmExoPolicyRefusal -Policy $policy -Detail $answer.Detail)) { throw (Get-PcmExoPolicyRefusal -Context $Context -Policy $policy -Mode ([string]$session.Mode) -Detail $answer.Detail) }
             if ($answer.Hostile) { throw 'The Exchange Online child process could not start: the process that connected to the pipe is not the child process that was started. No sign-in was made.' }
             if ($answer.TimedOut) { throw ('The Exchange Online child process did not answer within {0} seconds. No sign-in was made.' -f $script:ExoChildStartSeconds) }
-            $why = if ($answer.Failure) { $answer.Failure } else { 'it ended before it answered, exit code {0}' -f [int]$session.ExitCode }
+            $why = if ($answer.Failure) { $answer.Failure } else { 'it ended before it answered, exit code {0}{1}' -f [int]$session.ExitCode, $(if ($session.EndedByTool) { ' (ended by the tool)' } else { '' }) }
             throw ('The Exchange Online child process could not start ({0}){1}. No sign-in was made.' -f $why, $(if ($answer.Text) { ': ' + $answer.Text } else { '' }))
         }
         Install-PcmExoProxy -Session $session -Meta @(Get-PcmExoItem $session.Hello 'Commands')
@@ -2118,7 +2132,7 @@ function Get-PcmExoCommandName {
         'Add-MailboxPermission','Get-MailboxPermission','Add-RecipientPermission','Get-RecipientPermission')
     if ([bool](Get-PcmValue $Context 'NativeResourceScope' (Test-PcmSameText ([string](Get-PcmValue $Context.Config.Scope 'ResourceMode' 'SynchronizedShared')) 'CloudResource'))) {
         $commands += @('New-Mailbox','Set-CalendarProcessing','Get-CalendarProcessing','Set-MailboxCalendarConfiguration','Get-MailboxCalendarConfiguration',
-            'New-MailContact','Set-MailContact','Get-MailContact','Get-ResourceConfig','Set-User',
+            'Get-AcceptedDomain','New-MailContact','Set-MailContact','Get-MailContact','Get-ResourceConfig','Set-User',
             'Get-DistributionGroup','Get-DistributionGroupMember','Add-DistributionGroupMember','New-DistributionGroup','Set-DistributionGroup')
     }
     return $commands
@@ -3465,6 +3479,67 @@ function Get-PcmResourceKeys {
     if (-not $alias) { $alias = ([string]$Record.primary_smtp_address -split '@')[0] }
     $keys += ('alias:' + $alias.ToLowerInvariant())
     return @($keys | Get-PcmDistinctText)
+}
+
+function Get-PcmAcceptedDomainSet {
+    <# The accepted domains of the tenant that Exchange Online reads for an address: Domain (lower case, without a wildcard) and MatchSubDomains (the subdomains of the domain are accepted too). An answer without any domain is an unreadable answer. #>
+    [CmdletBinding()]
+    param()
+    $set = [System.Collections.Generic.List[object]]::new()
+    foreach ($item in @(Get-AcceptedDomain -ResultSize Unlimited -ErrorAction Stop)) {
+        $domain = ([string](Get-PcmValue $item 'DomainName' '')).Trim().TrimEnd('.').ToLowerInvariant()
+        $flag = Get-PcmValue $item 'MatchSubDomains' $false
+        $subdomains = if ($flag -is [string]) { $flag -ieq 'true' } else { [bool]$flag }
+        if ($domain.StartsWith('*.')) { $domain = $domain.Substring(2); $subdomains = $true }
+        if ($domain) { $set.Add([pscustomobject]@{ Domain = $domain; MatchSubDomains = $subdomains }) }
+    }
+    if (-not $set.Count) { throw 'Get-AcceptedDomain returned no accepted domain.' }
+    return $set.ToArray()
+}
+
+function Test-PcmDomainAccepted {
+    <# True when an accepted domain is the domain, or covers it as a subdomain (MatchSubDomains). The letter case is ignored. #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Domain, [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$AcceptedDomain)
+    $wanted = $Domain.Trim().TrimEnd('.').ToLowerInvariant()
+    foreach ($accepted in $AcceptedDomain) {
+        $name = ([string]$accepted.Domain).ToLowerInvariant()
+        if ($wanted -eq $name) { return $true }
+        if ([bool]$accepted.MatchSubDomains -and $wanted.EndsWith('.' + $name, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+    }
+    return $false
+}
+
+function Get-PcmResourceUnacceptedAddress {
+    <# The SMTP addresses of a native resource, and of the room lists that it joins, whose domain the tenant does not accept: Owner, Address and Domain. The tool sets each of them as it is collected, none is dropped or rewritten. #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][object]$Record, [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$AcceptedDomain)
+    $owners = [System.Collections.Generic.List[object]]::new()
+    $owners.Add([pscustomobject]@{ Name = ('{0} ({1})' -f [string]$Record.primary_smtp_address, ([string]$Record.kind).ToLowerInvariant()); Addresses = @(Get-PcmResourceAddresses $Record) })
+    foreach ($list in @((Read-PcmResourceSettings $Record).RoomLists)) {
+        $owners.Add([pscustomobject]@{ Name = ('room list {0}' -f [string]$list.PrimarySmtpAddress); Addresses = @(Get-PcmResourceAddresses (ConvertTo-PcmRoomListRecord $list)) })
+    }
+    foreach ($owner in $owners) {
+        foreach ($address in $owner.Addresses) {
+            if ($address -match '^smtp:(?<local>[^@\s]+)@(?<domain>[^@\s]+)$') {
+                $domain = $Matches['domain'].TrimEnd('.').ToLowerInvariant()
+                if (-not (Test-PcmDomainAccepted -Domain $domain -AcceptedDomain $AcceptedDomain)) { [pscustomobject]@{ Owner = $owner.Name; Address = ('{0}@{1}' -f $Matches['local'], $Matches['domain']); Domain = $domain } }
+            }
+        }
+    }
+}
+
+function Format-PcmResourceDomainRefusal {
+    <# The refusal of a native resource whose addresses use a domain that the tenant does not accept. #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][object]$Record, [Parameter(Mandatory)][object[]]$Problem)
+    $parts = foreach ($group in @($Problem | Group-Object Domain)) {
+        $addresses = @($group.Group | ForEach-Object { $_.Address } | Get-PcmDistinctText)
+        $shown = ($addresses | Select-Object -First 3) -join ', '
+        if ($addresses.Count -gt 3) { $shown += (' and {0} more' -f ($addresses.Count - 3)) }
+        '{0} ({1})' -f $group.Name, $shown
+    }
+    return ('Native {0} {1} is not converted: its addresses use {2} that Exchange Online does not accept: {3}. Exchange Online refuses an address of a domain that is not an accepted domain of the tenant, so the cloud {0} would be created and its configuration would then stop. Nothing was created or changed for it.' -f ([string]$Record.kind).ToLowerInvariant(), [string]$Record.primary_smtp_address, $(if (@($Problem | Select-Object -ExpandProperty Domain -Unique).Count -eq 1) { 'a domain' } else { 'domains' }), ($parts -join '; '))
 }
 
 function Test-PcmRecipientNotFound {
@@ -5364,6 +5439,7 @@ Export-ModuleMember -Function Get-PcmRunningPipeline, Get-PcmCallTimeout, Get-Pc
     Test-PcmSharedGrant, Test-PcmBatchExpectation, Get-PcmDelegatedScope, Test-PcmNonInteractiveProcess, Test-PcmGroupReadRole, Get-PcmAdminRole, Get-PcmRoleNeed, Test-PcmAdminRole, Find-PcmEntraGroup, Get-PcmEntraGroupMember, Get-PcmExoCommandName,
     Test-PcmNativeResource, Get-PcmResourceIntent, Get-PcmResourceProtectionMode, Assert-PcmUnprotectedResource, Assert-PcmResourceOrganizationUnheld, Test-PcmUnprotectedResourceDeleted, Get-PcmUnprotectedRecoverCollisions, Get-PcmUnprotectedDeletionProgress, Assert-PcmUnprotectedDeletionRepeatable, Get-PcmResourceAddresses, Get-PcmResourceInventory, Get-PcmResourceCollisions,
     Get-PcmOwnedResource, Read-PcmResourceSettings, Test-PcmResourceConfigurationReadiness, Get-PcmResourceGroup, Test-PcmResourceLicence, Set-PcmResourceProvisioningDisabled, Set-PcmResourceConfiguration, Enable-PcmResourceBooking, Set-PcmResourceRoomListMembership, Get-PcmResourceRoute,
+    Get-PcmAcceptedDomainSet, Test-PcmDomainAccepted, Get-PcmResourceUnacceptedAddress, Format-PcmResourceDomainRefusal,
     Get-PcmResourceKeys, Get-PcmCloudLegacyDn, ConvertTo-PcmRoomListRecord, Get-PcmResourceCloudRoomList, Test-PcmRoomListCreationReadiness, Set-PcmRoomListConfiguration,
     Get-PcmMailboxPlanId, Get-PcmFreeUnit, Get-PcmSkuSpelling, Get-PcmSharedUnitCount, Test-PcmTenantReadiness, Get-PcmCloudState, Get-PcmReadiness, Get-PcmTrusteeFinding,
     Get-PcmCloudStateSet, Get-PcmExoStateSet, Get-PcmSyncBehaviorSet, Invoke-PcmGraphBatch, Get-PcmGraphUserSet, Test-PcmEntraGuid, Get-PcmAnchorUserSet, Get-PcmAnchorFinding, ConvertFrom-PcmMailboxLocation, Test-PcmNetworkFailure,
@@ -5375,8 +5451,8 @@ Export-ModuleMember -Function Get-PcmRunningPipeline, Get-PcmCallTimeout, Get-Pc
 # SIG # Begin signature block
 # MIImKQYJKoZIhvcNAQcCoIImGjCCJhYCAQExDzANBglghkgBZQMEAgEFADB5Bgor
 # BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
-# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCDD1MefhnSNpKTO
-# F196S14ZQbOP5vqr+rAn74dPloSfsaCCDW8wggZyMIIEWqADAgECAghkM1HTxzif
+# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCC3RSx5E+CpeR/c
+# eohEfLtqSTy2gm4uEC1x+7e+slLviqCCDW8wggZyMIIEWqADAgECAghkM1HTxzif
 # CDANBgkqhkiG9w0BAQsFADB8MQswCQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMx
 # EDAOBgNVBAcMB0hvdXN0b24xGDAWBgNVBAoMD1NTTCBDb3Jwb3JhdGlvbjExMC8G
 # A1UEAwwoU1NMLmNvbSBSb290IENlcnRpZmljYXRpb24gQXV0aG9yaXR5IFJTQTAe
@@ -5453,23 +5529,23 @@ Export-ModuleMember -Function Get-PcmRunningPipeline, Get-PcmCallTimeout, Get-Pc
 # A1UEAwwrU1NMLmNvbSBDb2RlIFNpZ25pbmcgSW50ZXJtZWRpYXRlIENBIFJTQSBS
 # MQIQBof4ljXihJpmCqqt2mhAWzANBglghkgBZQMEAgEFAKCBhDAYBgorBgEEAYI3
 # AgEMMQowCKACgAChAoAAMBkGCSqGSIb3DQEJAzEMBgorBgEEAYI3AgEEMBwGCisG
-# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCDiwuNrAFfn
-# 2o5NHxyUszgXcSgvUxxbcxmDPbE+4klRBjANBgkqhkiG9w0BAQEFAASCAgCpjhQ0
-# GMnJlRyf0KY4/7qtQSFA8BEOfA9KiDI4A/2IBa0kTWmV3g/HCvEpASml0x+hud6K
-# OdFGGbysX56N4DWNFTQE83FVRn8yyiTcWFnrYoOjPsV4sTNr7QhgcFPDMI2wcIw1
-# m9siWSdzamPucQTb27U/StL8KMxtwvDskhU6fGa95cbdjMQLi4DSOZxVYd7yL5XI
-# Wqr8fFtoTpamxHyJ55EAM2Ep3CFOPcUuyuB36CUqr2RfonMSgHZNSGlhdbyoey36
-# 6MyttVDyky5/H7dXheYN4iwYgABM6/8pi+mdIyAOlKEwMzJX3vILPLak0ek2sSSj
-# bcbwHoTLY3WgijPrXZFsxeK8Kk5DShIYg0/ycFW78sx8LX+gbcgMUScOXwUY+LKO
-# dDYfU3A0BGIXSaipFbb1XgHTowFrCygLVKQ9AmA3lmzX0RPGjhR2Xe0Q/XeAVnuc
-# Zqsi3wtxhSEzchEaO1txRUbkFcDjsKdHAr+f36pAug6Dsp83X9cqFmAbk1VfexJK
-# aQKFz/bwrvVVNw8dmtw5UlL/SoxRyj40jzjo4gy3f957vDwmzxx5X39yMrFCHXtd
-# vQsbfWbaC7nMVwxzGgJjs/yfvQmaq8xUOuv3NcVWrRZ0svT4gAhlhwynldvwB8CP
-# xzf0rq1zgksWr60vgeYOo85CpN429t1OA8ZqAaGCFM0wghTJBgorBgEEAYI3AwMB
+# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCBeJTFGnLeE
+# 7NbV0Vumq5DYdTkrNl9ix3UH6ayG5uBXQTANBgkqhkiG9w0BAQEFAASCAgB8LR6s
+# JkX+TsbSVweI3J/w6zQBM69Y7DdoKHSnCKk2ELD8gx7D1yrSwOp30IgHl3WxO+Xf
+# jMTajA0448EFA7XpYa53nmQzD0X2XGTL18lpJfzY+XES5yJViEpqHtdVUyI71yYT
+# 0/XsYN2dSvEzy2qbOEZg7AcfzCO6iuX/zHJDt/RpcuCvq5BjpFu4PMKqALerRASZ
+# KgbxLXDiikkQyAx0fUaWOEaKOnhwup5pVltioilUEHxGgDw6YEYQf5KyqZMH+CCL
+# oBVq7kb3PjSr5d1rjeDkvNUgGLvQMIHXafCAlhw1tiJ2uGF6Rwi2ruOq0/ehyoPg
+# K51mrDpjmnh932wk+8v7eJ/7hg2woGacnyXSfVG1MsnEEs9jolq07qGs/q5RaJFH
+# B5UcG5uqmixymZm1SOLtjKvRyPXQjDUrkswF0vdieywdnuFRna9YIrX5auuHv/Zv
+# ePCE5ONw/Ay5CxUyFrIDrNzOV6vL/oREtNjCtOhwr+ocg60k2qEAg9qu18PcE3k2
+# 1mMDgIpMLHKeEARle7X/Jta/XmIdITAJo66JSruwvIYOsInVK2RoVKqWU7yrEHm4
+# GrjOYn4VFBOQbek7ASd3SPXBFpvJdZybmwfN1bOC4b0311Un+tTFbhREtP6kOHWb
+# tYW6zW/VGuzH84lmBb+eKEfG4xCs0pU2YzhyZKGCFM0wghTJBgorBgEEAYI3AwMB
 # MYIUuTCCFLUGCSqGSIb3DQEHAqCCFKYwghSiAgEDMQ0wCwYJYIZIAWUDBAIBMIGJ
 # BgsqhkiG9w0BCRABBKB6BHgwdgIBAQYMKwYBBAGCqTABAwYBMDEwDQYJYIZIAWUD
-# BAIBBQAEIPpvKOki73SjUr8V8+ATWMj/yPiZ12GvfnoefsP6UgSbAghr+pVEtzSL
-# hRgPMjAyNjEyMTMxMDA5MDBaMAMCAQECEAPyXBj0U3xdtlLYGZ5/7vGgghGnMIIE
+# BAIBBQAEIGQ1LiPCI5g/NuY1R+UcSaYPwPOfpSVa5B0G6z3dK02OAggxGzYaRlKZ
+# rxgPMjAyNjEyMTQxNjQ0NDZaMAMCAQECEAscFzHprPz2ZSpUwORxQZigghGnMIIE
 # 8zCCAtugAwIBAgIQVEP4N71a7hgBhHK4XNqO4zANBgkqhkiG9w0BAQsFADByMQsw
 # CQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMxEDAOBgNVBAcMB0hvdXN0b24xETAP
 # BgNVBAoMCFNTTCBDb3JwMS4wLAYDVQQDDCVTU0wuY29tIFRpbWVzdGFtcGluZyBJ
@@ -5568,13 +5644,13 @@ Export-ModuleMember -Function Get-PcmRunningPipeline, Get-PcmCallTimeout, Get-Pc
 # czEQMA4GA1UEBwwHSG91c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMM
 # JVNTTC5jb20gVGltZXN0YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4Y
 # AYRyuFzajuMwCwYJYIZIAWUDBAIBoIIBYDAaBgkqhkiG9w0BCQMxDQYLKoZIhvcN
-# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTIxMzEwMDkwMFowKAYJKoZIhvcNAQk0
-# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEIAKy
-# 5V5ZLq5k1FZtY7p7dyaqPFs+KhQaB8O8rHl2wA93MIHIBgsqhkiG9w0BCRACLzGB
+# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTIxNDE2NDQ0NlowKAYJKoZIhvcNAQk0
+# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEIMoY
+# uVeM05wTZCLEa08stu2rysOyyUfV2gp8hYvHnPSoMIHIBgsqhkiG9w0BCRACLzGB
 # uDCBtTCBsjCBrwQgV0/qF6r6XnxqK5sIyZixc15FCzhzykTmokygkw5j87AwgYow
 # dqR0MHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhhczEQMA4GA1UEBwwHSG91
 # c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMMJVNTTC5jb20gVGltZXN0
 # YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4YAYRyuFzajuMwCgYIKoZI
-# zj0EAwIERjBEAiAnTllwYgtN2cX0guXlcgiKMO1Me1+ZJr2Cv4K5woRcagIgU9j3
-# W2cZ48IGIM9zjpoTwFD9/1N5GuJ0qJLSonkaDHE=
+# zj0EAwIERjBEAiB+LTWsZiJFhuyIUF1J4zG/PmZdyeL8CyHPzKpniUYbUQIgA/5E
+# 53V3OJY9yOU0RnY2NfKQDEwoxTCq8INJLxPZKKA=
 # SIG # End signature block

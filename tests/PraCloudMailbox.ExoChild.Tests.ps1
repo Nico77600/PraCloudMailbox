@@ -683,6 +683,7 @@ Describe 'Release 2.4.0 - the stand-in functions, the plain answers and the erro
         @{ Command = 'Get-User'; Has = @('IsDirSynced', 'Office', 'Notes'); Need = @('ExternalDirectoryObjectId') }
         @{ Command = 'Get-CaseHoldPolicy'; Has = @('ExchangeLocation', 'CaseId', 'Mode'); Need = @('Name', 'Guid') }
         @{ Command = 'Get-ConnectionInformation'; Has = @('ConnectionId', 'TenantID', 'AppId'); Need = @('ConnectionId') }
+        @{ Command = 'Get-AcceptedDomain'; Has = @('DomainName', 'MatchSubDomains'); Need = @('DomainName') }
         @{ Command = 'Set-Mailbox'; Has = $null; Need = $null }
         @{ Command = 'Connect-ExchangeOnline'; Has = $null; Need = $null }) {
         $spec = InModuleScope PRA.Cloud -Parameters @{ Command = $Command } { param($Command) Get-PcmExoProjection -Command $Command -Context @{ Config = @{ Retention = @{ TagAttribute = 'MyTag' } } } }
@@ -1141,6 +1142,77 @@ Describe 'Release 2.4.0 - a real child process serves the Exchange Online comman
         $facts.Contained.Message | Should -BeExactly 'contained text'
         $facts.Text.ErrorId | Should -BeExactly 'ExchangeOnlineChildError'
         $facts.Text.Message | Should -BeExactly 'plain text'
+    }
+    It 'gives each error of a call once, and counts the distinct errors against the limit of the answer, when the list holds a record and the exception that contains it (<Case>)' -ForEach @(
+        @{ Case = 'the exception holds the same record'; Items = 'same'; Facts = 1; Dropped = 0 }
+        @{ Case = 'the exception holds a copy of the record'; Items = 'copy'; Facts = 1; Dropped = 0 }
+        @{ Case = 'the exception holds another error'; Items = 'other'; Facts = 2; Dropped = 0 }
+        @{ Case = 'two records alike, with no exception'; Items = 'alike'; Facts = 2; Dropped = 0 }
+        @{ Case = 'a null among the items'; Items = 'null'; Facts = 1; Dropped = 0 }
+        @{ Case = 'sixty pairs'; Items = 'pairs'; Facts = 50; Dropped = 10 }
+        @{ Case = 'sixty records and sixty exceptions of other errors'; Items = 'mixed'; Facts = 50; Dropped = 70 }) {
+        $outcome = InModuleScope PRA.Cloud -Parameters @{ Kind = $Items } {
+            param($Kind)
+            $ast = [Management.Automation.Language.Parser]::ParseInput((Get-PcmExoChildScript), [ref]$null, [ref]$null)
+            $names = @('Test-PcmExoSecurityError', 'Get-PcmExoErrorDetail', 'Limit-Text', 'Get-ErrorFact', 'Get-ErrorFactList')
+            $definitions = (@($ast.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -in $names }, $true) | ForEach-Object { $_.Extent.Text }) -join "`n")
+            & {
+                Set-StrictMode -Version Latest
+                . ([scriptblock]::Create($definitions))
+                $record = { param($n) [Management.Automation.ErrorRecord]::new([Exception]::new("error $n"), "Id.$n", [Management.Automation.ErrorCategory]::InvalidOperation, $null) }
+                $wrap = { param($inner) [Management.Automation.RuntimeException]::new('wrapper', $null, $inner) }
+                $first = & $record 1
+                $items = switch ($Kind) {
+                    'same' { @($first, (& $wrap $first)) }
+                    'copy' { @($first, (& $wrap (& $record 1))) }
+                    'other' { @($first, (& $wrap (& $record 2))) }
+                    'alike' { @($first, (& $record 1)) }
+                    'null' { @($first, $null, (& $wrap $first)) }
+                    'pairs' { @(foreach ($n in 1..60) { $r = & $record $n; $r; & $wrap $r }) }
+                    'mixed' { @(foreach ($n in 1..60) { & $record $n; & $wrap (& $record ($n + 100)) }) }
+                }
+                $answer = Get-ErrorFactList $items
+                @{ Facts = @($answer.Facts).Count; Dropped = [int]$answer.Dropped; Ids = @($answer.Facts | ForEach-Object { $_.ErrorId }) }
+            }
+        }
+        $outcome.Facts | Should -Be $Facts
+        $outcome.Dropped | Should -Be $Dropped
+        if ($Items -eq 'same') { $outcome.Ids | Should -Be @('Id.1') }
+    }
+    It 'says that the tool ended a child that did not leave, and not a child that left on its own, in the exit code of the message that refuses the start (<Case>)' -ForEach @(
+        @{ Case = 'ended by the tool'; Kill = $true; Code = -1; Expect = 'it ended before it answered, exit code -1 (ended by the tool)' }
+        @{ Case = 'left on its own'; Kill = $false; Code = 9; Expect = 'it ended before it answered, exit code 9' }) {
+        $context = New-ChildContext -Start 'Stdin' -Name 'endedbytool'
+        $global:PcmEnded = @{ Code = $Code; Kill = $Kill }
+        try {
+            $message = InModuleScope PRA.Cloud -Parameters @{ Context = $context; Module = $script:Module } {
+                param($Context, $Module)
+                Mock Get-PcmExecutionPolicyState { [pscustomobject]@{ Effective = 'RemoteSigned'; Source = 'LocalMachine'; Enforced = $false } }
+                Mock Start-PcmExoChildAttempt {
+                    $Session.ExitCode = $global:PcmEnded.Code; $Session.EndedByTool = $global:PcmEnded.Kill
+                    [pscustomobject]@{ Ok = $false; Started = $false; PolicyRefused = $false; Detail = ''; TimedOut = $false; Text = ''; Failure = ''; Hostile = $false }
+                }
+                try { Start-PcmExoChild -Context $Context -Module $Module; '' } catch { $_.Exception.Message }
+            }
+        }
+        finally { Remove-Variable -Name PcmEnded -Scope Global -ErrorAction SilentlyContinue }
+        $message | Should -BeExactly "The Exchange Online child process could not start ($Expect). No sign-in was made."
+    }
+    It 'marks a child process that it had to end, by the process that started it, and not one that left within the time given (<Case>)' -ForEach @(
+        @{ Case = 'a process that stays'; File = 'ping.exe'; Arguments = '-n 30 127.0.0.1'; Wait = 300; Ended = $true }
+        @{ Case = 'a process that leaves'; File = 'cmd.exe'; Arguments = '/c exit 3'; Wait = 5000; Ended = $false }) {
+        $outcome = InModuleScope PRA.Cloud -Parameters @{ File = $File; Arguments = $Arguments; Wait = $Wait } {
+            param($File, $Arguments, $Wait)
+            $info = [Diagnostics.ProcessStartInfo]::new($File, $Arguments)
+            $info.UseShellExecute = $false; $info.CreateNoWindow = $true; $info.RedirectStandardOutput = $true
+            $process = [Diagnostics.Process]::Start($info)
+            $session = @{ Process = $process; Out = $null; Err = $null; Writer = $null; Reader = $null; Pipe = $null; ExitCode = 0; EndedByTool = $false; Broken = $false }
+            $null = Close-PcmExoChildAttempt -Session $session -WaitMilliseconds $Wait
+            @{ Ended = [bool]$session.EndedByTool; Code = [int]$session.ExitCode; Cleared = ($null -eq $session.Process) }
+        }
+        $outcome.Ended | Should -Be $Ended
+        $outcome.Cleared | Should -BeTrue
+        if (-not $Ended) { $outcome.Code | Should -Be 3 }
     }
     It 'refuses to start a child for a module whose files were not hashed when it was checked' {
         $context = New-ChildContext -Start 'Stdin' -Name 'nohash'

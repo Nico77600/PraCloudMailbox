@@ -210,7 +210,7 @@
 
 .NOTES
     Author     : Nicolas Fabert
-    Version    : 2.4.0
+    Version    : 2.4.1
     Requires   : PowerShell 7.6 or later for every action and for the window.
                  Collect: a domain-joined computer that reaches Exchange.Server with Kerberos.
                  Schedule: the same computer, in an elevated window.
@@ -2092,6 +2092,8 @@ function Invoke-PcmCheck {
             if (Get-PcmValue $state 'NativeResource' $false) {
                 try { Test-PcmResourceConfigurationReadiness -Record $record -AllowRoomListCreation -RoomListPlan @((Read-PcmResourceSettings $record).RoomLists) }
                 catch { $findings += [pscustomobject]@{ Level = 'Error'; Field = 'ExchangeOnline'; Code = 'RESOURCE_CONFIGURATION_REQUIRED'; Message = $_.Exception.Message } }
+                try { Test-PcmRunResourceDomain -Record $record }
+                catch { $findings += [pscustomobject]@{ Level = 'Error'; Field = 'ExchangeOnline'; Code = 'RESOURCE_DOMAIN_NOT_ACCEPTED'; Message = $_.Exception.Message } }
             } elseif ($record.kind -ne 'User') {
                 $subset = Get-PcmPermissionSubset -Index $permissionIndex -MailboxGuid ([string]$record.object_guid)
                 $findings += @(Get-PcmTrusteeFinding -Record $record -Permissions $subset.Permissions -Members $subset.Members -Lookup $lookup)
@@ -2120,7 +2122,9 @@ function Invoke-PcmCheck {
     $context.CurrentIdentity = ''
     Write-PcmItem -Context $context -Status $(if ($ready -eq $records.Count) { 'Ok' } else { 'Info' }) -Icon Target -Text ('{0} of {1} object(s) ready for Convert' -f $ready, $records.Count)
     $context.CheckFinished = $true
-    $context.NextSteps = @('Disaster: run the Preview of Convert first (nothing is changed), then the same command with -Mode Apply:', (Get-PcmCommandLine -ActionName 'Convert' -KeepFilters))
+    $domainSteps = @(Get-PcmDomainRefusalStep -ActionName 'Check')
+    if ($domainSteps.Count) { $context.NextOnFailure = $true }
+    $context.NextSteps = $domainSteps + @('Disaster: run the Preview of Convert first (nothing is changed), then the same command with -Mode Apply:', (Get-PcmCommandLine -ActionName 'Convert' -KeepFilters))
 }
 
 function Invoke-PcmResolveGroup {
@@ -2460,6 +2464,38 @@ function Get-PcmResourceLicenceFinding {
     }
 }
 
+function Get-PcmRunAcceptedDomain {
+    <# The accepted domains of the tenant, read once per run. A failed read is kept and refused again for every native resource, so that none is created without the proof. #>
+    if (-not $context.ContainsKey('AcceptedDomains')) {
+        try { $context.AcceptedDomains = @(Get-PcmAcceptedDomainSet) }
+        catch { $context.AcceptedDomains = $null; $context.AcceptedDomainError = [string]$_.Exception.Message }
+    }
+    if ($null -eq $context.AcceptedDomains) {
+        throw ('The accepted domains of the tenant cannot be read with Get-AcceptedDomain ({0}), so the domains of the addresses of this native resource cannot be checked before anything is created. Nothing was created or changed for it. The Exchange role of the app must allow Get-AcceptedDomain (administrator guide, chapter 4.5).' -f $context.AcceptedDomainError)
+    }
+    return $context.AcceptedDomains
+}
+
+function Test-PcmRunResourceDomain {
+    <# Refuses a native resource whose addresses use a domain that the tenant does not accept; the domains refused are kept for the next steps. #>
+    param([Parameter(Mandatory)][object]$Record)
+    $problems = @(Get-PcmResourceUnacceptedAddress -Record $Record -AcceptedDomain @(Get-PcmRunAcceptedDomain))
+    if (-not $problems.Count) { return }
+    if (-not $context.ContainsKey('RefusedDomains')) { $context.RefusedDomains = [System.Collections.Generic.List[string]]::new() }
+    foreach ($problem in $problems) { if (-not $context.RefusedDomains.Contains([string]$problem.Domain)) { $context.RefusedDomains.Add([string]$problem.Domain) } }
+    throw (Format-PcmResourceDomainRefusal -Record $Record -Problem $problems)
+}
+
+function Get-PcmDomainRefusalStep {
+    <# The next steps of a run that refused native resources for a domain that the tenant does not accept; nothing when none was refused. #>
+    param([Parameter(Mandatory)][string]$ActionName, [string]$ModeName = '', [string]$BatchId = '')
+    $unreadable = $context.ContainsKey('AcceptedDomains') -and $null -eq $context.AcceptedDomains
+    if (-not $unreadable -and (-not $context.ContainsKey('RefusedDomains') -or -not $context.RefusedDomains.Count)) { return @() }
+    $command = Get-PcmCommandLine -ActionName $ActionName -ModeName $ModeName -BatchId $BatchId -KeepFilters
+    if ($unreadable) { return @('Let the app read the accepted domains of the tenant (its Exchange role must allow Get-AcceptedDomain, administrator guide, chapter 4.5), then run the same command again:', $command) }
+    return @(('Exchange Online must accept the domain of every address of a native resource. Add and verify {0} in the Microsoft 365 admin center (Settings, Domains), or leave the refused resources out of the run. Then run the same command again:' -f (($context.RefusedDomains | Sort-Object) -join ', ')), $command)
+}
+
 function Get-PcmObjectAssessment {
     <# Cloud state (read in bulk beforehand, or now) + readiness findings of one snapshot object (Check rules). #>
     param([Parameter(Mandatory)][object]$Record, [Parameter(Mandatory)][object]$Tenant, [object[]]$Permissions = @(), [object[]]$Members = @(), [scriptblock]$Lookup, [object]$State)
@@ -2471,6 +2507,8 @@ function Get-PcmObjectAssessment {
             try { Test-PcmResourceConfigurationReadiness -Record $Record -AllowRoomListCreation -RoomListPlan @((Read-PcmResourceSettings $Record).RoomLists) -RoomListIntents (Get-PcmValue $context 'RoomListIntents' @{}) }
             catch { $findings += [pscustomobject]@{ Level = 'Error'; Field = 'ExchangeOnline'; Code = 'RESOURCE_CONFIGURATION_REQUIRED'; Message = $_.Exception.Message } }
         }
+        try { Test-PcmRunResourceDomain -Record $Record }
+        catch { $findings += [pscustomobject]@{ Level = 'Error'; Field = 'ExchangeOnline'; Code = 'RESOURCE_DOMAIN_NOT_ACCEPTED'; Message = $_.Exception.Message } }
     } elseif ($Record.kind -ne 'User' -and $Lookup) { $findings += @(Get-PcmTrusteeFinding -Record $Record -Permissions $Permissions -Members $Members -Lookup $Lookup) }
     return [pscustomobject]@{ State = $state; Findings = $findings; Errors = @($findings | Where-Object Level -eq 'Error'); Warnings = @($findings | Where-Object Level -eq 'Warn') }
 }
@@ -3308,10 +3346,16 @@ function Invoke-PcmConvert {
         Skip-PcmStep -Title 'Users: source of authority and Exchange plan' -Reason 'Preview: not run.' -Icon Write
         Skip-PcmStep -Title 'Users: cloud mailboxes' -Reason 'Preview: not run.' -Icon Clock
         Skip-PcmStep -Title 'Shared mailboxes' -Reason 'Preview: not run.' -Icon Mail
-        $context.NextSteps = @('To make the changes, run the same command in Apply mode (the confirmation is asked once):', (Get-PcmCommandLine -ActionName 'Convert' -ModeName 'Apply' -BatchId $(if ($resume) { [string]$resume.id } else { '' }) -KeepFilters))
+        $previewRefusal = @(Get-PcmDomainRefusalStep -ActionName 'Convert' -BatchId $(if ($resume) { [string]$resume.id } else { '' }))
+        if ($previewRefusal.Count) { $context.NextOnFailure = $true }
+        $context.NextSteps = $previewRefusal + @('To make the changes, run the same command in Apply mode (the confirmation is asked once):', (Get-PcmCommandLine -ActionName 'Convert' -ModeName 'Apply' -BatchId $(if ($resume) { [string]$resume.id } else { '' }) -KeepFilters))
         return
     }
-    if (-not $plan.Count) { throw 'No object can be converted (see the reasons above).' }
+    if (-not $plan.Count) {
+        $refusal = @(Get-PcmDomainRefusalStep -ActionName 'Convert' -ModeName 'Apply' -BatchId $(if ($resume) { [string]$resume.id } else { '' }))
+        if ($refusal.Count) { $context.NoChangeMade = $true; $context.NextOnFailure = $true; $context.NextSteps = $refusal }
+        throw 'No object can be converted (see the reasons above).'
+    }
     Confirm-PcmApply (('Convert {0} object(s) to Exchange Online ({1} user(s), {2} shared, {3} native resources)?' -f $plan.Count, $planUsers.Count, $planShared.Count, $planResources.Count) + $(if ($changeText) { ' ' + $changeText + ' See the plan above.' } else { '' }))
     Open-PcmJournalWrite
     if (-not $resume) {
@@ -3462,6 +3506,7 @@ function Invoke-PcmConvert {
     }
     $context.NextOnFailure = $true
     $next = [System.Collections.Generic.List[string]]::new()
+    foreach ($step in @(Get-PcmDomainRefusalStep -ActionName 'Convert' -ModeName 'Apply' -BatchId $(if ($resume) { [string]$resume.id } else { '' }))) { $next.Add($step) }
     if ($counts.done -ne $items.Count -or $pendingLists) {
         $next.Add('Some objects or lists are not finished. Fix what is named above, then resume them (nothing is converted twice):')
         $next.Add((Get-PcmCommandLine -ActionName 'Convert' -ModeName 'Apply' -BatchId $context.BatchId -KeepFilters))
@@ -5068,8 +5113,8 @@ finally {
 # SIG # Begin signature block
 # MIImKgYJKoZIhvcNAQcCoIImGzCCJhcCAQExDzANBglghkgBZQMEAgEFADB5Bgor
 # BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
-# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCBTXWC1Xvo5Qj1z
-# XAWM0HEFQgCMnaXnCXUHlx6WuRnKVaCCDW8wggZyMIIEWqADAgECAghkM1HTxzif
+# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCDSW8CHVBUXaRnC
+# aSVhQ0wjbq4jbxNhBAgSghsjK0k8kqCCDW8wggZyMIIEWqADAgECAghkM1HTxzif
 # CDANBgkqhkiG9w0BAQsFADB8MQswCQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMx
 # EDAOBgNVBAcMB0hvdXN0b24xGDAWBgNVBAoMD1NTTCBDb3Jwb3JhdGlvbjExMC8G
 # A1UEAwwoU1NMLmNvbSBSb290IENlcnRpZmljYXRpb24gQXV0aG9yaXR5IFJTQTAe
@@ -5146,23 +5191,23 @@ finally {
 # A1UEAwwrU1NMLmNvbSBDb2RlIFNpZ25pbmcgSW50ZXJtZWRpYXRlIENBIFJTQSBS
 # MQIQBof4ljXihJpmCqqt2mhAWzANBglghkgBZQMEAgEFAKCBhDAYBgorBgEEAYI3
 # AgEMMQowCKACgAChAoAAMBkGCSqGSIb3DQEJAzEMBgorBgEEAYI3AgEEMBwGCisG
-# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCB4CS+znDN3
-# PlB2QoIRl96z465MOdBQNbV8395nZu0y8zANBgkqhkiG9w0BAQEFAASCAgAOeI9O
-# buLjDTk9hQZGS6O2kkPUoTvZoYqwMzSjNkeHbMqiS1i7p1SmfRgAsP21Cvh7OWp7
-# X1kjK0y2ofseY+e5V6cQb32n3bBi05LT3h+q6KWh8rtSHmP65Esm8O9n6y6z635i
-# ZZcs+jpIABuJHVSYoyz9Z5KIJ3BSefK8p/rbf9r3vbg9Rr+U5eSwYt5htlO4h5dR
-# K1xKsJ4Xmt1cY/1xM9UUv8oBhgA2PqDvM4eBzJuRK8cJsQjC6+vMZByKyRj9aLrA
-# CoxFAHM3q1DBKtUEK+pwD9OBEeHn/MKoRLDwYj/HThuPAY5tZEt0eB7iIuQiotzM
-# /K/hEfjUAZ0Bn2AiE+BSDIdXq+2NOuAWQlSdNhoSz4JwhAHQ9ixyHODSheinBvPB
-# jUyq39Q+R+zq86jXz+oBggQNmEjUz79U2tK2X2XewfoXLF93wM6xnujncVn4DcGM
-# 0HORSRcCQ/vG1/QclzbvroaDnCwAONw+hCXY29EKNIqdAOAgwteEni0iuEMxg5fH
-# IREUwYSylDdqKlGNvcHxdbHc4a6EeZKCoihhiLtU5suhtjzp8ezQwvCWDUda2ZiZ
-# j3GXug9tCjNRfsl03MCsBGtucXRi+v2li2NYLag+LHBGoFVUGu0egrpokFwldiht
-# 8KTqP9kgINziwXDA3AgggRpJ00sVDE0EcFgKtqGCFM4wghTKBgorBgEEAYI3AwMB
+# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCC9HVQpk1I9
+# 4+iCIzUCu63CDu3sRzXlcXuJnmUcilRfhjANBgkqhkiG9w0BAQEFAASCAgAAr8Yg
+# OBsIwO9MIW4O95BLp9e55z+DxpcJVWJkDcsg+rEX4m5vTdMn62IcoSDP9KxL8ceU
+# ZrdedjCbSrD/JgcF7YiLwLx98AlPHfHbCu2OT3vOOgHQoPJZVjRO2KqIKEBTcI+o
+# FjOt9FfAGX7bXdizAe3vcBF43Omk2g/37YHzUWdqkFix2FuY96jNNSBfe0Lpj1yx
+# jVwQpWIwIepR9Fi5Ducd7cofDGcoCPs0dgMdcSfm/adYuf+Rau5JeOZ52DSFKwzq
+# 09+jZcCMmz+staO3b7V1uuaWXwC9/mDjfvGQ3PlufdL+R+Gmh/bdRWXDTMvWuosd
+# NN+z98Po8mdShpe3H3wtuKUjdtWUxVAjGZNtEDf5hObL8+g/TcIYl/iING/Yq+4G
+# +onf2ebzNnAc2qlb/zcq3P3WA7tecwdvlrKzPqNFo24jVTa0bxhHuBVX+bB6Dzlo
+# KGk/MrFxgVijLpS5CN0OJHE7pmLKYMSGaq/pihIXIt0TlAA32gMTNBaS1KYKOlHp
+# S7QALShGj52Z59OyedVeirhQ+U68zsuTk4vCuq7TaUNbMRB3pgkVdj+a3YRP8FC7
+# D2uqC+vIeeIUcuUXxaH5ktkxW51vlD1WxJIXalvTJKTjqT0Niv4n31Qamj+qq7Dw
+# jtqExW6/euXSy7J1t35gPNcpE/hO9frU7vNZDaGCFM4wghTKBgorBgEEAYI3AwMB
 # MYIUujCCFLYGCSqGSIb3DQEHAqCCFKcwghSjAgEDMQ0wCwYJYIZIAWUDBAIBMIGJ
 # BgsqhkiG9w0BCRABBKB6BHgwdgIBAQYMKwYBBAGCqTABAwYBMDEwDQYJYIZIAWUD
-# BAIBBQAEIE96N3vg9uco8fU3UIHwJHpyHyb0qVfaODB1b0ZYmaMdAggKp0pNed40
-# vBgPMjAyNjEyMTMxMDA4NDlaMAMCAQECEH0ZtkvmpoLZGXphl5DVI2+gghGnMIIE
+# BAIBBQAEIMX54RiAr6yblyEQ2O9JwY3yl7M5cKFlUnQg7GukEz7PAghyd133KZNi
+# GhgPMjAyNjEyMTQxNjQ0MTFaMAMCAQECEG043yf90yz9SlHDGl8KCoygghGnMIIE
 # 8zCCAtugAwIBAgIQVEP4N71a7hgBhHK4XNqO4zANBgkqhkiG9w0BAQsFADByMQsw
 # CQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMxEDAOBgNVBAcMB0hvdXN0b24xETAP
 # BgNVBAoMCFNTTCBDb3JwMS4wLAYDVQQDDCVTU0wuY29tIFRpbWVzdGFtcGluZyBJ
@@ -5261,13 +5306,13 @@ finally {
 # czEQMA4GA1UEBwwHSG91c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMM
 # JVNTTC5jb20gVGltZXN0YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4Y
 # AYRyuFzajuMwCwYJYIZIAWUDBAIBoIIBYDAaBgkqhkiG9w0BCQMxDQYLKoZIhvcN
-# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTIxMzEwMDg0OVowKAYJKoZIhvcNAQk0
-# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEIAFv
-# BDL2OvdJJJw1ouiWZb4nwvnCHqTbx79LnMbx/Rf5MIHIBgsqhkiG9w0BCRACLzGB
+# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTIxNDE2NDQxMVowKAYJKoZIhvcNAQk0
+# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEIE2+
+# kPGYYqzEbRqFMVoL+wZ5lLxMqqrWWN7rXYVEyaFkMIHIBgsqhkiG9w0BCRACLzGB
 # uDCBtTCBsjCBrwQgV0/qF6r6XnxqK5sIyZixc15FCzhzykTmokygkw5j87AwgYow
 # dqR0MHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhhczEQMA4GA1UEBwwHSG91
 # c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMMJVNTTC5jb20gVGltZXN0
 # YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4YAYRyuFzajuMwCgYIKoZI
-# zj0EAwIERzBFAiAcYu0zYXz2KfCshRVrcGOWVJuK6nxLz7wJksuoPHGjDwIhAKh+
-# zNC8Mzh2cKIS+7uHo4kWT6ZfoUgaynpdoH1d7qwJ
+# zj0EAwIERzBFAiBPf0/CbEF9r9zIspMjuQbbVfT5dA9CY+F4vy8xZPUvsAIhAPJO
+# gkIGHvbIf/cgOf5e6mcBUqM3avTxwfNyBegNRcBN
 # SIG # End signature block
