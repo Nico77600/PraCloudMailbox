@@ -1180,6 +1180,19 @@ function Get-ErrorFact {
     return @{ Message = (Limit-Text ([string]$ErrorRecord.Exception.Message) 8000); ErrorId = (Limit-Text ([string]$ErrorRecord.FullyQualifiedErrorId) 1000); Category = [string]$ErrorRecord.CategoryInfo.Category; Reason = [string]$ErrorRecord.CategoryInfo.Reason
         Chain = $chain; Security = [bool](Test-PcmExoSecurityError $ErrorRecord); Detail = (Limit-Text ([string](Get-PcmExoErrorDetail $ErrorRecord)) 1000) }
 }
+function Get-ErrorFactList {
+    param($List, [int]$Limit = 50)
+    $items = @(@($List) | Where-Object { $null -ne $_ })
+    $records = @($items | Where-Object { $_ -is [Management.Automation.ErrorRecord] })
+    $distinct = @(foreach ($item in $items) {
+        if ($item -isnot [Management.Automation.ErrorRecord] -and $item -is [Management.Automation.IContainsErrorRecord]) {
+            $inner = $item.ErrorRecord
+            if ($null -ne $inner -and @($records | Where-Object { [object]::ReferenceEquals($_, $inner) -or ([string]$_.FullyQualifiedErrorId -eq [string]$inner.FullyQualifiedErrorId -and [string]$_.Exception.Message -eq [string]$inner.Exception.Message) }).Count) { continue }
+        }
+        $item
+    })
+    return @{ Facts = @($distinct | Select-Object -First $Limit | ForEach-Object { Get-ErrorFact $_ }); Dropped = [Math]::Max(0, $distinct.Count - $Limit) }
+}
 function ConvertTo-Plain {
     param($Value, [int]$Depth = 0)
     if ($null -eq $Value) { return $null }
@@ -1359,7 +1372,7 @@ try {
                 }
                 & $flush
             }
-            $warningList = @($callWarnings); $errorList = @($callErrors)
+            $warningList = @($callWarnings); $errorFacts = Get-ErrorFactList $callErrors
             Send-Line @{ Protocol = 1; Type = 'Result'; Token = $token; Id = $id; Count = $total
                 Warnings = @($warningList | Select-Object -First 50 | ForEach-Object { Limit-Text ([string]$_.Message) }); WarningsDropped = [Math]::Max(0, $warningList.Count - 50)
                 Errors = @($errorList | Select-Object -First 50 | ForEach-Object { Get-ErrorFact $_ }); ErrorsDropped = [Math]::Max(0, $errorList.Count - 50) }
@@ -1535,7 +1548,7 @@ function Close-PcmExoChildAttempt {
     $process = $Session.Process
     if ($null -ne $process) {
         try {
-            if (-not $process.HasExited) { if (-not $process.WaitForExit($WaitMilliseconds)) { $process.Kill($true); $process.WaitForExit() } }
+            if (-not $process.HasExited) { if (-not $process.WaitForExit($WaitMilliseconds)) { $process.Kill($true); $process.WaitForExit(); $Session.EndedByTool = $true } }
             $Session.ExitCode = [int]$process.ExitCode
         } catch { $null = $_ }
         try { $text = (@($(if ($null -ne $Session.Err -and $Session.Err.Wait(2000)) { [string]$Session.Err.Result }), $(if ($null -ne $Session.Out -and $Session.Out.Wait(2000)) { [string]$Session.Out.Result })) | Where-Object { $_ }) -join ' ' } catch { $text = '' }
@@ -1551,7 +1564,7 @@ function Start-PcmExoChildAttempt {
     [CmdletBinding()]
     param([Parameter(Mandatory)]$Session, [Parameter(Mandatory)][ValidateSet('Stdin', 'File')][string]$Mode, [Parameter(Mandatory)]$Module)
     $answer = [pscustomobject]@{ Ok = $false; Started = $false; PolicyRefused = $false; Detail = ''; TimedOut = $false; Text = ''; Failure = ''; Hostile = $false }
-    $Session.Mode = $Mode
+    $Session.Mode = $Mode; $Session.EndedByTool = $false
     $Session.Token = ([Security.Cryptography.RandomNumberGenerator]::GetBytes(32) | ForEach-Object { $_.ToString('x2', [Globalization.CultureInfo]::InvariantCulture) }) -join ''
     $pipeName = 'pcmexo_' + [guid]::NewGuid().ToString('N')
     $Session.Pipe = New-PcmExoPipe -Name $pipeName
@@ -1723,7 +1736,7 @@ function Start-PcmExoChild {
         $Context['ExoPolicyStartSaid'] = $true
         Write-PcmItem -Context $Context -Status Warn -Text ('The execution policy is AllSigned (scope {0}): ExchangeOnlineManagement writes an unsigned temporary module that this policy refuses, so the Exchange Online child process starts with -ExecutionPolicy Bypass for that process only. The tool first checked that the files of ExchangeOnlineManagement {1} ({2}) have a valid Microsoft signature, and the child checks them again and imports that module by its path.' -f [string]$policy.Source, [string]$Module.Version, [string]$Module.ManifestPath)
     }
-    $session = @{ Mode = ''; Token = ''; Pipe = $null; Reader = $null; Writer = $null; Process = $null; Out = $null; Err = $null; ExitCode = 0; Hello = $null
+    $session = @{ Mode = ''; Token = ''; Pipe = $null; Reader = $null; Writer = $null; Process = $null; Out = $null; Err = $null; ExitCode = 0; EndedByTool = $false; Hello = $null
         Connected = $false; Broken = $false; NextId = 0; Installed = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase); Replaced = @{}
         Interactive = $interactive; Policy = $policy; Context = $Context; Module = $Module }
     $script:ExoChild = $session
@@ -1745,7 +1758,7 @@ function Start-PcmExoChild {
             if ($answer.PolicyRefused -and (Test-PcmExoPolicyRefusal -Policy $policy -Detail $answer.Detail)) { throw (Get-PcmExoPolicyRefusal -Context $Context -Policy $policy -Mode ([string]$session.Mode) -Detail $answer.Detail) }
             if ($answer.Hostile) { throw 'The Exchange Online child process could not start: the process that connected to the pipe is not the child process that was started. No sign-in was made.' }
             if ($answer.TimedOut) { throw ('The Exchange Online child process did not answer within {0} seconds. No sign-in was made.' -f $script:ExoChildStartSeconds) }
-            $why = if ($answer.Failure) { $answer.Failure } else { 'it ended before it answered, exit code {0}' -f [int]$session.ExitCode }
+            $why = if ($answer.Failure) { $answer.Failure } else { 'it ended before it answered, exit code {0}{1}' -f [int]$session.ExitCode, $(if ($session.EndedByTool) { ' (ended by the tool)' } else { '' }) }
             throw ('The Exchange Online child process could not start ({0}){1}. No sign-in was made.' -f $why, $(if ($answer.Text) { ': ' + $answer.Text } else { '' }))
         }
         Install-PcmExoProxy -Session $session -Meta @(Get-PcmExoItem $session.Hello 'Commands')
