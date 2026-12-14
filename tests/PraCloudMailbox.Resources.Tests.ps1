@@ -1242,9 +1242,9 @@ Describe 'Native resource safety rules' {
             $record.email_addresses_json = '["SMTP:Room@Elsewhere.Example","smtp:alternate@contoso.com","smtp:Second@Other.Example","smtp:third@OTHER.example","X500:/o=legacy/cn=room"]'
             $set = New-AcceptedSet -Domain @(@{ Name = 'contoso.com'; Sub = $false })
             $found = @(InModuleScope PRA.Cloud -Parameters @{ Record = $record; Set = $set } { param($Record, $Set) Get-PcmResourceUnacceptedAddress -Record $Record -AcceptedDomain $Set })
-            @($found.Domain | Sort-Object -Unique) | Should -Be @('elsewhere.example', 'other.example')
+            @($found | ForEach-Object { $_.Domain } | Sort-Object -Unique) | Should -Be @('elsewhere.example', 'other.example')
             @($found | Where-Object Domain -eq 'other.example').Count | Should -Be 2
-            @($found | Where-Object Domain -eq 'elsewhere.example').Address | Should -Contain 'Room@Elsewhere.Example'
+            @($found | Where-Object Domain -eq 'elsewhere.example' | ForEach-Object { $_.Address }) | Should -Contain 'Room@Elsewhere.Example'
         }
 
         It 'refuses a subdomain address when the accepted domain does not match subdomains, and accepts it when it does' -ForEach @(@{ Sub = $false; Count = 1 }, @{ Sub = $true; Count = 0 }) {
@@ -1264,8 +1264,8 @@ Describe 'Native resource safety rules' {
                 $set = New-AcceptedSet -Domain @(@{ Name = 'contoso.com'; Sub = $false })
                 $found = @(InModuleScope PRA.Cloud -Parameters @{ Record = $record; Set = $set } { param($Record, $Set) Get-PcmResourceUnacceptedAddress -Record $Record -AcceptedDomain $Set })
                 $found.Count | Should -BeGreaterThan 0
-                @($found.Domain | Sort-Object -Unique) | Should -Be @('lists.example')
-                @($found.Owner | Sort-Object -Unique) | Should -Be @('room list paris-rooms@lists.example')
+                @($found | ForEach-Object { $_.Domain } | Sort-Object -Unique) | Should -Be @('lists.example')
+                @($found | ForEach-Object { $_.Owner } | Sort-Object -Unique) | Should -Be @('room list paris-rooms@lists.example')
             } finally { Remove-Variable -Name PraRoomLists -Scope Global -ErrorAction SilentlyContinue }
         }
 

@@ -3505,7 +3505,7 @@ function Test-PcmDomainAccepted {
     foreach ($accepted in $AcceptedDomain) {
         $name = ([string]$accepted.Domain).ToLowerInvariant()
         if ($wanted -eq $name) { return $true }
-        if ([bool]$accepted.MatchSubDomains -and $wanted.EndsWith('.' + $name, [StringComparison]::Ordinal)) { return $true }
+        if ([bool]$accepted.MatchSubDomains -and $wanted.EndsWith('.' + $name, [StringComparison]::OrdinalIgnoreCase)) { return $true }
     }
     return $false
 }
