@@ -6,6 +6,7 @@
 </p>
 
 <p align="center">
+  <a href="https://nico77600.github.io/PraCloudMailbox/"><b>Website</b></a> &nbsp;&middot;&nbsp;
   <a href="#before-you-start"><b>Before you start</b></a> &nbsp;&middot;&nbsp;
   <a href="#get-started"><b>Get started</b></a> &nbsp;&middot;&nbsp;
   <a href="#special-cases"><b>Special cases</b></a> &nbsp;&middot;&nbsp;
@@ -21,6 +22,10 @@
 
 <p align="center">
   <a href="https://github.com/Nico77600/PraCloudMailbox/releases/latest"><img alt="Download the latest release" src="https://img.shields.io/github/v/release/Nico77600/PraCloudMailbox?label=Download%20the%20latest%20release&amp;style=for-the-badge"></a>
+</p>
+
+<p align="center">
+  <a href="https://nico77600.github.io/PraCloudMailbox/#tutorials"><b>Watch the tutorials</b></a>: every step in the console and on the command line, about a minute each.
 </p>
 
 > [!TIP]
