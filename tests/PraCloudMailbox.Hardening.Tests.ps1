@@ -267,7 +267,7 @@ Describe 'Built-in and privileged accounts are excluded by SID, in any language'
         $result = Get-PcmTargetGroup -Context (New-ExclusionContext $null)
         @($result.Members | ForEach-Object { [string]$_.member_name }) | Should -Be @('boss')
         @($result.Warnings).Count | Should -Be 1
-        $result.Warnings[0] | Should -Match '1 built-in or privileged account\(s\) with a mailbox are skipped.*admin@contoso\.com'
+        $result.Warnings[0] | Should -Match '1 built-in or privileged account\(s\) with a mailbox is skipped.*admin@contoso\.com'
         Should -Invoke Write-PcmLog -ModuleName PRA.Collect -Times 1 -Exactly -ParameterFilter { $Level -eq 'Detail' -and $Message -match '2 built-in or privileged member\(s\) skipped.*1 of them with a mailbox' }
     }
 

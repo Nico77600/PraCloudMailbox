@@ -1,7 +1,7 @@
 ﻿---
 title: PRA Cloud Mailbox
 subtitle: User guide
-version: 2.4.1
+version: 2.4.2
 author: Nicolas Fabert
 updated: 2026-12-11
 runtime: PowerShell 7.6 (engine and console)
@@ -164,12 +164,12 @@ You do this part **one time**. It is best to do it **before** the disaster, as a
 
 **Do:**
 
-1. Download `PraCloudMailbox-2.4.1.zip` and its `.sha256` file from the release page of the project. Take the two files named in the **Assets** list. Do **not** take the "Source code" archives: they are not the tool.
+1. Download `PraCloudMailbox-2.4.2.zip` and its `.sha256` file from the release page of the project. Take the two files named in the **Assets** list. Do **not** take the "Source code" archives: they are not the tool.
 2. Check the checksum. Open **PowerShell 7** (Start button, type `PowerShell 7`). Run these two lines in the folder of the download:
 
 ```powershell
-(Get-FileHash .\PraCloudMailbox-2.4.1.zip -Algorithm SHA256).Hash
-Get-Content .\PraCloudMailbox-2.4.1.zip.sha256
+(Get-FileHash .\PraCloudMailbox-2.4.2.zip -Algorithm SHA256).Hash
+Get-Content .\PraCloudMailbox-2.4.2.zip.sha256
 ```
 
 3. Compare the two values. The text file holds the hash, two spaces, and the file name. The letters can be capital or small. The hash must be the same.
@@ -820,7 +820,7 @@ The tool checks the cloud programs before any change, and it checks their signat
 | *not synchronised from AD yet: run Entra Connect, then Recover -Batch again* | Entra Connect has not yet sent the object back. | Run a synchronisation on Entra Connect. Then run again. |
 | *Entra Connect did not recreate it … run a full synchronisation on the Entra Connect server* | The tool tried a synchronisation of the object alone and it did not come back. | Run the command of the Next steps on the Entra Connect server and wait for it to end. Then run the Recover command of the Next steps again. |
 | *back on-premises; case hold not stamped yet* | The user is back. The hold is still being applied. | Run Recover again later to check it. The hold is never removed from an object that is back. |
-| *other hold(s) on the cloud mailbox block the rollback* | Another hold on the user's cloud mailbox stops the switch back. | Remove that hold. Run Recover again. |
+| *other holds on the cloud mailbox block the rollback* | Another hold on the user's cloud mailbox stops the switch back. | Remove that hold. Run Recover again. |
 
 #### Stop after the current object
 
@@ -833,6 +833,7 @@ The button **Stop after the current object** ends a run cleanly. The result is *
 | *No complete snapshot in …: run Collect -Mode Apply* | The snapshot file is not on this computer. | Copy `PraCloudMailbox.db` and its `.sha256` file here. |
 | *… was changed after its last Collect* … *Nothing was changed.* | The snapshot file does not match its `.sha256` file. | **Restore the file from your external backup.** Use `-AcceptUnverifiedSnapshot` only if you know why and accept it. |
 | *… so the tool cannot prove it is the file written by Collect* | The snapshot has no `.sha256` file. A Preview and a Check only warn. A **Convert or a Recover in Apply mode stops**, and nothing is changed. | Copy the `.sha256` file with the snapshot. If you know the file is the right one, add `-AcceptUnverifiedSnapshot`. |
+| *The file … could not be put in place: another program (often the antivirus) holds it or the temporary file beside it* | A program, often the antivirus, still held a file that Collect had just written. The snapshot is written, but its `.sha256` file is not. | Wait a minute. Ask your administrator to exclude the `data\` folder from the antivirus scan. Run Collect again. |
 | *Batch … was made from snapshot …, which is not in …* or *… is not the snapshot that batch … was made from* | The snapshot of the batch was deleted or replaced. **Nothing was changed.** | Copy the file of that snapshot from `data\backup` over `data\PraCloudMailbox.db`, with its `.sha256` file. Run the command again. |
 | *Collect found no mailbox …* or *… fewer than the last complete snapshot …* | Collect refused to replace the good snapshot with one that lost its mailboxes. | Find out why Exchange returned fewer mailboxes. Ask your administrator before you raise `Collect.MaxDropPercent`. |
 | *Snapshot run … was read on this host … with another content* | This computer read a snapshot of the same Collect run before. It was not the same. | Compare the file with the copy in `data\backup` and with your off-site copy. Do this before you go on. |

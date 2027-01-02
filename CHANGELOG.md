@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.4.2 - 2027-01-02
+
+### Fixed
+
+- **Singular and plural.** "1 mailbox are now in Exchange Online" and the sentences like it now read correctly in the console, on the command line and in the reports.
+- **A file held for a moment by another program.** When an antivirus still holds a snapshot hash file or a protected backup copy that was just written, the tool tries again for up to ten seconds before it warns, and the warning says what to do.
+- **Buttons of the console.** The main buttons keep the brand colour and a readable text under the mouse and when pressed.
+
 ## 2.4.1 - 2026-12-14
 
 Minor bug fixes.

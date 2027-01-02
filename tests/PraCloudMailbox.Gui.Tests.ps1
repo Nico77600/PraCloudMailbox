@@ -622,6 +622,18 @@ Click 'BtnNext'
 $o.nextPage = $g.Page; $o.pill = $c.NextPillText.Text; $o.title = $c.NextTitle.Text; $o.batch = $c.BatchIdText.Text; $o.command = $c.NextCmd.Text; $o.result = $c.ResultText.Text
 $o.timeline = @($g.TimelineRows | ForEach-Object { '{0}|{1}' -f $_.Title, $_.Status })
 $o.stepsList = @($g.NextRows | ForEach-Object { $_.Text })
+$csv = Join-Path $root 'plural-report.csv'
+[IO.File]::WriteAllText($csv, ('"FinalStatus";"Kind"' + "`r`n" + '"Success";"User"' + "`r`n" + '"Success";"Shared"' + "`r`n"), (New-Object Text.UTF8Encoding($true)))
+$plural = [ordered]@{}
+foreach ($case in @(@('one', 1, 0, 0), @('onePending', 1, 1, 0), @('oneWarning', 1, 0, 1), @('several', 3, 2, 2))) {
+    foreach ($pair in @(@('success', $case[1]), @('pending', $case[2]), @('warnings', $case[3]), @('csvReport', $csv))) { $g.LastRun.Result | Add-Member -NotePropertyName $pair[0] -NotePropertyValue $pair[1] -Force }
+    Mod { Update-PcmGuiNext }
+    $plural[$case[0]] = [ordered]@{ lead = $c.NextLead.Text; first = @($g.NextRows | ForEach-Object { $_.Text })[0]; result = $c.ResultText.Text }
+}
+$o.plural = $plural
+$g.LastRun.Result | Add-Member -NotePropertyName 'success' -NotePropertyValue 2 -Force
+Mod { Update-PcmGuiNext }
+$o.split = $c.ResultText.Text
 $o.backEnabled = $c.BtnBack.IsEnabled; $o.nav3 = [bool](Mod { Test-PcmGuiPageReachable 3 })
 $o.configUnchanged = ((Get-FileHash -LiteralPath $fixture.Config -Algorithm SHA256).Hash -eq $configHash)
 Click 'BtnNext'
@@ -736,6 +748,14 @@ Done $o
         $script:Convert.newTaskPage | Should -Be 2
         $script:Convert.newTaskAction | Should -BeNullOrEmpty
     }
+    It 'agrees the sentences of the last page with the number of mailboxes: one, one with work left, one with a warning, several' {
+        $script:Convert.plural.one.lead | Should -BeExactly '1 mailbox is now in Exchange Online. Keep the batch ID below: you need it to roll this batch back.'
+        $script:Convert.plural.onePending.lead | Should -BeExactly '1 mailbox is now in Exchange Online, 1 not yet. Continue the batch below: objects already done are skipped.'
+        $script:Convert.plural.oneWarning.first | Should -BeExactly 'Open the report and read the 1 warning. Nothing else needs your action: the mailbox is in Exchange Online.'
+        $script:Convert.plural.several.lead | Should -BeExactly '3 mailboxes are now in Exchange Online, 2 not yet. Continue the batch below: objects already done are skipped.'
+        $script:Convert.plural.several.first | Should -BeExactly 'Open the report and read the 2 warnings. Nothing else needs your action: the other mailboxes are in Exchange Online.'
+        $script:Convert.split | Should -BeLike 'Converted 2 (1 user, 1 shared)*'
+    }
 }
 
 Describe 'Console: the real window, a wave of a rollback, the stop file and the closing of the window' {
@@ -758,6 +778,12 @@ $o.readyNoTick = [bool](Mod { Test-PcmGuiTaskReady })
 foreach ($row in @($g.WaveRows | Select-Object -First 3)) { $row.Checked = $true }
 Mod { Invoke-PcmGuiChange }
 $o.count = $c.WaveCount.Text; $o.readyTicked = [bool](Mod { Test-PcmGuiTaskReady }); $o.happen = $c.HappenText.Text
+foreach ($row in @($g.WaveRows)) { $row.Checked = $false }
+$g.WaveRows[0].Checked = $true
+Mod { Invoke-PcmGuiChange }
+$o.happenOne = $c.HappenText.Text
+foreach ($row in @($g.WaveRows | Select-Object -First 3)) { $row.Checked = $true }
+Mod { Invoke-PcmGuiChange }
 Click 'BtnNext'
 Click 'BtnPreview'; WaitRun
 $a = Args_
@@ -782,6 +808,13 @@ $o.level = $g.LastRun.Level; $o.stopped = $g.LastRun.Stopped; $o.exit = $g.LastR
 Click 'BtnNext'
 $o.pill = $c.NextPillText.Text; $o.title = $c.NextTitle.Text; $o.continueVisible = $c.ContinueCmdBox.Visibility.ToString(); $o.continueCmd = $c.ContinueCmd.Text
 $o.stepsList = @($g.NextRows | ForEach-Object { $_.Text })
+$plural = [ordered]@{}
+foreach ($case in @(@('one', 1, 0), @('onePending', 1, 1), @('several', 3, 0), @('severalPending', 3, 2))) {
+    foreach ($pair in @(@('success', $case[1]), @('pending', $case[2]), @('warnings', 0))) { $g.LastRun.Result | Add-Member -NotePropertyName $pair[0] -NotePropertyValue $pair[1] -Force }
+    Mod { Update-PcmGuiNext }
+    $plural[$case[0]] = $c.NextLead.Text
+}
+$o.plural = $plural
 Done $o
 '@
     }
@@ -827,6 +860,14 @@ Done $o
         $script:Wave.pill | Should -Be 'Stopped as asked'
         $script:Wave.continueVisible | Should -Be 'Visible'
         $script:Wave.continueCmd | Should -BeLike "*-Action Recover*-Batch '1a2b3c4d'*"
+    }
+    It 'agrees "Its" or "Their" and the sentences of the rollback with the number of mailboxes' {
+        $script:Wave.happen | Should -BeLike '*puts 3 ticked mailboxes back on-premises. Their cloud data stays under the hold.*'
+        $script:Wave.happenOne | Should -BeLike '*puts 1 ticked mailbox back on-premises. Its cloud data stays under the hold.*'
+        $script:Wave.plural.one | Should -BeExactly '1 mailbox is back on-premises. Its cloud data stays under the hold.'
+        $script:Wave.plural.onePending | Should -BeExactly '1 mailbox is back on-premises, 1 not yet. Continue the rollback below.'
+        $script:Wave.plural.several | Should -BeExactly '3 mailboxes are back on-premises. Their cloud data stays under the hold.'
+        $script:Wave.plural.severalPending | Should -BeExactly '3 mailboxes are back on-premises, 2 not yet. Continue the rollback below.'
     }
 }
 
@@ -1050,6 +1091,21 @@ $o.configUnchanged = ((Get-FileHash -LiteralPath $fixture.Config -Algorithm SHA2
 $light = $g.Form.TryFindResource('PraBrandText').Color.ToString()
 Check 'Th_Dark'; $dark = $g.Form.TryFindResource('PraBrandText').Color.ToString(); Check 'Th_Light'
 $o.theme = @{ Light = $light; Dark = $dark }
+$accent = [ordered]@{}
+foreach ($theme in 'Dark', 'Light') {
+    Check "Th_$theme"
+    $states = [ordered]@{}
+    foreach ($name in '', 'PointerOver', 'Pressed') {
+        $row = [ordered]@{}
+        foreach ($part in 'Background', 'Foreground', 'BorderBrush') {
+            $brush = $g.Form.TryFindResource('AccentButton' + $part + $name)
+            $row[$part] = if ($brush -is [Windows.Media.SolidColorBrush]) { $brush.Color.ToString() } else { [string]$brush.GetType().Name }
+        }
+        $states[$(if ($name) { $name } else { 'Rest' })] = $row
+    }
+    $accent[$theme] = $states
+}
+$o.accent = $accent
 Done $o
 '@
     }
@@ -1119,6 +1175,25 @@ Done $o
     It 'switches between the light and the dark palette without rebuilding the window' {
         $script:Other.theme.Light | Should -Be '#FFB11F4B'
         $script:Other.theme.Dark | Should -Be '#FFFD8EA1'
+    }
+    It 'keeps the brand colour, opaque, and a readable text in every state of the main buttons, in the light and in the dark theme' {
+        $luminance = {
+            param($hex)
+            $channel = @(1..3 | ForEach-Object { [Convert]::ToInt32($hex.Substring(2 * $_ + 1, 2), 16) / 255.0 } | ForEach-Object { if ($_ -le 0.03928) { $_ / 12.92 } else { [Math]::Pow(($_ + 0.055) / 1.055, 2.4) } })
+            0.2126 * $channel[0] + 0.7152 * $channel[1] + 0.0722 * $channel[2]
+        }
+        foreach ($theme in 'Light', 'Dark') {
+            foreach ($state in 'Rest', 'PointerOver', 'Pressed') {
+                $row = $script:Other.accent.$theme.$state
+                $row.Background | Should -Match '^#FF[0-9A-F]{6}$' -Because "the background of the $state state in the $theme theme is opaque"
+                $row.Foreground | Should -Match '^#FF[0-9A-F]{6}$' -Because "the text of the $state state in the $theme theme is opaque"
+                $row.BorderBrush | Should -BeExactly $row.Background -Because "the border of the $state state in the $theme theme is the colour of the button"
+                $high = [Math]::Max((& $luminance $row.Background), (& $luminance $row.Foreground)); $low = [Math]::Min((& $luminance $row.Background), (& $luminance $row.Foreground))
+                (($high + 0.05) / ($low + 0.05)) | Should -BeGreaterOrEqual 4.5 -Because "the text of the $state state in the $theme theme is readable"
+            }
+        }
+        $script:Other.accent.Light.Rest.Background | Should -Be '#FFB11F4B'
+        $script:Other.accent.Dark.Rest.Background | Should -Be '#FFFD8EA1'
     }
 }
 
@@ -1932,7 +2007,7 @@ Describe 'Release 2.3.0 - Protection light of the Setup page (read only, no key 
     It 'is orange when folders are exposed while RequireProtectedFolders is off, even with everything else off, and shows the icacls command with the SID' {
         $light = Get-Protection (New-ProtectionConfig) $script:Exposed
         $light.Status | Should -BeExactly 'Warn'
-        $light.Detail | Should -BeLike '*1 location(s) of the tool or of its data are exposed: data folder D:\PRA\data: *S-1-5-32-545 (Utilisateurs). Needs attention.*'
+        $light.Detail | Should -BeLike '*1 location(s) of the tool or of its data is exposed: data folder D:\PRA\data: *S-1-5-32-545 (Utilisateurs). Needs attention.*'
         $light.Detail | Should -BeLike '*To remove these rights, for example: icacls "D:\PRA\data" /inheritance:d && icacls "D:\PRA\data" /remove:g *S-1-5-32-545*'
     }
     It 'is red only when RequireProtectedFolders is on and the folders are exposed (an Apply would refuse), and that light blocks nothing by itself' {
@@ -1951,7 +2026,7 @@ Describe 'Release 2.3.0 - Protection light of the Setup page (read only, no key 
     It 'does not colour a finding of the PowerShell folders (warned in the log only), and says that a share cannot be assessed' {
         $light = Get-Protection (New-ProtectionConfig) $script:ModuleOnly
         $light.Status | Should -BeExactly 'Info'
-        $light.Detail | Should -BeLike '*1 PowerShell or module location(s) are warned about in the log of a run only.*1 location(s) cannot be assessed from here*'
+        $light.Detail | Should -BeLike '*1 PowerShell or module location(s) is warned about in the log of a run only.*1 location(s) cannot be assessed from here*'
     }
     It 'reads the configuration without regard to letter case (<Protect>)' -ForEach @(@{ Protect = 'keyfile' }, @{ Protect = 'KEYFILE' }, @{ Protect = ' KeyFile ' }) {
         $config = @{ storage = @{ protect = $Protect; keyfile = (Join-Path $script:KeyDir 'PRIMARY.KEY'); recoverykeyfile = (Join-Path $script:KeyDir 'Recovery.Key') }; security = @{ requireprotectedfolders = $true } }

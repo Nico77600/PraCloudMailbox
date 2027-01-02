@@ -13,6 +13,7 @@ BeforeAll {
     $script:GlobalBefore = Save-PcmGlobalState
     $script:Repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
     . (Join-Path $PSScriptRoot 'IntegrityFixture.ps1')
+    . (Join-Path $PSScriptRoot 'FileHolder.ps1')
     $script:Root = New-PcmTestPackage -Repository $script:Repo
     Import-Module (Join-Path $script:Root 'module\PRA.Common.psm1') -Force
     Import-Module (Join-Path $script:Root 'module\PRA.Store.psm1') -Force
@@ -382,5 +383,77 @@ Describe 'The console shows the state of the snapshot file' {
     It 'shows Changed too when the hash file holds no hash' {
         [IO.File]::WriteAllText($script:db + '.sha256', 'nothing')
         (Get-SnapshotLight).Light.Status | Should -Be 'Fail'
+    }
+}
+
+Describe 'Release 2.4.2 - the hash file of a snapshot, when another program holds a file for a moment' {
+    BeforeAll {
+        function script:Set-MoveRetryTime([int]$Milliseconds) { & (Get-Module PRA.Store) { param($m) $script:PcmMoveRetry.TotalMilliseconds = $m } $Milliseconds }
+        function script:New-HashWork {
+            $folder = Join-Path $TestDrive ([guid]::NewGuid().ToString('N').Substring(0, 8))
+            $null = New-Item -ItemType Directory -Path $folder
+            $file = Join-Path $folder 'pra.db'
+            [IO.File]::WriteAllBytes($file, [byte[]](1..200))
+            [pscustomobject]@{ Folder = $folder; File = $file; Hash = ($file + '.sha256') }
+        }
+        function script:Get-FileSha256Text { param([string]$Path) (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
+    }
+    AfterEach { Set-MoveRetryTime 10000 }
+    It 'writes the new hash file when the older one is held for a moment' {
+        $w = New-HashWork
+        $null = Write-PcmHashFile -Path $w.File
+        [IO.File]::WriteAllBytes($w.File, [byte[]](2..201))
+        Set-MoveRetryTime 8000
+        $holder = [PcmTestFileHolder]::HoldFile($w.Hash, 700)
+        try { $null = Write-PcmHashFile -Path $w.File } finally { $holder.Dispose() }
+        $holder.Total | Should -Be 1
+        (Read-PcmHashFile -Path $w.Hash).Hash | Should -BeExactly (Get-FileSha256Text $w.File)
+        @(Get-ChildItem -LiteralPath $w.Folder -Filter '*.tmp').Count | Should -Be 0
+    }
+    It 'writes the hash file when its temporary file is held for a moment' {
+        $w = New-HashWork
+        Set-MoveRetryTime 8000
+        $caught = $false
+        for ($try = 0; $try -lt 300 -and -not $caught; $try++) {
+            $holder = [PcmTestFileHolder]::HoldNext($w.Folder, '*.tmp', 400)
+            try { $null = Write-PcmHashFile -Path $w.File } finally { $caught = ($holder.Total -ge 1); $holder.Dispose() }
+        }
+        $caught | Should -BeTrue -Because 'the temporary file was held while the move was tried'
+        (Read-PcmHashFile -Path $w.Hash).Hash | Should -BeExactly (Get-FileSha256Text $w.File)
+        @(Get-ChildItem -LiteralPath $w.Folder -Filter '*.tmp').Count | Should -Be 0
+    }
+    It 'says plainly that another program holds the file when it stays held, in a bounded time, and leaves the older hash file and no temporary file' {
+        $w = New-HashWork
+        $null = Write-PcmHashFile -Path $w.File
+        $older = [IO.File]::ReadAllText($w.Hash)
+        [IO.File]::WriteAllBytes($w.File, [byte[]](2..201))
+        Set-MoveRetryTime 1500
+        $holder = [PcmTestFileHolder]::HoldFile($w.Hash, 0)
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        $failure = $null
+        try { try { $null = Write-PcmHashFile -Path $w.File } catch { $failure = $_.Exception.Message } } finally { $holder.Dispose() }
+        $failure | Should -BeExactly (('The file {0} could not be put in place: another program (often the antivirus) holds it or the temporary file beside it. Wait for that program to finish, or exclude the folder {1} from its scan, then run the same command again.') -f $w.Hash, $w.Folder)
+        $clock.Elapsed.TotalSeconds | Should -BeLessThan 12
+        [IO.File]::ReadAllText($w.Hash) | Should -BeExactly $older
+        @(Get-ChildItem -LiteralPath $w.Folder -Filter '*.tmp').Count | Should -Be 0
+    }
+    It 'does not try again for an error of another kind' {
+        Set-MoveRetryTime 5000
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        { & (Get-Module PRA.Store) { param($s, $d) Move-PcmItemWithRetry -Source $s -Destination $d } (Join-Path $TestDrive 'missing') (Join-Path $TestDrive 'target') } | Should -Throw
+        $clock.Elapsed.TotalSeconds | Should -BeLessThan 2
+    }
+    It 'decides by the type and the HResult of the error only' -TestCases @(
+        @{ Name = 'a missing folder'; Exception = [IO.DirectoryNotFoundException]::new('x'); Retry = $false }
+        @{ Name = 'a missing file'; Exception = [IO.FileNotFoundException]::new('x'); Retry = $false }
+        @{ Name = 'a wrong argument'; Exception = [ArgumentException]::new('x'); Retry = $false }
+        @{ Name = 'another input-output error'; Exception = [IO.IOException]::new('x'); Retry = $false }
+        @{ Name = 'access denied (type)'; Exception = [UnauthorizedAccessException]::new('x'); Retry = $true }
+        @{ Name = 'access denied (HResult)'; Exception = [IO.IOException]::new('x', [int]-2147024891); Retry = $true }
+        @{ Name = 'a sharing violation'; Exception = [IO.IOException]::new('x', [int]-2147024864); Retry = $true }
+        @{ Name = 'a lock violation'; Exception = [IO.IOException]::new('x', [int]-2147024863); Retry = $true }
+        @{ Name = 'a sharing violation inside the error of a method call'; Exception = [Management.Automation.MethodInvocationException]::new('x', [IO.IOException]::new('y', [int]-2147024864)); Retry = $true }
+    ) {
+        & (Get-Module PRA.Store) { param($e) Test-PcmMoveRetryable -Exception $e } $Exception | Should -Be $Retry
     }
 }
