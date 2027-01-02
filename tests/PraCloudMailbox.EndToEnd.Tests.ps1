@@ -2653,7 +2653,7 @@ Describe 'Convert and Recover end to end (fake tenant)' -Skip:($PSVersionTable.P
         $alice.Holds.Add('mbxdeadbeef00000000000000000000beef:2')
         Start-E2E -Action Recover -Batch $convert
         Invoke-PcmRecover
-        (Get-E2ERow 'alice@contoso.com').Detail | Should -Match 'other hold\(s\).*mbxdeadbeef'
+        (Get-E2ERow 'alice@contoso.com').Detail | Should -Match 'another hold on the cloud mailbox blocks the rollback.*mbxdeadbeef'
         $alice.CloudManaged | Should -BeTrue
         $alice.Type | Should -Be 'UserMailbox'
         (Get-E2ERow 'bob@contoso.com').FinalStatus | Should -Be 'Success'
@@ -3798,7 +3798,7 @@ Describe 'Convert and Recover end to end (fake tenant)' -Skip:($PSVersionTable.P
         (Get-E2ERow 'alice@contoso.com').FinalStatus | Should -Be 'Error'
         (Get-E2ERow 'alice@contoso.com').Detail | Should -Match 'expected Provisioned: no cloud mailbox yet \(Exchange Online shows MailUser\)'
         (Get-E2ERow 'bob@contoso.com').FinalStatus | Should -Be 'Success'
-        $context.NextSteps[0] | Should -Match '1 object\(s\) are not provisioned yet'
+        $context.NextSteps[0] | Should -Match '1 object\(s\) is not provisioned yet'
         $context.NextSteps[1] | Should -Match ('-Action Check -Batch ' + [regex]::Escape((Get-ExpectedBatchArgument $convert)) + ' -Expect Provisioned( -Once)?$')
         $context.NextSteps[1] | Should -Not -Match '-Once'
         @($context.FollowUp | Where-Object { -not $_.Met }).Count | Should -Be 1

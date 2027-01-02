@@ -210,7 +210,7 @@
 
 .NOTES
     Author     : Nicolas Fabert
-    Version    : 2.4.1
+    Version    : 2.4.2
     Requires   : PowerShell 7.6 or later for every action and for the window.
                  Collect: a domain-joined computer that reaches Exchange.Server with Kerberos.
                  Schedule: the same computer, in an elevated window.
@@ -902,7 +902,7 @@ function Limit-PcmTarget {
             if (Find-PcmConvertedBatch -ObjectGuid ([string]$item.object_guid)) { $already++; continue }
             if ($taken.Count -lt $max) { $taken.Add($item) } else { $left++ }
         }
-        if ($already) { Write-PcmItem -Context $context -Status Info -Text ('{0} object(s) already converted by an earlier batch are left out.' -f $already) }
+        if ($already) { Write-PcmItem -Context $context -Status Info -Text ('{0} object(s) already converted by an earlier batch {1} left out.' -f $already, $(if ([int]$already -eq 1) { 'is' } else { 'are' })) }
         $context.LeftForLater = $left
         return $taken.ToArray()
     }
@@ -2315,7 +2315,7 @@ function Invoke-PcmCheckBatch {
     $next = [System.Collections.Generic.List[string]]::new()
     $batchOpen = $expect -eq 'Provisioned' -and -not $isRecover -and $met -eq $items.Count -and -not (Test-PcmSameText ([string]$convert.status) 'Complete')
     if ($batchOpen) {
-        Write-PcmLog -Context $context -Message ('The {0} object(s) followed are provisioned, but Convert batch {1} is {2}, not Complete: it still has work to resume (a room list, or an object that is not in the journal as done).' -f $items.Count, $convert.id, ([string]$convert.status).ToLowerInvariant()) -Level Error
+        Write-PcmLog -Context $context -Message ('The {0} object(s) followed {3} provisioned, but Convert batch {1} is {2}, not Complete: it still has work to resume (a room list, or an object that is not in the journal as done).' -f $items.Count, $convert.id, ([string]$convert.status).ToLowerInvariant(), $(if ($items.Count -eq 1) { 'is' } else { 'are' })) -Level Error
         $next.Add('Resume the batch first (nothing is converted twice), then look again:')
         $next.Add((Get-PcmCommandLine -ActionName 'Convert' -ModeName 'Apply' -BatchId ([string]$convert.id)))
     } elseif ($met -eq $items.Count) {
@@ -2331,7 +2331,7 @@ function Invoke-PcmCheckBatch {
             default { $next.Add('The cloud data of the batch is protected as the journal says. Nothing more to do.') }
         }
     } else {
-        $next.Add(('{0} object(s) are not {1} yet (see the detail of each one above). Wait a few minutes, or fix what is named, then look again{2}:' -f ($items.Count - $met), $expect.ToLowerInvariant(), $(if ($Once) { ' (without -Once the command waits for you)' } else { '' })))
+        $next.Add(('{0} object(s) {3} not {1} yet (see the detail{4} above). Wait a few minutes, or fix what is named, then look again{2}:' -f ($items.Count - $met), $expect.ToLowerInvariant(), $(if ($Once) { ' (without -Once the command waits for you)' } else { '' }), $(if (($items.Count - $met) -eq 1) { 'is' } else { 'are' }), $(if (($items.Count - $met) -eq 1) { '' } else { ' of each one' })))
         $next.Add((Get-PcmCommandLine -ActionName 'Check' -BatchId ([string]$given.id) -ExpectName $expect -KeepFilters -NoOnce))
         if ($expect -eq 'Provisioned' -and $hasRecover) {
             $next.Add(('Recover already rolled back objects of Convert batch {0}, so this batch is not resumed. Convert again the objects that are not converted (Preview first, then -Mode Apply), choosing them with -Identity, -CsvPath or -Group:' -f $convert.id))
@@ -3173,7 +3173,7 @@ function Write-PcmConvertPlanDetail {
         & $report 'Info' ('{0}: trustee removed since snapshot {1}: {2} {3}' -f (ConvertTo-PcmSafeText $item.Identity 200), $previous.id, $item.Right, (ConvertTo-PcmSafeText $item.Trustee 120))
         & $note $item.ObjectGuid ('trustee removed: {0} {1}' -f $item.Right, (ConvertTo-PcmSafeText $item.Trustee 120))
     }
-    if ($count.Hidden) { Write-PcmItem -Context $context -Status Info -Text ('{0} more change(s) are not listed here: they are all in the log and in the Detail of the report.' -f $count.Hidden) }
+    if ($count.Hidden) { Write-PcmItem -Context $context -Status Info -Text ('{0} more change(s) {1} not listed here: {2} in the log and in the Detail of the report.' -f $count.Hidden, $(if ([int]$count.Hidden -eq 1) { 'is' } else { 'are' }), $(if ([int]$count.Hidden -eq 1) { 'it is' } else { 'they are all' })) }
     foreach ($entry in $Plan) {
         $guid = [string]$entry.Record.object_guid
         if ($detail.ContainsKey($guid)) { $entry.Row.Detail = 'since snapshot {0}: {1}' -f $previous.id, ($detail[$guid] -join '; ') }
@@ -3324,7 +3324,7 @@ function Invoke-PcmConvert {
     $roomLists = @(Get-PcmRoomListPlan -Entries $planResources -Records $records)
     Write-PcmStepCount -Context $context -Titles @('Users: source of authority and Exchange plan', 'Users: cloud mailboxes') -Count $planUsers.Count
     Write-PcmStepCount -Context $context -Titles @('Shared mailboxes') -Count ($planShared.Count + $planResources.Count)
-    Write-PcmItem -Context $context -Status Info -Icon Target -Text ('{0} object(s) ready: {1} user(s), {2} shared, {5} native resources {3} {4} blocked' -f $plan.Count, $planUsers.Count, $planShared.Count, $dot, ($records.Count - $plan.Count), $planResources.Count)
+    Write-PcmItem -Context $context -Status Info -Icon Target -Text ('{0} object(s) ready: {1} user(s), {2} shared, {5} native resource(s) {3} {4} blocked' -f $plan.Count, $planUsers.Count, $planShared.Count, $dot, ($records.Count - $plan.Count), $planResources.Count)
 
     Write-PcmStep -Context $context -Title 'Plan and confirmation' -Icon Plan
     Write-PcmSteeringSummary -ActionName 'Convert'
@@ -3356,7 +3356,7 @@ function Invoke-PcmConvert {
         if ($refusal.Count) { $context.NoChangeMade = $true; $context.NextOnFailure = $true; $context.NextSteps = $refusal }
         throw 'No object can be converted (see the reasons above).'
     }
-    Confirm-PcmApply (('Convert {0} object(s) to Exchange Online ({1} user(s), {2} shared, {3} native resources)?' -f $plan.Count, $planUsers.Count, $planShared.Count, $planResources.Count) + $(if ($changeText) { ' ' + $changeText + ' See the plan above.' } else { '' }))
+    Confirm-PcmApply (('Convert {0} object(s) to Exchange Online ({1} user(s), {2} shared, {3} native resource(s))?' -f $plan.Count, $planUsers.Count, $planShared.Count, $planResources.Count) + $(if ($changeText) { ' ' + $changeText + ' See the plan above.' } else { '' }))
     Open-PcmJournalWrite
     if (-not $resume) {
         $context.BatchId = New-PcmBatch $context.Journal Convert @{ SnapshotId = [long]$data.Snapshot.id; SnapshotRunId = [string]$data.Snapshot.run_id; SnapshotHash = [string]$context.SnapshotHash; Environment = $config.Environment; TenantId = [string]$config.Cloud.TenantId; Account = (Get-PcmOperatorIdentity)
@@ -3512,7 +3512,7 @@ function Invoke-PcmConvert {
         $next.Add((Get-PcmCommandLine -ActionName 'Convert' -ModeName 'Apply' -BatchId $context.BatchId -KeepFilters))
     }
     if ($context.LeftForLater -gt 0) {
-        $next.Add(('{0} more object(s) were left for a later run (-MaxObjects). For the next wave, run the same selection again (Preview first, then -Mode Apply):' -f $context.LeftForLater))
+        $next.Add(('{0} more object(s) {1} left for a later run (-MaxObjects). For the next wave, run the same selection again (Preview first, then -Mode Apply):' -f $context.LeftForLater, $(if ([int]$context.LeftForLater -eq 1) { 'was' } else { 'were' })))
         $next.Add((Get-PcmCommandLine -ActionName 'Convert' -KeepFilters))
     }
     $next.Add('When AD, Exchange and Entra Connect are rebuilt, roll this batch back (Preview first, then -Mode Apply):')
@@ -4515,7 +4515,7 @@ function Invoke-PcmRecover {
         if ($exo.Type -eq 'MailUser' -and $exo.ExchangeGuid -eq [string]$record.exchange_guid -and $exo.IsDirSynced -eq $true) { $entry.Path = 'Back'; [void]$plan.Add($entry); continue }
         if ($item.kind -ne 'User' -and $exo.Type -eq 'SharedMailbox') { $entry.Path = 'Shared'; [void]$plan.Add($entry); continue }
         $other = @($exo.Holds | Where-Object { $_ -and -not $holdSet.Tags.Contains([string]$_) })
-        if ($exo.Type -eq 'UserMailbox' -and $other.Count) { Set-PcmRowResult -Row $row -Status Error -Detail ('other hold(s) on the cloud mailbox block the rollback: {0}. Remove them, then run Recover again.' -f ($other -join ', ')); continue }
+        if ($exo.Type -eq 'UserMailbox' -and $other.Count) { Set-PcmRowResult -Row $row -Status Error -Detail ('{1}: {0}. Remove {2}, then run Recover again.' -f ($other -join ', '), $(if (@($other).Count -eq 1) { 'another hold on the cloud mailbox blocks the rollback' } else { 'other holds on the cloud mailbox block the rollback' }), $(if (@($other).Count -eq 1) { 'it' } else { 'them' })); continue }
         $entry.Path = 'User'
         [void]$plan.Add($entry)
     }
@@ -4968,7 +4968,7 @@ try {
     $modeText = if ($Action -eq 'Check') { 'Read-only' } elseif ($effectiveMode -eq 'Apply') { $(if ($Action -eq 'Collect') { 'Apply (the snapshot is written)' } elseif ($Action -eq 'Schedule') { 'Apply (the task is registered)' } elseif ($Action -eq 'Cleanup') { 'Apply (files deleted after typing CLEANUP)' } else { 'Apply (changes are made)' }) } else { 'Preview (nothing is changed)' }
     $banner = [ordered]@{ 'Action' = @('Mode', $Action); 'Mode' = @($(if ($effectiveMode -eq 'Apply') { 'Write' } else { 'Plan' }), $modeText) }
     $objects = if ($CsvPath) { "list $(Split-Path $CsvPath -Leaf) ($(@($context.Identities).Count) object(s))" } elseif ($Identity) { "one object: $Identity" } elseif ($SearchBase) { "OU $SearchBase" } elseif ($Group) { "group $Group" } else { '' }
-    if ($MaxObjects -gt 0 -and $objects) { $objects += " $dot first $MaxObjects" } elseif ($MaxObjects -gt 0) { $objects = "first $MaxObjects objects" }
+    if ($MaxObjects -gt 0 -and $objects) { $objects += " $dot first $MaxObjects" } elseif ($MaxObjects -gt 0) { $objects = "first $MaxObjects $(if ($MaxObjects -eq 1) { 'object' } else { 'objects' })" }
     if ($Action -eq 'Schedule') { $banner['Task'] = @('Target', ('{0} {1} every day at {2}' -f $context.ScheduleSetting.TaskName, $dot, $context.ScheduleSetting.At)) }
     elseif ($Action -eq 'Cleanup') { $banner['Scope'] = @('Folder', ('backup, logs and reports (min {0} gen / {1} d)' -f [Math]::Max($(if ($AllowBelowMinimumHistory) { 1 } else { 10 }), [int]$config.Cleanup.MinGenerations), [Math]::Max($(if ($AllowBelowMinimumHistory) { 0 } else { 90 }), [int]$config.Cleanup.MinDays))) }
     else { $banner['Scope'] = @('Target', $(if ($Action -eq 'Collect') { Get-PcmScopeText $config } elseif ($TestRestore) { 'newest protected backup copy (.pcmenc)' } elseif ($Batch) { "batch $Batch" + $(if ($objects) { " $dot $objects" } else { '' }) } else { $(if ($objects) { $objects } else { "snapshot $(if ($Snapshot) { $Snapshot } else { 'last complete' })" + $(if ($Scope -ne 'All') { " $dot $Scope" } else { '' }) }) })) }
@@ -5109,210 +5109,3 @@ finally {
     if ($PassThru) { $result }
     exit $result.ExitCode
 }
-
-# SIG # Begin signature block
-# MIImKgYJKoZIhvcNAQcCoIImGzCCJhcCAQExDzANBglghkgBZQMEAgEFADB5Bgor
-# BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
-# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCDSW8CHVBUXaRnC
-# aSVhQ0wjbq4jbxNhBAgSghsjK0k8kqCCDW8wggZyMIIEWqADAgECAghkM1HTxzif
-# CDANBgkqhkiG9w0BAQsFADB8MQswCQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMx
-# EDAOBgNVBAcMB0hvdXN0b24xGDAWBgNVBAoMD1NTTCBDb3Jwb3JhdGlvbjExMC8G
-# A1UEAwwoU1NMLmNvbSBSb290IENlcnRpZmljYXRpb24gQXV0aG9yaXR5IFJTQTAe
-# Fw0xNjA2MjQyMDQ0MzBaFw0zMTA2MjQyMDQ0MzBaMHgxCzAJBgNVBAYTAlVTMQ4w
-# DAYDVQQIDAVUZXhhczEQMA4GA1UEBwwHSG91c3RvbjERMA8GA1UECgwIU1NMIENv
-# cnAxNDAyBgNVBAMMK1NTTC5jb20gQ29kZSBTaWduaW5nIEludGVybWVkaWF0ZSBD
-# QSBSU0EgUjEwggIiMA0GCSqGSIb3DQEBAQUAA4ICDwAwggIKAoICAQCfgxNzqrDG
-# bSHL24t6h3TQcdyOl3Ka5LuINLTdgAPGL0WkdJq/Hg9Q6p5tePOf+lEmqT2d0bKU
-# Vz77OYkbkStW72fL5gvjDjmMxjX0jD3dJekBrBdCfVgWQNz51ShEHZVkMGE6ZPKX
-# 13NMfXsjAm3zdetVPW+qLcSvvnSsXf5qtvzqXHnpD0OctVIFD+8+sbGP0EmtpuNC
-# GVQ/8y8Ooct8/hP5IznaJRy4PgBKOm8yMDdkHseudQfYVdIYyQ6KvKNc8HwKp4WB
-# wg6vj5lc02AlvINaaRwlE81y9eucgJvcLGfE3ckJmNVz68Qho+Uyjj4vUpjGYDdk
-# jLJvSlRyGMwnh/rNdaJjIUy1PWT9K6abVa8mTGC0uVz+q0O9rdATZlAfC9KJpv/X
-# gAbxwxECMzNhF/dWH44vO2jnFfF3VkopngPawismYTJboFblSSmNNqf1x1KiVgMg
-# Lzh4gL32Bq5BNMuURb2bx4kYHwu6/6muakCZE93vUN8BuvIE1tAx3zQ4XldbyDge
-# VtSsSKbt//m4wTvtwiS+RGCnd83VPZhZtEPqqmB9zcLlL/Hr9dQg1Zc0bl0EawUR
-# 0tOSjAknRO1PNTFGfnQZBWLsiePqI3CY5NEv1IoTGEaTZeVYc9NMPSd6Ij/D+KNV
-# t/nmh4LsRR7Fbjp8sU65q2j3m2PVkUG8qQIDAQABo4H7MIH4MA8GA1UdEwEB/wQF
-# MAMBAf8wHwYDVR0jBBgwFoAU3QQJB6L1en1SUxKSle44gCUNplkwMAYIKwYBBQUH
-# AQEEJDAiMCAGCCsGAQUFBzABhhRodHRwOi8vb2NzcHMuc3NsLmNvbTARBgNVHSAE
-# CjAIMAYGBFUdIAAwEwYDVR0lBAwwCgYIKwYBBQUHAwMwOwYDVR0fBDQwMjAwoC6g
-# LIYqaHR0cDovL2NybHMuc3NsLmNvbS9zc2wuY29tLXJzYS1Sb290Q0EuY3JsMB0G
-# A1UdDgQWBBRUwv4QlQCTzWr158DX2bJLuI8M4zAOBgNVHQ8BAf8EBAMCAYYwDQYJ
-# KoZIhvcNAQELBQADggIBAPUPJodwr5miyvXWyfCNZj05gtOII9iCv49UhCe204MH
-# 154niU2EjlTRIO5gQ9tXQjzHsJX2vszqoz2OTwbGK1mGf+tzG8rlQCbgPW/M9r1x
-# xs19DiBAOdYF0q+UCL9/wlG3K7V7gyHwY9rlnOFpLnUdTsthHvWlM98CnRXZ7WmT
-# V7pGRS6AvGW+5xI+3kf/kJwQrfZWsqTU+tb8LryXIbN2g9KR+gZQ0bGAKID+260P
-# Z+34fdzZcFt6umi1s0pmF4/n8OdX3Wn+vF7h1YyfE7uVmhX7eSuF1W0+Z0duGwdc
-# +1RFDxYRLhHDsLy1bhwzV5Qe/kI0Ro4xUE7bM1eV+jjk5hLbq1guRbfZIsr0WkdJ
-# LCjoT4xCPGRo6eZDrBmRqccTgl/8cQo3t51Qezxd96JSgjXktefTCm9r/o35pNfV
-# HUvnfWII+NnXrJlJ27WEQRQu9i5gl1NLmv7xiHp0up516eDap8nMLDt7TAp4z5T3
-# NmC2gzyKVMtODWgqlBF1JhTqIDfM63kXdlV4cW3iSTgzN9vkbFnHI2LmvM4uVEv9
-# XgMqyN0eS3FE0HU+MWJliymm7STheh2ENH+kF3y0rH0/NVjLw78a3Z9UVm1F5VPz
-# iIorMaPKPlDRADTsJwjDZ8Zc6Gi/zy4WZbg8Zv87spWrmo2dzJTw7XhQf+xkR6Od
-# MIIG9TCCBN2gAwIBAgIQBof4ljXihJpmCqqt2mhAWzANBgkqhkiG9w0BAQsFADB4
-# MQswCQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMxEDAOBgNVBAcMB0hvdXN0b24x
-# ETAPBgNVBAoMCFNTTCBDb3JwMTQwMgYDVQQDDCtTU0wuY29tIENvZGUgU2lnbmlu
-# ZyBJbnRlcm1lZGlhdGUgQ0EgUlNBIFIxMB4XDTI2MTAxMzAyNDgwMloXDTI3MTAx
-# MzAyNDgwMlowXDELMAkGA1UEBhMCRlIxGzAZBgNVBAcMEkNoYW50ZWxvdXAtRW4t
-# QnJpZTEXMBUGA1UECgwOTmljb2xhcyBGYWJlcnQxFzAVBgNVBAMMDk5pY29sYXMg
-# RmFiZXJ0MIICIjANBgkqhkiG9w0BAQEFAAOCAg8AMIICCgKCAgEAsg6CT0mFQ4jB
-# V2plIS4uWFSoVqRHd82Y7XYZ4CUTe/7nPBRUlXXdKTZMMHzGgiG8dEXNE8K1Xe90
-# Dgl/FnorzAFlrNWSwf6t27UAUw9xkqtRDVVpVgpixpWkAwjcQeLG+YMqBkGbFi35
-# TGvS23lPFWvLp4DxARrv15MtZ/NjNTCAAGUlMP2hFVBknEmrnYjEGyeJ93sl20RS
-# WXQQLNqlenBdkGCrQW4XjHtRjJAEqAC68hN6nWevopSQ8CLUV7A1RFfHFarDrzrL
-# zr0/NjIdSyIfM9hShln31NDrktB6Ups2XIyrtPDNB7fjkW4jpLlOqQGfYKsU9ErE
-# 4SnFsh0yOOjitegyh1RvZ9wH++3DF4CmJfTli5l/gEIm8xCCryxI+K5EogW3wu1y
-# u8NT2hcvHjdh7OpRyPyFAuLZ8MfX7kPAJpnuCeOuktzY/20eVD8bDglj+4zgqzsn
-# cR/t6T/7w1/HxpRyrVoKvEyRx+mphYh5jMdEa0BjxOL0vAJpdGZSfXGmPm/yPqRn
-# 5STTkMtzkVQXPbcvgKM0luzFcQKPHk3qdHLEXa8gf93ktYDbLE5Wd2UHrXz3SZxN
-# URHPdIXCr1qgrqQve7041kMpzrkDI5DnG2lvRG4108gp02bHG0muKyZlDdCOra7h
-# Zonu2nO79sFallruzzNi0o994PoWksUCAwEAAaOCAZUwggGRMAwGA1UdEwEB/wQC
-# MAAwHwYDVR0jBBgwFoAUVML+EJUAk81q9efA19myS7iPDOMwegYIKwYBBQUHAQEE
-# bjBsMEgGCCsGAQUFBzAChjxodHRwOi8vY2VydC5zc2wuY29tL1NTTGNvbS1TdWJD
-# QS1Db2RlU2lnbmluZy1SU0EtNDA5Ni1SMS5jZXIwIAYIKwYBBQUHMAGGFGh0dHA6
-# Ly9vY3Nwcy5zc2wuY29tMFEGA1UdIARKMEgwCAYGZ4EMAQQBMDwGDCsGAQQBgqkw
-# AQMDATAsMCoGCCsGAQUFBwIBFh5odHRwczovL3d3dy5zc2wuY29tL3JlcG9zaXRv
-# cnkwEwYDVR0lBAwwCgYIKwYBBQUHAwMwTQYDVR0fBEYwRDBCoECgPoY8aHR0cDov
-# L2NybHMuc3NsLmNvbS9TU0xjb20tU3ViQ0EtQ29kZVNpZ25pbmctUlNBLTQwOTYt
-# UjEuY3JsMB0GA1UdDgQWBBRoUx3630l9wA1fUpkKkw2GUIxl/jAOBgNVHQ8BAf8E
-# BAMCB4AwDQYJKoZIhvcNAQELBQADggIBAE3oj6cNuwlDToi1BwjgsA5djfRN4DIi
-# BYDFZIRYaIRe/rEdnItz3aqQQdFuwXnJA/MQEmi2WAGek8GeZF+R41s8FbcDxBUE
-# BoSt98TuBE+0xgxQWDiPhhXaX1Aw9V0GF4ZnlfCSw1eu2KiASaKn7Bo0PLbEAXff
-# vftRXof/kyqtw8iID6I4Rhrf5DI3WVZQodakUUmWnbnziWvEZOWbNOfzwP+7BwEt
-# 7jQANfbmEfb4p75rfy5dQVwniTDSvdo6xkrbe1Cr93GS7cJta18IG5CoIVUmdK+s
-# W38B1sLuy8Mi0MstMXV3004yaRuzLdNaAM0f9WAFerxemiQC0kdmA44/lWV3lVkM
-# WJSwkHBkkSg8Eh0hxcGzTH2xmtDhLJHNNLRwkI9u2Ur+HbLCt50oBgSV8BcCs/1i
-# qi884iC/yuX+HIv9YgTUNZ8c4lLaq4VuliJpXLu2buHIsTkO0v0+5oCM91zjTVZm
-# ULeH38N0Vr83psiJVuBSxQyt5nRVrpYz7FACq5gtXELkyViq/rGOlJKaRrgQ6WWq
-# eoIXqKhVFAdP/jAEm2M8ezoVYsUgPyKY2OcuecV9coulAcxUIUydx6qYiOfsGj5u
-# Dy7l4aYjvB771wkUMzUQwxzcDYXJtMMTaWRe6n9EemR67jc73u5CJyFg3PfA5WR1
-# wZislcdCZuS6MYIYETCCGA0CAQEwgYwweDELMAkGA1UEBhMCVVMxDjAMBgNVBAgM
-# BVRleGFzMRAwDgYDVQQHDAdIb3VzdG9uMREwDwYDVQQKDAhTU0wgQ29ycDE0MDIG
-# A1UEAwwrU1NMLmNvbSBDb2RlIFNpZ25pbmcgSW50ZXJtZWRpYXRlIENBIFJTQSBS
-# MQIQBof4ljXihJpmCqqt2mhAWzANBglghkgBZQMEAgEFAKCBhDAYBgorBgEEAYI3
-# AgEMMQowCKACgAChAoAAMBkGCSqGSIb3DQEJAzEMBgorBgEEAYI3AgEEMBwGCisG
-# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCC9HVQpk1I9
-# 4+iCIzUCu63CDu3sRzXlcXuJnmUcilRfhjANBgkqhkiG9w0BAQEFAASCAgAAr8Yg
-# OBsIwO9MIW4O95BLp9e55z+DxpcJVWJkDcsg+rEX4m5vTdMn62IcoSDP9KxL8ceU
-# ZrdedjCbSrD/JgcF7YiLwLx98AlPHfHbCu2OT3vOOgHQoPJZVjRO2KqIKEBTcI+o
-# FjOt9FfAGX7bXdizAe3vcBF43Omk2g/37YHzUWdqkFix2FuY96jNNSBfe0Lpj1yx
-# jVwQpWIwIepR9Fi5Ducd7cofDGcoCPs0dgMdcSfm/adYuf+Rau5JeOZ52DSFKwzq
-# 09+jZcCMmz+staO3b7V1uuaWXwC9/mDjfvGQ3PlufdL+R+Gmh/bdRWXDTMvWuosd
-# NN+z98Po8mdShpe3H3wtuKUjdtWUxVAjGZNtEDf5hObL8+g/TcIYl/iING/Yq+4G
-# +onf2ebzNnAc2qlb/zcq3P3WA7tecwdvlrKzPqNFo24jVTa0bxhHuBVX+bB6Dzlo
-# KGk/MrFxgVijLpS5CN0OJHE7pmLKYMSGaq/pihIXIt0TlAA32gMTNBaS1KYKOlHp
-# S7QALShGj52Z59OyedVeirhQ+U68zsuTk4vCuq7TaUNbMRB3pgkVdj+a3YRP8FC7
-# D2uqC+vIeeIUcuUXxaH5ktkxW51vlD1WxJIXalvTJKTjqT0Niv4n31Qamj+qq7Dw
-# jtqExW6/euXSy7J1t35gPNcpE/hO9frU7vNZDaGCFM4wghTKBgorBgEEAYI3AwMB
-# MYIUujCCFLYGCSqGSIb3DQEHAqCCFKcwghSjAgEDMQ0wCwYJYIZIAWUDBAIBMIGJ
-# BgsqhkiG9w0BCRABBKB6BHgwdgIBAQYMKwYBBAGCqTABAwYBMDEwDQYJYIZIAWUD
-# BAIBBQAEIMX54RiAr6yblyEQ2O9JwY3yl7M5cKFlUnQg7GukEz7PAghyd133KZNi
-# GhgPMjAyNjEyMTQxNjQ0MTFaMAMCAQECEG043yf90yz9SlHDGl8KCoygghGnMIIE
-# 8zCCAtugAwIBAgIQVEP4N71a7hgBhHK4XNqO4zANBgkqhkiG9w0BAQsFADByMQsw
-# CQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMxEDAOBgNVBAcMB0hvdXN0b24xETAP
-# BgNVBAoMCFNTTCBDb3JwMS4wLAYDVQQDDCVTU0wuY29tIFRpbWVzdGFtcGluZyBJ
-# c3N1aW5nIFJTQSBDQSAyMB4XDTI2MDYxMjE3MjI0NloXDTM2MDYwOTE3MjI0NVow
-# bjELMAkGA1UEBhMCVVMxDjAMBgNVBAgMBVRleGFzMRAwDgYDVQQHDAdIb3VzdG9u
-# MREwDwYDVQQKDAhTU0wgQ29ycDEqMCgGA1UEAwwhU1NMLmNvbSBUaW1lc3RhbXBp
-# bmcgVW5pdCAyMDI2IEUxMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE6CWLuGYT
-# LkiSOPMLNskOBthXsIhRSA46feOQwvSLcDaNh6vxUzBKEx1KdFBRFs7OHrnH/K0V
-# A6MbDQIFpUg0PaOCAVIwggFOMB8GA1UdIwQYMBaAFHCaZcFDgKP86bFkiW7xMJwJ
-# Icl8ME0GCCsGAQUFBwEBBEEwPzA9BggrBgEFBQcwAoYxaHR0cDovL2NlcnQuc3Ns
-# LmNvbS9TU0wuY29tLXRpbWVTdGFtcGluZy1JLVIyLmNlcjBRBgNVHSAESjBIMDwG
-# DCsGAQQBgqkwAQMGATAsMCoGCCsGAQUFBwIBFh5odHRwczovL3d3dy5zc2wuY29t
-# L3JlcG9zaXRvcnkwCAYGZ4EMAQQCMBYGA1UdJQEB/wQMMAoGCCsGAQUFBwMIMEIG
-# A1UdHwQ7MDkwN6A1oDOGMWh0dHA6Ly9jcmxzLnNzbC5jb20vU1NMLmNvbS10aW1l
-# U3RhbXBpbmctSS1SMi5jcmwwHQYDVR0OBBYEFCesA1a6KGq6FzuDPUB/eagk7MM8
-# MA4GA1UdDwEB/wQEAwIHgDANBgkqhkiG9w0BAQsFAAOCAgEAT3ZuzvwDnsIZTXBn
-# +hjmuBXgzB12fbYxT9uYe6ZvhvpbZWKcyDQgacETkPw8k6yeqnYCYyFZ063lMPEq
-# AhAD2nMG614Zh7PtHW9DWqfsgivxbPYBeN+t7UxgkYT3expbWMdPEqBtWVyHOvLc
-# KvMxgJWfJjANwVkwVDfky/j7cf28+iimN8PKc7S/u8/LenRRnV2W2YfncRnkz9Cf
-# s5nRDzaZguiHrrp2GxwgnNQSH4GBjHOl3PzLsnVbGoZKi4ZEjgXups4mGGOK7+GB
-# 2HAlQn+OS944cHqlkH0gElt2WezoCNRpELph9qaxuBnjSEqXWWfgE6yGBwO0uxKN
-# qpWVTHmAwr6SvBPofxubXIuEn9ivR4CLOuAxUSrJ41ZBg/qqG0oJjF6GkRKbxq7c
-# yWSkEZYJhmKCg2Hg5fXHagOxiwbmn5JPZ1vhWCrbk3v/dTx2gvTK5+erC5H9/rTc
-# ljUI776yd2rfhjfkpvyAsbtXs4D7nrnw8i9wor5+fdtRSJBVxqzLmykFftoL0Up2
-# Q++tyKCUdribdcnrB4HKS3s+t3AjdcbA06DCL8GifQi9fL0yRBRNlA4o6BP+Sr75
-# 5MaCNjURYZDvDyxJHBBT7cqjZIwsiR8s+6860noFbBBtdge2Iw7CPC/1Q31I27hV
-# olS7B0yao3v8X2MtWy3msZlXTcEwggXdMIIDxaADAgECAgh7LJvTFoAymTANBgkq
-# hkiG9w0BAQsFADB8MQswCQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMxEDAOBgNV
-# BAcMB0hvdXN0b24xGDAWBgNVBAoMD1NTTCBDb3Jwb3JhdGlvbjExMC8GA1UEAwwo
-# U1NMLmNvbSBSb290IENlcnRpZmljYXRpb24gQXV0aG9yaXR5IFJTQTAeFw0xNjAy
-# MTIxNzM5MzlaFw00MTAyMTIxNzM5MzlaMHwxCzAJBgNVBAYTAlVTMQ4wDAYDVQQI
-# DAVUZXhhczEQMA4GA1UEBwwHSG91c3RvbjEYMBYGA1UECgwPU1NMIENvcnBvcmF0
-# aW9uMTEwLwYDVQQDDChTU0wuY29tIFJvb3QgQ2VydGlmaWNhdGlvbiBBdXRob3Jp
-# dHkgUlNBMIICIjANBgkqhkiG9w0BAQEFAAOCAg8AMIICCgKCAgEA+Q/doyt9y9Aq
-# /uxnhabnLhu6d+Hj9a+k7PpKXZHEV0drGHdrdvL9k+Q9D8IWngtmw1aUnheDhc5W
-# 7/IW/QBi9SIJVOhlF05BueBPRpeqG8i4bmJeabFf2yoCfvxsyvNB2O3Q6Pw/YUjt
-# sAMUHRAOSxngu07shmX/NvNeZwILnYZVYf16OO3+4hkAt2+hUGJ1dDyg+sglkrRu
-# eiLH+B6h47LdkTGrKx0E/6VKBDfphaQzK/3i1lU0fBmkSmjHsqjTt8qhk4jrwZe8
-# jPkd2SKEJHTHBD1qqSmTzOu4W+H+XyWqNFjIwSNUnRuYEcM4nH49hmylD0CGfAL0
-# XAJPKMuucZ8POsgz/hElNer8usVgPdl8GNWyqdN1eANyIso6wx/vLOUuqfqeLLZR
-# Rv2vA9bqYGjqhRY2a4XpHsCz3cQk3IAqgUFtlD7I4MmBQQCeXr9/xQiYohgsQkCz
-# +W84J0tOgPQ9gUfgiHzqHM61dVxRLhwrfxpyKOcAtdF0xtfkn60Hk7ZTNTX8N+TD
-# 9l0WviFz3pIK+KBjaryWkmo++LxlVZve9Q2JJgT8JRqmJWnLwm3KfOJZX5es6+8u
-# yLzXG1k8K8zyGciTaydjGc/86Sb4ynGbf5P+NGeETpnr/LN4CTNwumamdu0bc+sa
-# pQ3EIhMglFYKTixsTrH9z5wJuqIz7YcCAwEAAaNjMGEwHQYDVR0OBBYEFN0ECQei
-# 9Xp9UlMSkpXuOIAlDaZZMA8GA1UdEwEB/wQFMAMBAf8wHwYDVR0jBBgwFoAU3QQJ
-# B6L1en1SUxKSle44gCUNplkwDgYDVR0PAQH/BAQDAgGGMA0GCSqGSIb3DQEBCwUA
-# A4ICAQAgGBGUKfsmnRweHnBh8ZVyk3EkrWiTWI4yrxuzcAP8JSt0hZA9eGr0uYul
-# lzu1GJG7Hqf5QFuR+VWZrx4R0Fwdp2bjsZQHDDI5puobsHnYHZxwROOK3cT5lR+K
-# OEM/AYWlR6c9RrK85SJo93uc2Cw+CiHILTOsv8WBmTF0wXVxxb6x8CNF9J1r/Blj
-# naO8BMYYCyW7U4kPs4BQ3kXuRH+rlHhkmNP2KN2H2HBldPsOuRPrpw9hqTKWzN67
-# 7WNMGLupQPegVG4giHF1GOp6tDRy4CMnd1y2kOqGJUCr7zMPy5+CvqIg+/a1LRrm
-# woWxdA/7yGUCpFIBR91JIsG/2OtrrH7e7GMzFbcjCI/GD41BWt2OxbmP5UU/eNu6
-# 0htAsf5xTT/ggaK6XrTsFeCT3QgffuFVmQsh3pOeCvvmo0m9NjD+53eyoHWXtS2B
-# iBdlIPfakACfyVLMMso1fPU9D9gr1/UmbMkGNJYW6nBZGjJ5eQu2iH8PUkg9v2zY
-# okQu0U63cljTiROV/kSr+NeLG26cvCygW9VqAK9fN+HV+hALmJyG5yaPzvDsbopX
-# C4DjTrLAoGNhkLpVaDd0araS25+hhiK2ZScO7LafQmDkZ8K12kELxNOLYRu8+h+R
-# K9dEB166KazZxenvU0ha64DxKFghzbAGVfsnP1OQcKkEHlcnuTCCBsswggSzoAMC
-# AQICEFKdu8K4iYf1g4DgsOuiBjYwDQYJKoZIhvcNAQELBQAwfDELMAkGA1UEBhMC
-# VVMxDjAMBgNVBAgMBVRleGFzMRAwDgYDVQQHDAdIb3VzdG9uMRgwFgYDVQQKDA9T
-# U0wgQ29ycG9yYXRpb24xMTAvBgNVBAMMKFNTTC5jb20gUm9vdCBDZXJ0aWZpY2F0
-# aW9uIEF1dGhvcml0eSBSU0EwHhcNMjYwNjEyMTY0MjE1WhcNNDEwMjEyMTczOTM5
-# WjByMQswCQYDVQQGEwJVUzEOMAwGA1UECAwFVGV4YXMxEDAOBgNVBAcMB0hvdXN0
-# b24xETAPBgNVBAoMCFNTTCBDb3JwMS4wLAYDVQQDDCVTU0wuY29tIFRpbWVzdGFt
-# cGluZyBJc3N1aW5nIFJTQSBDQSAyMIICIjANBgkqhkiG9w0BAQEFAAOCAg8AMIIC
-# CgKCAgEAny+r5nNNkLwxRps2B3laUGNU9y7vWiJ5013yf0iXz65bQdwa9bjj8l/S
-# keXqHGqfSh2Foae+80E8mDEf93oIwjsy2CX2cXmKxqtF8HJGYB4f6yRhKED50wkb
-# OysL02IXf+/EZna44jffhhVz4OU/k52xQ/PnIg/uFhc2Wk+Sc/CHqAr+lYVkPz7L
-# y5RqB9f1RKGr9JC37W1LgVdHC50dNIdsa3QXPhltYZubR3npE4Bbfi0joUW5n5O0
-# ayweN45R/YVLxA0YGlp1OHVfVnsqXq8bhnw1Lc4kjJ6XOgXlOlw/a8ze57TvbduZ
-# l3ehewTmvO0Aky/nqOWDS9IPPxdxdG6vprBbSuHlxNANBAbHTiFgkfZmf0dZYlT/
-# AnZIoFxAq0HILPolf4OgWgET76SiWSlm2XYRIXwVjpeqG0plvXwRIQBzSiEJj7Qe
-# QFnCvHx4gQMINvN3+yG/1rxhEbajGve0tTP3lX4PPOHVAE0QJp4ZzPI1YYJkhVRr
-# iVVxVRU4Fsg4BPwP6I+YLmHb1tZ4RLwOFNLh/gJYDgPlChCoxOogFxXgwPZZrDyE
-# RYB0aeOexW0OKacN4RRu9cqF2KKu/Ab5AL7eYDLVGUPrEEyYbIMApVKqpebc0/jD
-# QniC+3rkauRAjgVc8m1ip/CQgG1Dw4Z9ulVRAY9VR6Za26LsTbUCAwEAAaOCAVEw
-# ggFNMBIGA1UdEwEB/wQIMAYBAf8CAQAwHwYDVR0jBBgwFoAU3QQJB6L1en1SUxKS
-# le44gCUNplkwTQYIKwYBBQUHAQEEQTA/MD0GCCsGAQUFBzAChjFodHRwOi8vY2Vy
-# dC5zc2wuY29tL1NTTGNvbS1Sb290Q0EtUlNBLTQwOTYtUjEuY2VyMD8GA1UdIAQ4
-# MDYwNAYEVR0gADAsMCoGCCsGAQUFBwIBFh5odHRwczovL3d3dy5zc2wuY29tL3Jl
-# cG9zaXRvcnkwEwYDVR0lBAwwCgYIKwYBBQUHAwgwQgYDVR0fBDswOTA3oDWgM4Yx
-# aHR0cDovL2NybHMuc3NsLmNvbS9TU0xjb20tUm9vdENBLVJTQS00MDk2LVIxLmNy
-# bDAdBgNVHQ4EFgQUcJplwUOAo/zpsWSJbvEwnAkhyXwwDgYDVR0PAQH/BAQDAgGG
-# MA0GCSqGSIb3DQEBCwUAA4ICAQBlFFvNMemA6iBiBYo56IKQjWhWuQaYKuo4qpf0
-# KJNERAt1gz+HsA2SL3xA/V+EA8SRPNP9SvX0is+5mDsppYvpKyYGqYP36YFW0mbF
-# 1F0ZtXxumCUUO/ZV5mBNKDf5Q4PY7Qb0eWAepUc0rNJr/Mvn5ZiXfJPxDb2xmcg8
-# aRD652/nr+Ork2UBP0E43iJdI4LF7Vs29R3SGRLYZOxM15DI4QebsKRl0KDlf4Om
-# YGCKc7umTxibkZtN1C1KWgnf9jadU/JwnySaYEBgx6/v+FVC6SGONziY7TcvI9MV
-# +qYxHUPlOm6AaQP2dS4bjWXnm86ldCbUkxtOACumSfT97077JNiVa7PZ1IBkd/2P
-# E1AC8gs7U+/Yk1BN9XRPIi15k/uA1xF9oeee5KGjyiGKkqIT7W8QkgUT5zeCinFK
-# kcKafZMcROSVYpXtmtQqGGR2g4uPYqJ0K1hms6gJXrHt/34p8M9PrV8oNWe0Zl1E
-# rDMtXndUg3qhJL4pA3ZUlo7w5lM5ml+A7ijr/3Gk2v4QRoDeE2ShmTXdHgtqo8L/
-# fT119mYcETycE2NYGRXsBl3N0rzDsHRr8P3TrprqhRrX04iS0P7eQ+lDxgS3yhGn
-# 3OzWGhDt9Gf2x1qe0/qdhFAVOkXxzMZz4Uat6xsAfzX0+/m8GEKW5Ojw/HY+kLvV
-# wzSPOzGCAlYwggJSAgEBMIGGMHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhh
-# czEQMA4GA1UEBwwHSG91c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMM
-# JVNTTC5jb20gVGltZXN0YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4Y
-# AYRyuFzajuMwCwYJYIZIAWUDBAIBoIIBYDAaBgkqhkiG9w0BCQMxDQYLKoZIhvcN
-# AQkQAQQwHAYJKoZIhvcNAQkFMQ8XDTI2MTIxNDE2NDQxMVowKAYJKoZIhvcNAQk0
-# MRswGTALBglghkgBZQMEAgGhCgYIKoZIzj0EAwIwLwYJKoZIhvcNAQkEMSIEIE2+
-# kPGYYqzEbRqFMVoL+wZ5lLxMqqrWWN7rXYVEyaFkMIHIBgsqhkiG9w0BCRACLzGB
-# uDCBtTCBsjCBrwQgV0/qF6r6XnxqK5sIyZixc15FCzhzykTmokygkw5j87AwgYow
-# dqR0MHIxCzAJBgNVBAYTAlVTMQ4wDAYDVQQIDAVUZXhhczEQMA4GA1UEBwwHSG91
-# c3RvbjERMA8GA1UECgwIU1NMIENvcnAxLjAsBgNVBAMMJVNTTC5jb20gVGltZXN0
-# YW1waW5nIElzc3VpbmcgUlNBIENBIDICEFRD+De9Wu4YAYRyuFzajuMwCgYIKoZI
-# zj0EAwIERzBFAiBPf0/CbEF9r9zIspMjuQbbVfT5dA9CY+F4vy8xZPUvsAIhAPJO
-# gkIGHvbIf/cgOf5e6mcBUqM3avTxwfNyBegNRcBN
-# SIG # End signature block

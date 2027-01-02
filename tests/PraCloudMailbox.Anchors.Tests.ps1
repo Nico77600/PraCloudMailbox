@@ -977,6 +977,18 @@ Describe 'Release 2.2.0 - Convert and Recover against the anchors, the ledger an
             Invoke-PcmRecover
             @(Get-AWarning | Where-Object { $_ -match 'was made for the domain other\.example \(S-1-5-21-5-5-5\)' }).Count | Should -Be 1
         }
+
+        It 'compares the domain of the batch with the snapshot when Convert resumes the batch, and leaves the domain in the journal as Convert wrote it' {
+            $null = Write-ASnapshot -Domain @{ Sid = 'S-1-5-21-111-222-333'; Root = 'contoso.com' }
+            $convertId = Convert-All
+            ((Get-AJournal $convertId).Batch.scope_json | ConvertFrom-Json).DomainSid | Should -BeExactly 'S-1-5-21-111-222-333'
+            Edit-AJournal 'UPDATE batch SET scope_json = @s WHERE id = @b' @{ s = ((@{ UsersMode = 'Group'; DomainSid = 'S-1-5-21-5-5-5'; DomainDnsRoot = 'other.example' }) | ConvertTo-Json -Compress); b = $convertId }
+            Start-A -Action Convert -Mode Preview -Batch $convertId
+            Invoke-PcmConvert
+            @(Get-AWarning | Where-Object { $_ -match 'was made for the domain other\.example \(S-1-5-21-5-5-5\)' }).Count | Should -Be 1
+            Close-A
+            ((Get-AJournal $convertId).Batch.scope_json | ConvertFrom-Json).DomainSid | Should -BeExactly 'S-1-5-21-5-5-5'
+        }
     }
 }
 
@@ -1046,7 +1058,7 @@ Describe 'Release 2.2.0 - Collect records the domain in the snapshot' -Tag 'Rele
         Invoke-PcmCollect
         $cn = Open-PcmStore -Path $context.Config.Store.Path -Root $script:Package -ReadOnly
         try { @(Read-PcmTable $cn mailbox (Get-PcmSnapshot $cn).id).Count | Should -Be 1 } finally { Close-PcmStore $cn }
-        Should -Invoke Write-PcmLog -Times 1 -Exactly -ParameterFilter { $Level -eq 'Warning' -and $Message -match '^1 mailbox\(es\) belong to accounts with adminCount = 1.*alice@contoso\.com' }
+        Should -Invoke Write-PcmLog -Times 1 -Exactly -ParameterFilter { $Level -eq 'Warning' -and $Message -match '^1 mailbox\(es\) belongs to an account with adminCount = 1, which is or was a member of a protected group.*alice@contoso\.com.*It stays in the snapshot' }
         Should -Invoke Write-PcmLog -Times 1 -Exactly -ParameterFilter { $Level -eq 'Warning' -and $Message -match '^2 Active Directory object\(s\) could not be read.*CN=a,OU=Protected' }
         Should -Invoke Write-PcmLog -Times 2 -Exactly -ParameterFilter { $Level -eq 'Warning' }
     }

@@ -643,7 +643,7 @@ Describe 'Collect: target groups' {
         $result.Groups[0].primary_smtp_address | Should -Be 'wave1@contoso.com'
         $result.Groups[0].member_count | Should -Be 5
         @($result.Warnings).Count | Should -Be 1
-        $result.Warnings[0] | Should -BeLike 'Target group *: 1 member(s) do not exist in Active Directory any more and are stored as Unknown, which a run skips (CN=Gone)*'
+        $result.Warnings[0] | Should -BeLike 'Target group *: 1 member(s) does not exist in Active Directory any more and is stored as Unknown, which a run skips (CN=Gone)*'
         $classes = @{}; foreach ($row in $result.Members) { $classes[$row.member_dn] = $row }
         $classes['CN=u1'].member_class | Should -Be 'User'
         $classes['CN=PC1'].member_class | Should -Be 'Computer'

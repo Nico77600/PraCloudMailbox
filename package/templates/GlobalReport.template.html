@@ -18,7 +18,7 @@
     Everything else is static: edit texts, colours or layout here.
     The Content-Security-Policy meta names the SHA-256 of each inline script and of the style element (the data blocks are not scripts). Change the text of one of them and the matching hash in the meta together.
 -->
-<html lang="en"><head><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-vD2P5QZUczkKHR2JjzIiYPsPm40QBXHbeq7a7TatD78='; style-src 'sha256-8yN3IxU0+hITSiObTc1Jo6A8uwPjIHhuRtv+WWAJcsI='; base-uri 'none'; form-action 'none'"><meta name="viewport" content="width=device-width, initial-scale=1">
+<html lang="en"><head><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-bAs48CP0Nw+Vb3yqa1+ZaTdSg2NZ3t382U4y3xJGGrU='; style-src 'sha256-8yN3IxU0+hITSiObTc1Jo6A8uwPjIHhuRtv+WWAJcsI='; base-uri 'none'; form-action 'none'"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{TITLE}}</title>
 <style>
 :root {
@@ -377,7 +377,7 @@ footer { color: var(--muted); font-size: 12px; margin-top: 8px; }
     view = out.slice(0, n); active = -1; state.shown = n;
     const chips = el("verdict-chips"); chips.replaceChildren();
     for (const v of verdicts) if (perVerdict[v]) chips.append(nodeText("span", `${v}: ${number(perVerdict[v])}`, "chip"));
-    el("result-state").textContent = n === TOTAL ? `${number(n)} object(s), no filter.` : `${number(n)} of ${number(TOTAL)} object(s) match the filters.`;
+    el("result-state").textContent = n === TOTAL ? `${number(n)} object(s), no filter.` : `${number(n)} of ${number(TOTAL)} object(s) ${n === 1 ? "matches" : "match"} the filters.`;
     state.metrics.lastFilterMs = Math.round(performance.now() - t1);
     render(true);
   }

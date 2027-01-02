@@ -1,7 +1,7 @@
 ﻿---
 title: PRA Cloud Mailbox
 subtitle: Administrator guide
-version: 2.4.1
+version: 2.4.2
 author: Nicolas Fabert
 updated: 2026-12-11
 runtime: PowerShell 7.6 (engine and console)
@@ -287,8 +287,8 @@ The tool creates the `data`, `logs` and `reports` folders itself when they are m
 1. Download `PraCloudMailbox-<version>.zip` and its `.sha256` file from the release page. Compare the hash of the zip with the one in the `.sha256` file (the file holds `<hash>  <file name>`; the letters can be capital or small):
 
 ```powershell
-(Get-FileHash .\PraCloudMailbox-2.4.1.zip -Algorithm SHA256).Hash
-Get-Content .\PraCloudMailbox-2.4.1.zip.sha256
+(Get-FileHash .\PraCloudMailbox-2.4.2.zip -Algorithm SHA256).Hash
+Get-Content .\PraCloudMailbox-2.4.2.zip.sha256
 ```
 
 2. Extract it, copy the folder to `C:\PRA\PraCloudMailbox` on the cloud admin server and on any other server that runs Collect, and unblock the files.
@@ -994,10 +994,11 @@ The repository tools (not in the package, PowerShell 7.6 and Microsoft Edge):
 | *Snapshot … was collected in the domain … and the snapshot before it … in …* | The database holds snapshots of two domains. Find where the files came from |
 | *Database … holds unexpected SQLite object(s) that this tool never creates …* | The snapshot or journal contains a trigger, view or virtual table. Nothing was written. Restore the database from a clean backup; set `Store.RefuseForeignObjects = $false` only if you know why the objects exist |
 | *The existing database … did not match its .sha256 before this Collect …* | The live snapshot database on the Collect host changed between two runs. Collect still writes the new snapshot, but inspect the host and compare the database with your off-site backup |
+| *The file … could not be put in place: another program (often the antivirus) holds it or the temporary file beside it* | An antivirus or another program still held the `.sha256` file of a snapshot, or a protected backup copy, that Collect had just written. The tool tried again for ten seconds. The snapshot is written, but a Convert or a Recover in Apply mode stops until a Collect writes its hash file. Exclude the `data\` and backup folders from the antivirus scan, then run Collect again |
 | *Convert batch … cannot be resumed: Recover batch … already rolled back objects of it* | A Recover already touched this Convert batch. Do not resume it: run a new Convert (Preview first) for the objects that are not converted, with `-Identity`, `-CsvPath` or `-Group` |
 | *Convert batch … gave the Exchange plan of its users with Licensing.Users.Mode = … and the configuration now says …* | `Licensing.Users.Mode` changed between Convert and Recover. Nothing was changed. Put the mode of the batch back in the configuration, then run Recover again |
 | *… not converted: Convert never started this object* (Check `-Batch`) | The batch did not start this object (no free licence unit, a stop). Resume the Convert batch, or, after a Recover, run a new Convert for it |
-| *… object(s) followed are provisioned, but Convert batch … not Complete* | Check `-Batch` does not say "every object is provisioned" for a batch with work left. Resume the batch with `Convert -Mode Apply -Batch <id>`, then check again |
+| *… object(s) followed … provisioned, but Convert batch … not Complete* | Check `-Batch` does not say "every object is provisioned" for a batch with work left. Resume the batch with `Convert -Mode Apply -Batch <id>`, then check again |
 | A run ended with `RESULT: FAIL` after Ctrl+C or a closed window | The run was interrupted before its end: the batch is *Partial*. Run the command given in the Next steps again; what was done is kept |
 | *The run is refused: the task, the objects or the settings changed since the preview* (console) | A file of the run changed after the preview. Press *Preview* again |
 | *Choose one way to say which objects* | Two of `-Identity`, `-CsvPath`, `-SearchBase`, `-Group` were given |
@@ -1005,7 +1006,7 @@ The repository tools (not in the package, PowerShell 7.6 and Microsoft Edge):
 | *This sign-in cannot read groups in Microsoft Entra ID* | None of the group-read permissions is granted: grant `GroupMember.Read.All`, or capture the group with Collect |
 | A user stays *Pending* at Convert | Exchange Online is still provisioning: run `Convert -Mode Apply -Batch <ID>` again later. An `EXCHANGE_PLAN_PRESENT` object is refused for this reason |
 | Licence assignment `400 Bad Request` right after the usageLocation | Exchange can refuse a licence for a few seconds after a usageLocation change; the tool retries for 45 s. If it persists, check `Cloud.DefaultUsageLocation` and the SKU |
-| *other hold(s) on the cloud mailbox block the rollback* (Recover, user) | A hold other than the case hold of the tool (Litigation, retention policy, another eDiscovery hold) blocks the switch: remove it, run Recover again. `ORG_HOLD` in Check warns about organisation-wide policies |
+| *other holds on the cloud mailbox block the rollback* (Recover, user) | A hold other than the case hold of the tool (Litigation, retention policy, another eDiscovery hold) blocks the switch: remove it, run Recover again. `ORG_HOLD` in Check warns about organisation-wide policies |
 | *Policy ... failed to be deployed* on the case hold | Reported by Purview while the change is recorded: the tool reads the policy back and goes on; the stamp in `InPlaceHolds` is checked anyway. A policy in *Error* can be redeployed with `Set-CaseHoldPolicy -RetryDistribution` |
 | *the case hold is not stamped on the shared mailbox: identity NOT deleted* | The hold did not reach the mailbox within `HoldTimeoutMinutes`: run Recover again later. The identity is never deleted without the hold |
 | *back on-premises; case hold not stamped yet* (user *Pending*) | The user is back; the hold is still being applied: run Recover again later to check it |
@@ -1086,6 +1087,8 @@ Set `Console.NetworkProbes = 'Off'` in `config\PraCloudMailbox.config.psd1` to s
 ## Appendix D - Versions
 
 MAJOR.MINOR.PATCH: MAJOR for an incompatible change of the configuration, of the databases or of the procedure, MINOR for a feature, PATCH for a fix. See `CHANGELOG.md`. **Supported versions:** only the latest release is supported and receives security updates.
+
+**From 2.4.1 to 2.4.2.** Replace the whole package folder ([chapter 5](#5-installation)) and keep your `config\` file and the `data\`, `logs\` and `reports\` folders. No setting is added or changed.
 
 **From 2.4.0 to 2.4.1.** Replace the whole package folder ([chapter 5](#5-installation)) and keep your `config\` file and the `data\`, `logs\` and `reports\` folders. No setting is added or changed.
 

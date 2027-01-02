@@ -193,7 +193,7 @@ Describe 'Outcomes and batches of Check, Convert and Recover (fake tenant)' -Ski
             $outcome.Status | Should -Be 'Failed'
             $outcome.ExitCode | Should -Be 1
             ($context.NextSteps -join "`n") | Should -Not -Match 'Every object'
-            $context.NextSteps[0] | Should -Match '1 object\(s\) are not provisioned yet'
+            $context.NextSteps[0] | Should -Match '1 object\(s\) is not provisioned yet'
             @($context.FollowUp | Where-Object { -not $_.Met }).Count | Should -Be 1
         }
         It 'does not say that every object is provisioned while the Convert batch is not complete' {

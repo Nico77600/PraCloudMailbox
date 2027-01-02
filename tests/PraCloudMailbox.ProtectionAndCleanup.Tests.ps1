@@ -11,6 +11,7 @@ BeforeAll {
     $script:GlobalBefore = Save-PcmGlobalState
     $script:Repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
     . (Join-Path $PSScriptRoot 'IntegrityFixture.ps1')
+    . (Join-Path $PSScriptRoot 'FileHolder.ps1')
     $script:Root = New-PcmTestPackage -Repository $script:Repo
     Import-Module (Join-Path $script:Root 'module\PRA.Common.psm1') -Force
     Import-Module (Join-Path $script:Root 'module\PRA.Store.psm1') -Force
@@ -298,5 +299,63 @@ Describe 'Entry-script -Action Cleanup and minimum history floor' {
         $applyNonInt.Code | Should -Be 1 -Because $applyNonInt.Text
         $applyNonInt.Text | Should -Match 'cannot run with -NonInteractive'
         @(Get-ChildItem -LiteralPath $backupDir -Filter '*.db').Count | Should -Be 12
+    }
+}
+
+Describe 'Release 2.4.2 - the protected backup copy, when another program holds a file for a moment' {
+    BeforeAll {
+        function script:Set-MoveRetryTime([int]$Milliseconds) { & (Get-Module PRA.Store) { param($m) $script:PcmMoveRetry.TotalMilliseconds = $m } $Milliseconds }
+        function script:New-ProtectWork {
+            $folder = Join-Path $TestDrive ([guid]::NewGuid().ToString('N').Substring(0, 8))
+            $null = New-Item -ItemType Directory -Path $folder
+            $snap = New-ProtTestSnapshot -DbPath (Join-Path $folder 'PraCloudMailbox_PROD_snapshot1_20261128-030000.db')
+            $primary = New-PcmAuthKeyFile -Path (Join-Path $folder 'primary.key')
+            $recovery = New-PcmAuthKeyFile -Path (Join-Path $folder 'recovery.key')
+            [pscustomobject]@{ Folder = $folder; Source = $snap.Path; Target = ($snap.Path + '.pcmenc'); Primary = $primary; Recovery = $recovery }
+        }
+        function script:Invoke-Protect { param($Work) Protect-PcmBackupCopy -Path $Work.Source -Mode KeyFile -KeyFile $Work.Primary.Path -RecoveryKeyFile $Work.Recovery.Path }
+    }
+    AfterEach { Set-MoveRetryTime 10000 }
+    It 'writes the protected copy over an older one that is held for a moment, and the copy can be read' {
+        $w = New-ProtectWork
+        $null = Invoke-Protect $w
+        Set-MoveRetryTime 8000
+        $holder = [PcmTestFileHolder]::HoldFile($w.Target, 700)
+        try { $enc = Invoke-Protect $w } finally { $holder.Dispose() }
+        $holder.Total | Should -Be 1
+        $out = Join-Path $w.Folder 'restored.db'
+        $null = Unprotect-PcmBackupCopy -Path $enc.Path -DestinationPath $out -KeyFile $w.Primary.Path
+        (Get-FileHash -LiteralPath $out -Algorithm SHA256).Hash | Should -BeExactly (Get-FileHash -LiteralPath $w.Source -Algorithm SHA256).Hash
+        @(Get-ChildItem -LiteralPath $w.Folder -Filter '*.tmp.*').Count | Should -Be 0
+    }
+    It 'writes the protected copy when its temporary file is held for a moment' {
+        $w = New-ProtectWork
+        Set-MoveRetryTime 8000
+        $caught = $false
+        for ($try = 0; $try -lt 300 -and -not $caught; $try++) {
+            $holder = [PcmTestFileHolder]::HoldNext($w.Folder, '*.pcmenc.tmp.*', 400)
+            try { $enc = Invoke-Protect $w } finally { $caught = ($holder.Total -ge 1); $holder.Dispose() }
+        }
+        $caught | Should -BeTrue -Because 'the temporary file was held while the move was tried'
+        $out = Join-Path $w.Folder 'restored.db'
+        $null = Unprotect-PcmBackupCopy -Path $enc.Path -DestinationPath $out -KeyFile $w.Primary.Path
+        (Get-FileHash -LiteralPath $out -Algorithm SHA256).Hash | Should -BeExactly (Get-FileHash -LiteralPath $w.Source -Algorithm SHA256).Hash
+        @(Get-ChildItem -LiteralPath $w.Folder -Filter '*.tmp.*').Count | Should -Be 0
+    }
+    It 'says plainly that another program holds the file when it stays held, in a bounded time, and leaves the clear copy and the older protected copy as they are' {
+        $w = New-ProtectWork
+        $null = Invoke-Protect $w
+        $olderHash = (Get-FileHash -LiteralPath $w.Target -Algorithm SHA256).Hash
+        $clearHash = (Get-FileHash -LiteralPath $w.Source -Algorithm SHA256).Hash
+        Set-MoveRetryTime 1500
+        $holder = [PcmTestFileHolder]::HoldFile($w.Target, 0)
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        $failure = $null
+        try { try { $null = Invoke-Protect $w } catch { $failure = $_.Exception.Message } } finally { $holder.Dispose() }
+        $failure | Should -BeExactly ((('The file {0} could not be put in place: another program (often the antivirus) holds it or the temporary file beside it. Wait for that program to finish, or exclude the folder {1} from its scan, then run the same command again.') -f $w.Target, $w.Folder))
+        $clock.Elapsed.TotalSeconds | Should -BeLessThan 12
+        (Get-FileHash -LiteralPath $w.Target -Algorithm SHA256).Hash | Should -BeExactly $olderHash
+        (Get-FileHash -LiteralPath $w.Source -Algorithm SHA256).Hash | Should -BeExactly $clearHash
+        @(Get-ChildItem -LiteralPath $w.Folder -Filter '*.tmp.*').Count | Should -Be 0
     }
 }

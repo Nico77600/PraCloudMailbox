@@ -549,7 +549,7 @@ Describe 'Collect: the groups of the snapshot are read to the end' {
         @($result.Groups).Count | Should -Be 1
         @($result.Members | Where-Object { $_.member_class -eq 'Unknown' }).Count | Should -Be 1
         @($result.Warnings).Count | Should -Be 1
-        $result.Warnings[0] | Should -BeLike '*1 member(s) do not exist in Active Directory any more and are stored as Unknown*CN=ghost*'
+        $result.Warnings[0] | Should -BeLike '*1 member(s) does not exist in Active Directory any more and is stored as Unknown*CN=ghost*'
     }
     It 'does not capture the group when a member cannot be read for another reason than its absence, and says so' {
         Mock Get-PcmDirectoryObject -ModuleName PRA.Collect { throw 'The server is not operational.' }
